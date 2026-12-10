@@ -52,6 +52,25 @@
 //   is the next slice, and nothing here deletes, unpublishes or mails.
 // An allowance an admin set by hand (workspace.storage_allowance_bytes) is always the size, in
 // every place above.
+//
+// A plan the admin gave for free (migration 0050, docs/admin-edits-design.md): `granted_plan`
+// ('essentials' or 'personal'), `granted_until` (null for no end) and `granted_at`. While it lasts
+// (no end, or an end after now) the workspace stands "granted", second in the order above: after a
+// live subscription (which wins, the grant waiting underneath, and comes back if the subscription
+// ends while the grant still lasts), before every exemption. In every rule that depends on the plan
+// it is exactly a live subscription of that plan (GRANT_AS_PLAN: Essentials reads as "monthly" in
+// the *_BY_PLAN tables). Taking it back sets granted_until to now, so a grant that ran out and one
+// taken back are one case: the trial again while its clock still has days, else "ended" from the
+// later of the grant's end and the trial's end, exactly as a lapsed subscription (read-only, links up
+// LINKS_GRACE_MS, content removed after REMOVAL_MS and the three warnings), with the granted plan's
+// size so nothing becomes "over". With a lapsed subscription as well, it ends at the later of the two
+// ends. Nothing here ever writes a column: the admin's routes write the three granted_* columns alone
+// (src/admin-edit.ts), and nothing of Stripe's ever writes them.
+//
+// The rules that also exist as SQL (allowanceSqlOf, creditSql, brandAllowedSql, linksUpSql, the
+// sweep's candidates) read the grant only when told the time (`GrantAt`) and only on a database
+// that has migration 0050 (`withEnd` true): a statement made without it is the text of before, byte
+// for byte. The time is written into the text as a checked whole number, as linksUpSql does.
 
 /** The dashboard's two billing pages (src/dash/billing.ts): Subscribe, and where Stripe sends a person back. */
 export const SUBSCRIBE_PATH = "/billing/subscribe";
@@ -423,6 +442,31 @@ export function planBytesOf(plan: string | null): number {
   return plan === "personal" ? PERSONAL_BYTES : PLAN_BYTES;
 }
 
+/** The plans an admin can give for free (migration 0050's CHECK): Mythicshot Essentials and Mythicshot Personal. */
+export const GRANTED_PLANS = ["essentials", "personal"] as const;
+export type GrantedPlan = (typeof GRANTED_PLANS)[number];
+/** How a granted plan reads in every rule that is by plan (the *_BY_PLAN tables): Essentials as its monthly line. */
+export const GRANT_AS_PLAN: Readonly<Record<GrantedPlan, Plan>> = { essentials: "monthly", personal: "personal" };
+
+/** The granted plan's name: "Mythicshot Essentials" or "Mythicshot Personal". */
+export function grantedPlanNameOf(plan: GrantedPlan): string {
+  return plan === "personal" ? PERSONAL_PLAN_NAME : PLAN_NAME;
+}
+
+/** A row's stored grant, or null when it has none (or was read without migration 0050's columns). */
+export function grantOf(row: { granted_plan?: string | null; granted_until?: number | null }): { plan: GrantedPlan; until: number | null } | null {
+  const plan = row.granted_plan;
+  if (plan !== "essentials" && plan !== "personal") return null;
+  const until = typeof row.granted_until === "number" ? row.granted_until : null;
+  return { plan, until };
+}
+
+/** True while the row's grant lasts at `now`: a plan given, with no end or an end after now. */
+export function grantActive(row: { granted_plan?: string | null; granted_until?: number | null }, now: number): boolean {
+  const g = grantOf(row);
+  return g !== null && (g.until === null || g.until > now);
+}
+
 /** The mode of a Stripe key from its prefix: test, live, or null when the prefix does not say. */
 export function keyMode(key: string): "test" | "live" | null {
   if (/^(?:rk|sk|pk)_test_/.test(key)) return "test";
@@ -454,7 +498,77 @@ export function newWorkspaceStatement(deps: { config: { billing?: BillingSetting
  * 0044: an address that had a trial before), else TRIAL_MS after its creation. `withEnd` false (a
  * database before 0044): TRIAL_MS after its creation, the text of before.
  */
-export const trialEndSql = (ws: string, withEnd: boolean) => (withEnd ? `coalesce(${ws}.trial_ends_at, ${ws}.created_at + ${TRIAL_MS})` : `${ws}.created_at + ${TRIAL_MS}`);
+export const trialEndSql = (ws: string, withEnd: WithEnd) => (withEnd ? `coalesce(${ws}.trial_ends_at, ${ws}.created_at + ${TRIAL_MS})` : `${ws}.created_at + ${TRIAL_MS}`);
+
+/**
+ * What a database has of the workspace's newer billing columns, for a statement to name only
+ * those: true for all of them (migration 0044's trial end and 0050's granted plan), "end" for the
+ * trial end without the granted plan (a database at 0044 to 0049), false for neither (before
+ * 0044). trialEndToo tries them in that order.
+ */
+export type WithEnd = boolean | "end";
+
+/**
+ * The time a rule that reads a granted plan is decided at, and what the database has: the grant is
+ * read only with `withEnd` true. A rule given none reads no grant: the text of before.
+ */
+export type GrantAt = { now: number; withEnd: WithEnd };
+
+/** The checked whole-number time of `at` when the grant is to be read, else null. */
+export function grantTime(at: GrantAt | null): number | null {
+  if (at === null || at.withEnd !== true) return null;
+  const now = Math.floor(at.now);
+  if (!Number.isSafeInteger(now)) throw new Error("bad time");
+  return now;
+}
+
+/**
+ * A clause a rule adds for the granted plan (its text begins with " WHEN"), marked so that the
+ * statement can be made again without it on a database migration 0050 has not reached (stripGrant):
+ * a rule's text with the grant is its text without it plus these clauses, nothing else.
+ */
+export function grantClause(text: string): string {
+  if (text.includes("/*/grant*/")) throw new Error("not a clause");
+  return ` /*grant*/${text}/*/grant*/`;
+}
+
+/** A statement without the granted plan's clauses (grantClause): the text of before. */
+export function stripGrant(sql: string): string {
+  return sql.replace(/ \/\*grant\*\/[\s\S]*?\/\*\/grant\*\//g, "");
+}
+
+/**
+ * Runs a statement that may hold the granted plan's clauses (grantClause); on a database migration
+ * 0050 (or 0044, whose trial end the clauses read) has not reached, once more without them. A
+ * statement with none is run once, as it is.
+ */
+export async function withoutGrantToo<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  try {
+    return await run(sql);
+  } catch (err) {
+    const plain = stripGrant(sql);
+    if (plain === sql || !(isBeforeGrantedPlan(err) || isBeforeOpenSignup(err))) throw err;
+    return run(plain);
+  }
+}
+
+/**
+ * The pieces of the granted plan of the workspace row `ws` (an alias of the workspace table) at
+ * `now`, as SQL taking no parameter: `active` (given, with no end or an end after now), `given`
+ * (a plan given at all: after `active` in a CASE, a grant that has ended), `bytes` (the granted
+ * plan's allowance), `personal` (the granted plan is Personal), `trialEnd` (the trial's end, read
+ * first so a database before 0044 names its column before the grant's).
+ */
+export function grantSql(ws: string, now: number) {
+  const given = `${ws}.granted_plan IN (${GRANTED_PLANS.map((p) => `'${p}'`).join(", ")})`;
+  return {
+    given,
+    active: `(${given} AND (${ws}.granted_until IS NULL OR ${ws}.granted_until > ${now}))`,
+    personal: `${ws}.granted_plan = 'personal'`,
+    bytes: `CASE WHEN ${ws}.granted_plan = 'personal' THEN ${PERSONAL_BYTES} ELSE ${PLAN_BYTES} END`,
+    trialEnd: trialEndSql(ws, true),
+  };
+}
 
 /** True for a workspace whose trial was over the moment it was made: an address that had a trial before (migration 0044). */
 export function trialUsedBefore(row: { created_at: number; trial_ends?: number | null }): boolean {
@@ -465,6 +579,16 @@ export function trialUsedBefore(row: { created_at: number; trial_ends?: number |
 export function trialEndOf(row: { created_at: number; trial_ends?: number | null }): number {
   return typeof row.trial_ends === "number" ? row.trial_ends : row.created_at + TRIAL_MS;
 }
+
+/**
+ * No subscription on record that counts (rework round 4, G4): none, or a first payment that never went
+ * through (incomplete_expired), which standingOf treats as the trial. NO_SUBSCRIPTION_SQL is the same
+ * rule in SQL, for the rules written twice (credit.ts, workspace-brand.ts, the sweep's stale marks).
+ */
+export function noSubscription(row: { subscription: string | null; status: string | null }): boolean {
+  return row.subscription === null || row.status === "incomplete_expired";
+}
+export const NO_SUBSCRIPTION_SQL = (w: string) => `(${w}.stripe_subscription_id IS NULL OR coalesce(${w}.subscription_status = 'incomplete_expired', 0))`;
 
 /** True when the config has billing switched on. */
 export function billingConfigured(config: { billing?: BillingSettings | null }): boolean {
@@ -508,17 +632,45 @@ const PLAN_BYTES_SQL = `CASE WHEN ${PERSONAL_ONLY_SQL} THEN ${PERSONAL_BYTES} EL
  * default and the plan's 1 GB (none, for no limit), so subscribing never lowers it; one with a live
  * Essentials subscription has the plan's 5 GiB, as before.
  */
-export function allowanceSqlOf(config: { billing?: BillingSettings | null }): string {
+export function allowanceSqlOf(config: { billing?: BillingSettings | null }, at: GrantAt | null): string {
   if (!billingConfigured(config)) return "coalesce(workspace.storage_allowance_bytes, ?)";
+  // With a granted plan (at a time, on a database with migration 0050), two clauses more (grantClause);
+  // allowanceOf is the same rule in TypeScript, and test/granted-plan.test.ts holds the two together.
+  const now = grantTime(at);
+  const g = now === null ? null : grantSql("workspace", now);
   return (
     "coalesce(workspace.storage_allowance_bytes, CASE" +
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) AND NOT ${PERSONAL_ONLY_SQL} THEN ${PLAN_BYTES}` +
     // max() of a null (no limit) is null; a site default is never below 0, so max(?, 0) is the default itself.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN max(?, CASE WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES} ELSE 0 END)` +
+    // A grant that lasts, under no live subscription (which wins) and on no exempt workspace (which wins too): its plan's.
+    (g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND NOT coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) AND ${g.active} THEN ${g.bytes}`)) +
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES}` +
     ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN ${PLAN_BYTES_SQL}` +
+    // A grant that ended: the trial's while the trial still runs, else its plan's (as a lapsed subscription
+    // of it). A workspace that grew past the trial's allowance under the grant is "over" until the trial
+    // ends, and can get the storage-full mail meanwhile: today's rule, pinned in test/granted-plan.test.ts
+    // and put to the owner as a decision (keep it, or keep the grant's allowance until the trial ends).
+    (g === null ? "" : grantClause(` WHEN ${g.given} THEN CASE WHEN ${g.trialEnd} > ${now} THEN ${TRIAL_BYTES} ELSE ${g.bytes} END`)) +
     ` ELSE ${TRIAL_BYTES} END)`
   );
+}
+
+/**
+ * allowanceSqlOf's rule with a granted plan, in TypeScript, over a billing row read with the grant
+ * (billingColumnsSql with `withEnd` true): `site` is the site's default (null for no limit).
+ */
+export function allowanceOf(row: BillingRow, site: number | null, now: number): number | null {
+  if (row.own_allowance !== null) return row.own_allowance;
+  const live = isLive(row.status);
+  if (live && row.plan !== "personal") return PLAN_BYTES;
+  if (row.trial === 0 || row.admin === 1) return site === null ? null : Math.max(site, live ? PERSONAL_BYTES : 0);
+  const g = grantOf(row);
+  if (!live && g !== null && grantActive(row, now)) return planBytesOf(GRANT_AS_PLAN[g.plan]);
+  if (live) return PERSONAL_BYTES;
+  if (isLapsed(row.status)) return planBytesOf(row.plan);
+  if (g !== null) return trialEndOf(row) > now ? TRIAL_BYTES : planBytesOf(GRANT_AS_PLAN[g.plan]);
+  return TRIAL_BYTES;
 }
 
 /** The billing columns of a workspace row, as BILLING_COLUMNS_SQL reads them. */
@@ -550,6 +702,10 @@ export type BillingRow = {
   plan_personal: number | null;
   /** The workspace's own trial end (trial_ends_at, migration 0044), or null for the usual TRIAL_MS from its creation. Absent: null. */
   trial_ends?: number | null;
+  /** The plan the admin gave for free, its end and when it was given (migration 0050). Absent: none (a row read without them). */
+  granted_plan?: string | null;
+  granted_until?: number | null;
+  granted_at?: number | null;
 };
 
 /**
@@ -594,8 +750,25 @@ export const BILLING_COLUMNS_SQL =
  * read whatever SIGNUP says, so switching sign-up off never gives such a workspace a trial back.
  * `withEnd` false (a database before 0044, trialEndToo): exactly BILLING_COLUMNS_SQL, the text of before.
  */
-export function billingColumnsSql(config: { billing?: BillingSettings | null }, withEnd = true): string {
-  return billingConfigured(config) && withEnd ? `${BILLING_COLUMNS_SQL}, workspace.trial_ends_at AS trial_ends` : BILLING_COLUMNS_SQL;
+export function billingColumnsSql(config: { billing?: BillingSettings | null }, withEnd: WithEnd = true): string {
+  if (!billingConfigured(config) || !withEnd) return BILLING_COLUMNS_SQL;
+  // The trial end first, so a database before 0044 names its column (trialEndToo goes straight to false).
+  const end = `${BILLING_COLUMNS_SQL}, workspace.trial_ends_at AS trial_ends`;
+  return withEnd === true ? `${end}, ${GRANTED_COLUMNS_SQL}` : end;
+}
+
+/** The granted plan's three columns (migration 0050), over the row `workspace` in scope. No parameter. */
+export const GRANTED_COLUMNS_SQL = "workspace.granted_plan AS granted_plan, workspace.granted_until AS granted_until, workspace.granted_at AS granted_at";
+
+/**
+ * True for the error of a database migration 0050 (the granted plan) has not reached yet: one of
+ * its three columns missing, in the words each target uses (with D1's own prefix and suffix on Workers).
+ */
+export function isBeforeGrantedPlan(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such column: (?:[a-z_]+\.)?granted_(?:plan|until|at)(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
 }
 
 /**
@@ -611,11 +784,37 @@ export function isBeforeOpenSignup(err: unknown): boolean {
   return false;
 }
 
-/** Runs `run` with the trial end (withEnd true), and on a database before 0044 once more without it. */
-export async function trialEndToo<T>(run: (withEnd: boolean) => Promise<T>): Promise<T> {
+/**
+ * For a statement that reads the granted plan without the trial end's fallback around it: runs
+ * `run` with the grant (true), and on a database before migration 0050 (or before 0044, whose
+ * trial end a grant's rule reads too) once more without it: the text of before.
+ */
+export async function grantedPlanToo<T>(run: (grant: boolean) => Promise<T>): Promise<T> {
   try {
     return await run(true);
   } catch (err) {
+    if (!isBeforeGrantedPlan(err) && !isBeforeOpenSignup(err)) throw err;
+    return run(false);
+  }
+}
+
+/**
+ * Runs `run` with the trial end and the granted plan (withEnd true); on a database before 0050 once
+ * more with the trial end alone ("end"), and on one before 0044 once more without either (false).
+ * A database before 0044 that names the trial end's column first goes straight to false.
+ */
+export async function trialEndToo<T>(run: (withEnd: WithEnd) => Promise<T>): Promise<T> {
+  try {
+    return await run(true);
+  } catch (err) {
+    if (isBeforeGrantedPlan(err)) {
+      try {
+        return await run("end");
+      } catch (again) {
+        if (!isBeforeOpenSignup(again)) throw again;
+        return run(false);
+      }
+    }
     if (!isBeforeOpenSignup(err)) throw err;
     return run(false);
   }
@@ -626,6 +825,7 @@ export type Standing =
   | { kind: "trial"; endsAt: number }
   | { kind: "trial_over"; endedAt: number }
   | { kind: "subscribed"; pastDue: boolean; periodEnd: number | null; endsAt: number | null; stale: boolean }
+  | { kind: "granted"; plan: GrantedPlan; until: number | null }
   | { kind: "ended"; endedAt: number };
 
 export function isLive(status: string | null): boolean {
@@ -653,13 +853,68 @@ export function standingOf(row: BillingRow, now: number): Standing {
     const stale = row.period_end !== null && row.period_end < now - STALE_MS && !(row.confirmed_until !== null && row.confirmed_until > now);
     return { kind: "subscribed", pastDue: row.status === "past_due", periodEnd: row.period_end, endsAt, stale };
   }
+  // Exempt wins over a plan given for free (rework A5): a workspace that has everything keeps it when
+  // an account of it becomes the admin, or it gets an allowance by hand, after a grant.
   if (row.trial === 0 || row.admin === 1) return { kind: "exempt" };
-  // An allowance an admin set by hand is room given without a payment, for a workspace that
-  // never had a subscription; once one existed, its end is read-only whatever the allowance.
-  if (row.own_allowance !== null && row.subscription === null) return { kind: "exempt" };
-  if (isLapsed(row.status)) return { kind: "ended", endedAt: row.ended_at ?? row.cancel_at ?? row.period_end ?? now };
+  // An allowance an admin set by hand is room given without a payment: the workspace is usable with it whatever
+  // its subscription's state, canceled, unpaid, incomplete or paused included (the owner's decision, rework round 6
+  // M6), as for one that never had a subscription. A live subscription wins above; clearing the allowance gives
+  // back what the subscription's state gives. Nothing is asked of Stripe.
+  if (row.own_allowance !== null) return { kind: "exempt" };
+  // A plan the admin gave, while it lasts: the plan exactly as a subscriber of it has it.
+  const g = grantOf(row);
+  if (g !== null && (g.until === null || g.until > now)) return { kind: "granted", plan: g.plan, until: g.until };
+  if (isLapsed(row.status)) return { kind: "ended", endedAt: endedAtOf(row, now) ?? now };
   const endsAt = trialEndOf(row);
+  // A grant that ended (or was taken back): the trial again while its clock has days, else ended.
+  if (g !== null && now >= endsAt) return { kind: "ended", endedAt: endedAtOf(row, now) ?? now };
   return now < endsAt ? { kind: "trial", endsAt } : { kind: "trial_over", endedAt: endsAt };
+}
+
+/**
+ * The stored end an ended workspace counts from, as standingOf and the removal clock read it, or
+ * null when none is stored: a lapsed subscription's end (ended_at, cancel_at, period_end), the later
+ * of it and an ended grant's end with one; without a lapsed subscription, an ended grant's end or the
+ * trial's, whichever is later. Only for a row that is not live and has no grant that lasts.
+ */
+export function endedAtOf(row: BillingRow, now: number): number | null {
+  const g = grantOf(row);
+  const grantEnd = g !== null && g.until !== null && g.until <= now ? g.until : null;
+  if (isLapsed(row.status)) {
+    const sub = row.ended_at ?? row.cancel_at ?? row.period_end;
+    if (sub === null) return grantEnd;
+    return grantEnd === null ? sub : Math.max(sub, grantEnd);
+  }
+  return grantEnd === null ? null : Math.max(grantEnd, trialEndOf(row));
+}
+
+/**
+ * When the plan given for free ended, for a workspace that is ended because of it (its end is the
+ * later one, or there is no lapsed subscription), else null: the notices and the warning mail then
+ * say the free plan ended, never a subscription.
+ */
+export function freePlanEndedAtOf(row: BillingRow, now: number): number | null {
+  const g = grantOf(row);
+  if (g === null || g.until === null || g.until > now || isLive(row.status)) return null;
+  const sub = isLapsed(row.status) ? (row.ended_at ?? row.cancel_at ?? row.period_end) : null;
+  return sub === null || g.until >= sub ? g.until : null;
+}
+
+/**
+ * The plan a workspace has in every rule that is by plan, at `now`: a live subscription's stored
+ * plan, a lasting grant's (GRANT_AS_PLAN), an ended workspace's (a lapsed subscription's, else the
+ * ended grant's), or null (exempt, the trial, or a plan not known).
+ */
+export function planInForceOf(row: BillingRow, s: Standing): Plan | null {
+  const stored = (PLANS as readonly string[]).includes(row.plan ?? "") ? (row.plan as Plan) : null;
+  if (s.kind === "subscribed") return stored;
+  if (s.kind === "granted") return GRANT_AS_PLAN[s.plan];
+  if (s.kind === "ended") {
+    if (isLapsed(row.status)) return stored;
+    const g = grantOf(row);
+    return g === null ? null : GRANT_AS_PLAN[g.plan];
+  }
+  return null;
 }
 
 /** True where upload, publish and share are refused: an ended subscription, a trial that is over, or a live status not confirmed for too long. */

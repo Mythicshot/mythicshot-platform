@@ -18,7 +18,7 @@
 import { DAY, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "./billing-rules.ts";
 import type { Mail } from "./mail.ts";
 import { TRIAL_USED_MAIL_WORDS } from "./signup-words.ts";
-import { fullDate, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { fullDate, removalDayOf, type DormantStage, type WarningStage } from "./removal-rules.ts";
 
 // UNAPPROVED wording (every sentence from here to the end of dormantMail is new or changed on 2026-12-01 and waits for the owner's yes)
 
@@ -40,7 +40,21 @@ export const DORMANT_WORDS = {
  * (an address that had a trial before, open sign-up, src/signup.ts): its mails never say the trial
  * "ends", and its links were never up, so no mail says they stop working.
  */
-export type WarningOf = { kind: "trial" | "ended"; stage: WarningStage; removalAt: number; endedAt: number | null; trialUsed?: boolean };
+export type WarningOf = {
+  kind: "trial" | "ended";
+  stage: WarningStage;
+  removalAt: number;
+  endedAt: number | null;
+  trialUsed?: boolean;
+  freePlanEndedAt?: number | null;
+  /**
+   * A trial's end as the workspace stores it (trialEndOf), and when the mail goes (rework round 6, M3). When the
+   * removal day is not the day after it (an admin's trial end that started the warnings over), the mails name it
+   * and the removal day apart; otherwise, or without them, every mail is as before.
+   */
+  trialEnd?: number | null;
+  at?: number;
+};
 
 /** The "Download all my data" card of the Account page (0.1.60, src/dash/account.ts), where everything can be downloaded. */
 export const ACCOUNT_PATH = "/account#h-data";
@@ -73,11 +87,24 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
         : `To keep them, subscribe for ${essentialsPriceWords(offer)}: ${subscribe}`;
   const download = `You can download everything in your account first: ${origin}${ACCOUNT_PATH}`;
   const removed = fullDate(w.removalAt);
+  // The removal day is not the day after the trial's end (rework round 6, M3): the trial's own end and the removal
+  // day are named apart, and the links, which came down at the trial's end, are not said to stop on the removal day.
+  const apart = w.kind === "trial" && w.trialUsed !== true && typeof w.trialEnd === "number" && removalDayOf(w.trialEnd) !== w.removalAt;
   let subject: string;
   let lines: string[];
   if (w.stage === 30 && w.kind === "trial" && w.trialUsed === true) {
     subject = TRIAL_USED_MAIL_WORDS.subject;
     lines = [TRIAL_USED_MAIL_WORDS.first(removed), ACCOUNT_KEPT, keep, download];
+  } else if (w.stage === 30 && apart) {
+    const end = fullDate(w.trialEnd as number);
+    subject = "Your Mythicshot content is removed in 30 days";
+    lines = [
+      // UNAPPROVED wording (the two first lines of a trial whose removal day is not the day after its end: rework round 6, M3)
+      (w.at ?? 0) <= (w.trialEnd as number) ? `Your trial ends on ${end}. On ${removed} your tours, images and clips are removed.` : `Your trial ended on ${end}. On ${removed} your tours, images and clips are removed.`,
+      ACCOUNT_KEPT,
+      keep,
+      download,
+    ];
   } else if (w.stage === 30 && w.kind === "trial") {
     subject = "Your Mythicshot trial ends in 30 days";
     lines = [
@@ -90,7 +117,11 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     if (w.endedAt === null) throw new Error("bad time");
     subject = "Your Mythicshot content is removed in 30 days";
     lines = [
-      `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
+      // UNAPPROVED wording (the free plan's line: a plan the admin gave that ended, migration 0050)
+      typeof w.freePlanEndedAt === "number"
+        ? // The last free day, the day of the moment just before the stored end, as the Billing card says it (Alex's approved wording).
+          `Your free plan ended on ${fullDate(w.freePlanEndedAt - 1)}. On ${removed} your tours, images and clips are removed.`
+        : `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
       ACCOUNT_KEPT,
       keep,
       download,
@@ -99,7 +130,8 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     subject = "7 days left to keep your Mythicshot content";
     lines = [
       // An ended subscription's links came down 60 days earlier, so its mail drops that clause (owner, 2026-11-24).
-      w.kind === "trial" && w.trialUsed !== true ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
+      // Apart (M3): the links stop at the trial's end, not on the removal day, so that clause is left out.
+      w.kind === "trial" && w.trialUsed !== true && !apart ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
       ACCOUNT_KEPT,
       keep,
       "If you'd rather leave, there's nothing you need to do.",

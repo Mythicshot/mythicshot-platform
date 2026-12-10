@@ -144,9 +144,10 @@ export function changeAudit(deps: Deps, auth: Auth, event: AuditEvent, id: strin
       // A token is named by its id, never its secret.
       detail: atCreation
         ? { from, to, viewers_before: before, viewers: after, by, at: "creation", ...(auth.session === undefined ? { token_id: auth.tokenId } : {}) }
-        : { from, to, viewers_before: before, viewers: after, by },
+        : { from, to, viewers_before: before, viewers: after, by, ...(auth.session === undefined ? { token_id: auth.tokenId } : {}) },
     },
-    guard ? { onlyAfterOneChange: true } : {},
+    // A connected app acts for the account its token belongs to (rework round 4, H1a): that account is the row's.
+    { ...(guard ? { onlyAfterOneChange: true } : {}), ...(auth.session === undefined ? { userOfToken: auth.tokenId } : {}) },
   );
 }
 

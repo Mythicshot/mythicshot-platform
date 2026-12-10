@@ -146,7 +146,11 @@ export async function drain(tab: Tab, rounds = 50): Promise<number[]> {
 export function answers(table: Record<string, Answer | Answer[] | ((req: Fetched) => Answer | Promise<Answer>)>): Responder {
   const queues = new Map(Object.entries(table).map(([k, v]) => [k, typeof v === "function" ? v : Array.isArray(v) ? [...v] : [v]]));
   return (req) => {
-    const q = queues.get(`${req.method} ${req.path}`);
+    // One workspace's own read (src/dash/admin-workspace.ts), for any workspace, when the table has "GET /api/v1/admin/workspaces/*".
+    const wild = /^\/api\/v1\/admin\/workspaces\/ws_[0-9a-f]{24}$/.test(req.path) && req.method === "GET" && !queues.has(`GET ${req.path}`) ? queues.get("GET /api/v1/admin/workspaces/*") : undefined;
+    // The audit record's read (src/dash/admin-workspace.ts), whatever its query, when the table has "GET /api/v1/admin/audit*".
+    const audit = req.method === "GET" && /^\/api\/v1\/admin\/audit\?/.test(req.path) && !queues.has(`GET ${req.path}`) ? queues.get("GET /api/v1/admin/audit*") : undefined;
+    const q = wild ?? audit ?? queues.get(`${req.method} ${req.path}`);
     if (typeof q === "function") return q(req);
     if (!q || q.length === 0) throw new Error(`unexpected request ${req.method} ${req.path}`);
     return q.length > 1 ? q.shift()! : q[0];
@@ -208,12 +212,16 @@ export const MOCKUP_USED = 1_288_490_189 + 5_690_831_667 + 96 * MB;
 export const list = (accounts: unknown[], next: string | null = null): Answer => ({ status: 200, json: { accounts, next } });
 export const inviteList = (invites: unknown[]): Answer => ({ status: 200, json: { invites } });
 
+/** The audit record with no row: "No entries yet." on both cards. */
+export const NO_AUDIT: Answer = { status: 200, json: { rows: [], next: null, keep: null } };
+
 /** The scheduled jobs on a site whose database does not have the schedule yet (Plan 7c): the card stays hidden. */
 export const NO_JOBS: Answer = { status: 200, json: { ready: false, now: 1, tick_at: null, jobs: [] } };
 
 /** The standard page: the admin signed in, mockup 9's accounts, no invites, and no scheduled jobs card. */
 export function standard(extra: Record<string, Answer | Answer[] | ((req: Fetched) => Answer | Promise<Answer>)> = {}): Responder {
-  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": NO_JOBS, ...extra });
+  // A workspace's own read answers 404 unless the test says otherwise: its page then shows what the list said (no computers' count).
+  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": NO_JOBS, "GET /api/v1/admin/workspaces/*": NOT_FOUND, "GET /api/v1/admin/audit*": NO_AUDIT, ...extra });
 }
 
 export const rows = (tab: Tab) => tab.$("admin-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
@@ -229,8 +237,30 @@ export function choose(row: FakeElement, text: string): void {
   if (!entry) throw new Error(`no entry ${text}`);
   entry.click();
 }
-/** Opens the question that sets the row's allowance, as the menu's "Set allowance" does. */
-export const allowFor = (row: FakeElement) => choose(row, "Set allowance");
+/** The page's root element, from any element of it. */
+function rootOf(e: FakeElement): FakeElement {
+  let r = e;
+  while (r.parent instanceof FakeElement) r = r.parent;
+  return r;
+}
+/** The workspace's page's Change button of the storage allowance (made by the page's script, so found in the document). */
+export const allowanceChange = (row: FakeElement) => rootOf(row).all().find((e) => e.id === "edit-allowance")!;
+/**
+ * Opens the question that sets the row's allowance, as a person does since the admin edits mockup (2026-12-03): back to
+ * the accounts if a workspace's page is open, the row's More, Edit workspace, then Change on the Storage allowance row.
+ */
+export function allowFor(row: FakeElement): void {
+  const back = rootOf(row).all().find((e) => e.id === "detail-back");
+  const page = rootOf(row).all().find((e) => e.id === "admin-detail");
+  if (back !== undefined && page !== undefined && !page.hidden) back.click();
+  choose(row, "Edit workspace");
+  allowanceChange(row).click();
+}
+/** Presses the allowance question's button twice: Continue (to the confirmation), then Save change. */
+export function saveAllowance(tab: Tab): void {
+  tab.$("allow-save").click();
+  tab.$("allow-save").click();
+}
 export const key = (el: FakeElement, k: string, shiftKey = false, repeat = false) => el.dispatch("keydown", { key: k, shiftKey, repeat });
 /** Types into the field as a person does: the value, then the input event. */
 export const type = (tab: Tab, text: string, id = "allow-input") => {

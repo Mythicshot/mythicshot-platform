@@ -96,10 +96,10 @@ describe("the rule", () => {
     expect([cornerOf(null), cornerOf("tl"), cornerOf("tr"), cornerOf("bl"), cornerOf("br"), cornerOf("x")]).toEqual(["br", "tl", "tr", "bl", "br", "br"]);
     expect(STAMP_LABEL).toBe(`Mythicshot${STAMP_NEW_TAB}`);
     expect(STAMP_COLUMNS).toEqual(["brand_stamp", "brand_stamp_corner"]);
-    expect(brandSql({}, "t.workspace_id", "brand")).not.toContain("brand_stamp");
-    expect(brandSql({}, "t.workspace_id", "none")).toBe("NULL");
+    expect(brandSql({}, "t.workspace_id", "brand", null)).not.toContain("brand_stamp");
+    expect(brandSql({}, "t.workspace_id", "none", null)).toBe("NULL");
     // The stamp's columns come after every brand column, so a database without 0032 names a brand column first.
-    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id");
+    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id", true, null);
     expect(sql.lastIndexOf("brand_logo_hash IS NOT NULL OR")).toBeLessThan(sql.indexOf("brand_stamp"));
     for (const m of ["no such column: workspace.brand_stamp", "D1_ERROR: no such column: brand_stamp_corner at offset 12"]) expect(isBeforeStamp(new Error(m)), m).toBe(true);
     for (const m of ["no such column: workspace.brand_logo_hash", "no such column: workspace.brand_stampx", "no such table: workspace"]) expect(isBeforeStamp(new Error(m)), m).toBe(false);
@@ -139,8 +139,8 @@ describe("the rule", () => {
     });
     ids.push(adminWs);
     for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
-    const brand = brandSql(deps.config, "m.workspace_id");
-    const credit = creditSql(deps.config, "m.workspace_id");
+    const brand = brandSql(deps.config, "m.workspace_id", true, null);
+    const credit = creditSql(deps.config, "m.workspace_id", true, null);
     const seen = new Map<string, number>();
     for (let i = 0; i < ids.length; i += 50) {
       const some = ids.slice(i, i + 50);
@@ -472,11 +472,11 @@ describe("the stamp's shape", () => {
     expect(SHAPE_COLUMNS).toEqual(["brand_stamp_shape"]);
     expect(STAMP_CLASS.rect).toBe("ms-rect");
     // Level "stamp" (a database without 0035) reads no shape; the default level reads it after the stamp's columns.
-    expect(brandSql({}, "t.workspace_id", "stamp")).not.toContain("brand_stamp_shape");
-    expect(brandSql({}, "t.workspace_id", "brand")).not.toContain("brand_stamp");
-    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id");
+    expect(brandSql({}, "t.workspace_id", "stamp", null)).not.toContain("brand_stamp_shape");
+    expect(brandSql({}, "t.workspace_id", "brand", null)).not.toContain("brand_stamp");
+    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id", true, null);
     expect(sql.indexOf("brand_stamp_corner")).toBeLessThan(sql.indexOf("brand_stamp_shape"));
-    expect(sql).toBe(brandSql({ billing: BILLING_ALL }, "t.workspace_id", "shape"));
+    expect(sql).toBe(brandSql({ billing: BILLING_ALL }, "t.workspace_id", "shape", null));
     for (const m of ["no such column: workspace.brand_stamp_shape", "D1_ERROR: no such column: brand_stamp_shape at offset 9"]) {
       expect(isBeforeShape(new Error(m)), m).toBe(true);
       expect(isBeforeStamp(new Error(m)), m).toBe(false);
@@ -501,7 +501,7 @@ describe("the stamp's shape", () => {
             "INSERT INTO workspace (id, name, created_at, brand_logo_key, brand_logo_type, brand_logo_bytes, brand_logo_width, brand_logo_height, brand_logo_hash, brand_color_mode, brand_color, brand_stamp, brand_stamp_corner, brand_stamp_shape) VALUES (?, 'W', 1, ?, ?, ?, ?, ?, ?, 'one', '#0f766e', ?, 'bl', ?)",
             [id, hasLogo ? `brand/${id}/${hash}.png` : null, hasLogo ? "png" : null, hasLogo ? 100 : null, hasLogo ? 40 : null, hasLogo ? 20 : null, hasLogo ? hash : null, stamp, shape],
           );
-          const got = brandOf((await deps.db.first<{ b: unknown }>(`SELECT ${brandSql(deps.config, "m.workspace_id")} AS b FROM (SELECT ? AS workspace_id) m`, [id]))!.b);
+          const got = brandOf((await deps.db.first<{ b: unknown }>(`SELECT ${brandSql(deps.config, "m.workspace_id", true, null)} AS b FROM (SELECT ? AS workspace_id) m`, [id]))!.b);
           const what = JSON.stringify({ hasLogo, stamp, shape });
           expect(got?.stamp ?? null, what).toBe(hasLogo && stamp === 1 ? "bl" : null);
           expect(got?.shape, what).toBe(hasLogo && stamp === 1 && shape === "rectangle" ? "rectangle" : undefined);

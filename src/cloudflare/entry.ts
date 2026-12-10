@@ -52,7 +52,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
- * Nor the audit trim's three (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_TRIM and
+ * Nor the audit trim's four (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_ADMIN_KEEP_DAYS, AUDIT_TRIM and
  * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only. Nor OPERATOR_MAIL_TO, the operator's address
  * for the monitor's mails, a var only the scheduled handler reads. Nor the four optional signing
  * settings of uploads straight to the private bucket (Plan 7a, src/direct.ts): R2_ACCOUNT_ID and
@@ -61,7 +61,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
  * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_ADMIN_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -441,7 +441,7 @@ export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number }
  */
 async function workerAuditTrim(deps: Deps, env: WorkerEnv, spent: number, dryRun: boolean, log?: (line: string) => void): Promise<AuditTrimSummary | null> {
   try {
-    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, log, spent, dryRun)).summary;
+    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, adminKeep: env.AUDIT_ADMIN_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, log, spent, dryRun)).summary;
   } catch (err) {
     // A database the migrations were not applied to: one clear line, and the step fails.
     if (/no such table: audit_hold\b/.test(String((err as Error)?.message ?? ""))) console.error(HOLD_TABLE_MISSING);

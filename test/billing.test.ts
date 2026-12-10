@@ -122,7 +122,7 @@ describe("the settings switch", () => {
     expect(stripe.calls).toEqual([]);
   });
 
-  it("the route table without the settings is the table with them minus billing's nine routes", () => {
+  it("the route table without the settings is the table with them minus billing's nine routes and the Admin page's two (a plan given for free, the trial's end)", () => {
     const keys = (deps: Deps) => createApp(deps).routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
     const on = keys({ config: BILLING_CONFIG } as Deps);
     const offKeys = keys({ config: { publicImageBase: "", setupCode: null } } as Deps);
@@ -138,6 +138,8 @@ describe("the settings switch", () => {
         "GET /billing/return",
         "GET /dash/billing-return.js",
         "GET /dash/billing.js",
+        "PUT /api/v1/admin/workspaces/:id/plan",
+        "PUT /api/v1/admin/workspaces/:id/trial-end",
       ].sort(),
     );
     expect(offKeys.filter((k) => !on.includes(k))).toEqual([]);

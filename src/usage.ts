@@ -50,7 +50,7 @@ import { json } from "./http.ts";
 import type { Manifest } from "./manifest.ts";
 import type { Deps, Value } from "./ports.ts";
 import { LOGO_RULE } from "./sniff.ts";
-import { allowanceSqlOf } from "./billing-rules.ts";
+import { allowanceSqlOf, withoutGrantToo, type WithEnd } from "./billing-rules.ts";
 import { beforeBrandToo } from "./brand-db.ts";
 import { DIRECT_UPLOAD_BYTES_SQL, beforeDirectToo, directMediaBytesSql, withoutDirectBytes } from "./direct-record.ts";
 import { at0041 } from "./media-replace.ts";
@@ -126,12 +126,15 @@ const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE
 
 /** Runs a statement holding PENDING_PICTURE_BYTES_SQL, and on a database migration 0043 has not reached once more with it as 0. */
 export async function withoutPendingToo<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
-  try {
-    return await run(sql);
-  } catch (err) {
-    if (!isBeforeHidden(err)) throw err;
-    return run(sql.split(PENDING_PICTURE_BYTES_SQL).join("0"));
-  }
+  // A plan the admin gave (allowanceSqlFor's marked clauses), outside: on a database before migration 0050, without them.
+  return withoutGrantToo(sql, async (text) => {
+    try {
+      return await run(text);
+    } catch (err) {
+      if (!isBeforeHidden(err)) throw err;
+      return run(text.split(PENDING_PICTURE_BYTES_SQL).join("0"));
+    }
+  });
 }
 /**
  * Which of an item's claim rows (`o`, of media_object) count beside its declared bytes:
@@ -207,12 +210,15 @@ export const ALLOWANCE_SQL = "coalesce(workspace.storage_allowance_bytes, ?)";
  * default for an exempt workspace, the plan's for a subscription, the trial's otherwise. Either
  * way it takes the one parameter, the site's default.
  */
-export function allowanceSqlFor(deps: Pick<Deps, "config">): string {
-  return allowanceSqlOf(deps.config);
+export function allowanceSqlFor(deps: Pick<Deps, "config" | "now">, withEnd: WithEnd = true): string {
+  // With a plan the admin gave (migration 0050) read at this moment: its clauses are marked
+  // (grantClause), so withoutPendingToo (and so beforeBrandBytes) makes the statement again without
+  // them on a database before 0050.
+  return allowanceSqlOf(deps.config, { now: deps.now(), withEnd });
 }
 
 /** ALLOWANCE_OF_SQL as this site has it (allowanceSqlFor in place of ALLOWANCE_SQL); the same three parameters. */
-export function allowanceOfSqlFor(deps: Pick<Deps, "config">): string {
+export function allowanceOfSqlFor(deps: Pick<Deps, "config" | "now">): string {
   return `coalesce((SELECT ${allowanceSqlFor(deps)} FROM workspace WHERE workspace.id = ?), ?)`;
 }
 

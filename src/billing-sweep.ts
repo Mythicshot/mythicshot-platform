@@ -38,8 +38,8 @@
 // admin's disable does) and records the removal, under the same conditions read again in SQL. From
 // then on the account cannot sign in, its tokens are refused and nothing of the workspace is
 // served. Before EVERY pass of its steps the workspace is read again: a live subscription (stored
-// or at Stripe), a checkout made after the start or not expired, or a workspace that left the
-// clock STOPS the removal for good, before anything is cancelled or deleted: the account stays
+// or at Stripe), a checkout made after the start or not expired, a workspace that left the clock,
+// or one whose removal day, read again, is not reached (its trial's end moved) STOPS the removal for good, before anything is cancelled or deleted: the account stays
 // disabled with its removal record, so the admin can look at it and undo it, the audit record gets
 // billing_removal_stopped (a billing problem on the Admin page), and no sweep continues it. Audit
 // rows: billing_removal_started (counts), billing_removal_step (files left after each pass), the
@@ -58,14 +58,14 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, trialEndToo, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialEndOf, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
 import { dormantMail, warningMail } from "./removal-mail.ts";
-import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, DORMANT_STAGES, ONE_ACCOUNT_SQL, deleteExactly, warningCounts, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
@@ -169,8 +169,10 @@ export type SweepSummary = {
   wouldWarn: string[];
   /** Removals finished this run that removed a dormant account completely (the rest removed content). */
   accountsRemoved: number;
-  /** The database is before migration 0047: nothing was sent or removed. */
+  /** The database is before migration 0047, or before 0050 (`migrationNeeded`): nothing was sent or removed. */
   beforeMigration: boolean;
+  /** The migration the database is before, when beforeMigration: "0047" or "0050" (rework round 7, P1). */
+  migrationNeeded: string | null;
   /** Workspaces whose content was removed that the sweep will never remove (KEPT_OFF_CLOCK_SQL), and in a dry run their ids. */
   keptOffClock: number;
   keptOffClockIds: string[];
@@ -185,16 +187,28 @@ type Candidate = BillingRow & { content_removed_at: number | null; site: number;
 
 const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
-/** The stored end of the row's 90 days, for ordering: its subscription's end, or its creation. */
-const endSql = (withEnd: boolean) =>
-  `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
-  ` THEN coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end) + ${REMOVAL_MS}` +
-  ` ELSE ${trialEndSql("workspace", withEnd)} END)`;
+/**
+ * The stored end of the row's 90 days, for ordering: its subscription's end, or its creation. With
+ * migration 0050 (`withEnd` true), a plan given for free that ended counts as clockOf counts it: the
+ * later of its end and the trial's, then the 90 days (endedAtOf, src/billing-rules.ts).
+ */
+const endSql = (withEnd: WithEnd) => {
+  const subEnd = "coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end)";
+  if (withEnd !== true) return `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` + ` THEN ${subEnd} + ${REMOVAL_MS}` + ` ELSE ${trialEndSql("workspace", withEnd)} END)`;
+  const g = grantSql("workspace", 0);
+  const grantEnd = `CASE WHEN ${g.given} THEN workspace.granted_until END`;
+  return (
+    `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
+    ` THEN CASE WHEN ${grantEnd} IS NULL THEN ${subEnd} WHEN ${subEnd} IS NULL THEN ${grantEnd} ELSE max(${subEnd}, ${grantEnd}) END + ${REMOVAL_MS}` +
+    ` WHEN ${g.given} THEN max(workspace.granted_until, ${g.trialEnd}) + ${REMOVAL_MS}` +
+    ` ELSE ${trialEndSql("workspace", withEnd)} END)`
+  );
+};
 
 /** The stored end of a subscription the workspace had, for the mark's test (contentRemovedOf). */
 const ENDED_SQL = "coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end)";
-/** The condition that the workspace's mark of migration 0047 counts (contentRemovedOf). */
-const MARKED_SQL = CONTENT_REMOVED_SQL("workspace");
+/** The condition that the workspace's mark of migration 0047 counts (contentRemovedOf); with 0050, a plan given since too. */
+const markedSql = (withEnd: WithEnd) => CONTENT_REMOVED_SQL("workspace", withEnd);
 
 /**
  * The workspaces whose content was removed and that the sweep will never remove (8th review point): the
@@ -203,8 +217,8 @@ const MARKED_SQL = CONTENT_REMOVED_SQL("workspace");
  * active account that is not an admin: disabled by an admin). Counted for the summary and the digest;
  * their ids only in a dry run.
  */
-const KEPT_OFF_CLOCK_SQL =
-  `FROM workspace WHERE ${MARKED_SQL} AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)` +
+const keptOffClockSql = (withEnd: WithEnd) =>
+  `FROM workspace WHERE ${markedSql(withEnd)} AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)` +
   ` AND (workspace.storage_allowance_bytes IS NOT NULL OR workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL}` +
   " OR EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
   ` OR NOT (${ONE_ACCOUNT_SQL("workspace.id")})` +
@@ -212,35 +226,78 @@ const KEPT_OFF_CLOCK_SQL =
 /** The most ids of those a dry run lists. */
 const KEPT_IDS_LISTED = 50;
 /** The end of the clock the row is on: the dormant account's 730 days from its mark, or the content's 90 days. */
-const clockEndSql = (withEnd: boolean) => `(CASE WHEN ${MARKED_SQL} THEN workspace.content_removed_at + ${DORMANT_MS} ELSE ${endSql(withEnd)} END)`;
+const clockEndSql = (withEnd: WithEnd) => `(CASE WHEN ${markedSql(withEnd)} THEN workspace.content_removed_at + ${DORMANT_MS} ELSE ${endSql(withEnd)} END)`;
 
 /**
  * The workspaces whose clock may have a warning or a removal due: the content's by `?` (now and 31
  * days), a dormant account's by `?` (now and 366 days), after (`?` end, `?` id), those whose clock ends
- * first first, so the mail cap sends to the longest due. Only on a database at 0047 or later.
+ * first first, so the mail cap sends to the longest due. Only on a database at 0047 or later. Exported
+ * for test/granted-plan.test.ts, which holds it and its ends to clockOf and dormantClockOf.
  */
-const candidatesSql = (withEnd: boolean) =>
+export const candidatesSql = (withEnd: WithEnd, now: number) =>
   `SELECT workspace.id AS id, ${clockEndSql(withEnd)} AS ends FROM workspace WHERE workspace.billing_trial = 1 AND workspace.storage_allowance_bytes IS NULL` +
   ` AND (workspace.subscription_status IS NULL OR workspace.subscription_status NOT IN (${quoted([...LIVE_STATUSES])}))` +
+  // With migration 0050: never a workspace whose plan given for free lasts (it is on no clock).
+  (withEnd === true ? ` AND NOT coalesce(${grantSql("workspace", Math.floor(now)).active}, 0)` : "") +
   ` AND NOT ${WORKSPACE_IS_ADMIN_SQL}` +
   " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
   " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)" +
   ` AND ${ONE_ACCOUNT_SQL("workspace.id")}` +
-  ` AND ${clockEndSql(withEnd)} <= (CASE WHEN ${MARKED_SQL} THEN ? ELSE ? END) AND (${clockEndSql(withEnd)} > ? OR (${clockEndSql(withEnd)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
+  ` AND ${clockEndSql(withEnd)} <= (CASE WHEN ${markedSql(withEnd)} THEN ? ELSE ? END) AND (${clockEndSql(withEnd)} > ? OR (${clockEndSql(withEnd)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
 
 /**
- * Clears the marks that no longer count (the workspace subscribed since: its subscription is live, or
- * ended after the mark) and their dormant warnings, in one batch at the start of each sweep: subscribing
- * stops the dormant clock at once (contentRemovedOf), and this clears what it left.
+ * A mark under an allowance set by hand with no subscription on record (rework round 3, E3d): the
+ * workspace has everything, so the mark of before it counts for nothing; one left from before the
+ * allowance edit cleared marks itself is cleared here, with its warnings.
  */
-const STALE_MARK_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
-export const CLEAR_STALE_MARKS: { sql: string; params: [] }[] = [
-  { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_SQL})`, params: [] },
-  { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_SQL}`, params: [] },
-];
+// Any allowance set by hand, whatever the subscription's state (rework round 6, M6): the workspace is usable with it.
+const ALLOWANCE_MARK_SQL = "(workspace.storage_allowance_bytes IS NOT NULL)";
+const SUBSCRIBED_MARK_SQL = `(coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
+const GRANT_MARK_SQL = `coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0)`;
+/**
+ * The marks that no longer count: the workspace subscribed since (its subscription is live, or ended after
+ * the mark), has an allowance with no subscription, or (with migration 0050) was given a plan for free since
+ * (one with no end, or an end after the mark), as contentRemovedOf reads it. Subscribing stops the dormant
+ * clock at once (contentRemovedOf), and the sweep clears what it left.
+ */
+const staleMarkSql = (grant: boolean) => `workspace.content_removed_at IS NOT NULL AND (${SUBSCRIBED_MARK_SQL} OR ${ALLOWANCE_MARK_SQL}${grant ? ` OR ${GRANT_MARK_SQL}` : ""})`;
+/** The most marks one sweep clears; the next goes on. */
+const STALE_MARKS_PER_RUN = 50;
+
+/**
+ * Clears the marks that no longer count, at the start of each sweep (not in a dry run), one workspace
+ * at a time and each in one write with its own audit row, `content_mark_cleared` (rework round 4, H3a):
+ * the mark, its dormant warnings and, for an allowance, the content's warnings; the row records the
+ * mark's time, the counts deleted (exactly: deleteExactly) and why. One that changed meanwhile is left
+ * for the next sweep. Answers how many it cleared.
+ */
+async function clearStaleMarks(deps: Deps, grant: boolean, room: (cost: number) => boolean): Promise<number> {
+  const rows = await deps.db.all<{ id: string; mark: number; reason: "subscribed" | "allowance" | "plan" }>(
+    `SELECT workspace.id AS id, workspace.content_removed_at AS mark, CASE WHEN ${SUBSCRIBED_MARK_SQL} THEN 'subscribed' WHEN ${ALLOWANCE_MARK_SQL} THEN 'allowance' ELSE 'plan' END AS reason` +
+      ` FROM workspace WHERE ${staleMarkSql(grant)} ORDER BY workspace.id LIMIT ${STALE_MARKS_PER_RUN}`,
+  );
+  let cleared = 0;
+  for (const r of rows) {
+    if (!room(3)) break;
+    const counts = await warningCounts(deps.db, r.id);
+    const warnings = r.reason === "allowance" ? counts.warnings : 0;
+    try {
+      await deps.db.batch([
+        { sql: `UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ? AND ${staleMarkSql(grant)}`, params: [r.id, r.mark] },
+        auditStatement(deps, { event: "content_mark_cleared", workspaceId: r.id, subject: r.id, detail: { mark: r.mark, dormant_cleared: counts.dormant, warnings_cleared: warnings, reason: r.reason } }, { onlyAfterOneChange: true }),
+        ...deleteExactly("dormant_warning", r.id, counts.dormant, counts.dormantTable),
+        ...deleteExactly("billing_warning", r.id, warnings),
+      ]);
+      cleared += 1;
+    } catch (err) {
+      if (!isNotNullViolation(err)) throw err;
+    }
+  }
+  return cleared;
+}
 
 /** Everything the sweep reads of one workspace, in one call: its billing row, its oldest account, and its warnings. */
-const candidateSql = (config: Config, withEnd: boolean) =>
+const candidateSql = (config: Config, withEnd: WithEnd) =>
   `SELECT ${billingColumnsSql(config, withEnd)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
   " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
   ` CASE WHEN ou.id IS NOT NULL AND ${aloneIn("workspace.id", "ou.id")} THEN 1 ELSE 0 END AS alone,` +
@@ -264,7 +321,7 @@ export const OVERDUE_CHECKED = 5;
 export async function overdueRemovalCounts(deps: Deps, marginMs: number): Promise<{ content: number; account: number; more: boolean }> {
   const now = deps.now();
   const cut = now - marginMs;
-  const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [cut, cut, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, ""]));
+  const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd, now), [cut, cut, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, ""]));
   let content = 0;
   let account = 0;
   for (const { id } of page.slice(0, OVERDUE_CHECKED)) {
@@ -310,6 +367,7 @@ function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolea
     wouldWarn: [],
     accountsRemoved: 0,
     beforeMigration: false,
+    migrationNeeded: null,
     keptOffClock: 0,
     keptOffClockIds: [],
     cyclesRestarted: 0,
@@ -446,13 +504,25 @@ async function sweepUnderLock(
   } catch (err) {
     if (!isBeforeContentRemoved(err)) throw err;
     s.beforeMigration = true;
+    s.migrationNeeded = "0047";
     return;
   }
-  if (!s.dryRun) await deps.db.batch(CLEAR_STALE_MARKS);
+  // And migration 0050 (rework round 7, P1): a removal records the day its warnings were for, and each pass checks
+  // them again; on a database before it the sweep would throw at its first removal, so nothing is sent or removed.
+  try {
+    await deps.db.first("SELECT removal_day FROM account_removal LIMIT 0");
+  } catch (err) {
+    if (!isBeforeRemovalDay(err)) throw err;
+    s.beforeMigration = true;
+    s.migrationNeeded = "0050";
+    return;
+  }
+  // With migration 0050 a plan given for free since a mark clears it too; on a database before it, as before (grantedPlanToo).
+  if (!s.dryRun) await grantedPlanToo((grant) => clearStaleMarks(deps, grant, room));
   // The accounts kept that the sweep will never remove: counted (one read), and listed in a dry run (one more).
   if (!room(3)) return void stop(s);
-  s.keptOffClock = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${KEPT_OFF_CLOCK_SQL}`))?.n ?? 0;
-  if (s.dryRun && s.keptOffClock > 0) s.keptOffClockIds = (await deps.db.all<{ id: string }>(`SELECT workspace.id AS id ${KEPT_OFF_CLOCK_SQL} ORDER BY workspace.id LIMIT ${KEPT_IDS_LISTED}`)).map((r) => r.id);
+  s.keptOffClock = await grantedPlanToo(async (grant) => (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${keptOffClockSql(grant)}`))?.n ?? 0);
+  if (s.dryRun && s.keptOffClock > 0) s.keptOffClockIds = await grantedPlanToo(async (grant) => (await deps.db.all<{ id: string }>(`SELECT workspace.id AS id ${keptOffClockSql(grant)} ORDER BY workspace.id LIMIT ${KEPT_IDS_LISTED}`)).map((r) => r.id));
 
   // The sweep's own removals that are not finished nor stopped: continued before anything else.
   const open = await deps.db.all<{ user_id: string; workspace_id: string }>(
@@ -486,7 +556,7 @@ async function sweepUnderLock(
   for (;;) {
     if (!room(1)) return void stop(s);
     // A database before 0044 has no trial end of its own: the query of before (trialEndToo).
-    const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [deps.now() + 366 * DAY, deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]));
+    const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd, deps.now()), [deps.now() + 366 * DAY, deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]));
     for (const { id, ends } of page) {
       afterEnd = ends;
       afterId = id;
@@ -507,7 +577,9 @@ async function sweepUnderLock(
       // after today. Its rows are forgotten (not in a dry run).
       if (staleCycle(clock, plan, now)) {
         s.cyclesRestarted += 1;
-        if (!s.dryRun) await deps.db.run(`DELETE FROM ${clock.kind === "dormant" ? "dormant_warning" : "billing_warning"} WHERE workspace_id = ? AND removal_at = ?`, [c.id, clock.removalDay]);
+        // In one write with its own row, warning_cycle_restarted (rework round 5, K1): which clock, the day the old
+        // cycle named, and how many warnings went, exactly (the write fails otherwise, and the next sweep tries again).
+        if (!s.dryRun && !(await restartCycle(deps, c.id, clock, plan))) continue;
         plan = planOf(clock, [], email, now);
       }
       if (plan.unconfirmed) {
@@ -558,7 +630,7 @@ async function sweepUnderLock(
         (clock.kind === "dormant" ? s.wouldRemoveAccounts : s.wouldRemove).push(c.id);
         continue;
       }
-      if (!(await startRemoval(deps, c, clock))) {
+      if (!(await startRemoval(deps, c, clock, email))) {
         s.held += 1;
         continue;
       }
@@ -649,7 +721,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   const dormant = clock.kind === "dormant";
   const mail = dormant
     ? dormantMail(c.email, { stage: due.stage as DormantStage, removalAt: due.namedAt, contentRemovedAt: clock.from }, origin, offer)
-    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c) }, origin, offer);
+    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c), ...(clock.kind === "trial" ? { trialEnd: trialEndOf(c), at: deps.now() } : {}), ...(clock.kind === "ended" && freePlanEndedAtOf(c, deps.now()) !== null ? { freePlanEndedAt: freePlanEndedAtOf(c, deps.now()) } : {}) }, origin, offer);
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     s.wouldWarn.push(`${c.id} (${dormant ? "account" : "content"}, ${due.stage} days before)`);
@@ -657,9 +729,15 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   }
   const table = dormant ? "dormant_warning" : "billing_warning";
   const key = [c.id, clock.removalDay, due.stage, email];
+  // Claimed only while the workspace is still as it was read (rework A2): a plan given for free, a
+  // trial's end moved or anything else of its clock changed since, and nothing is claimed or sent. The
+  // account it goes to too (rework round 2, C3): still active, with the address read, so an admin's
+  // disable in between means no mail and no row.
+  const held = asReadSql(c);
   const claimed = await deps.db.run(
-    `INSERT INTO ${table} (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, NULL, ?) ON CONFLICT DO NOTHING`,
-    [...key, deps.now(), due.namedAt],
+    `INSERT INTO ${table} (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) SELECT ?, ?, ?, ?, ?, NULL, ? WHERE EXISTS (SELECT 1 FROM workspace w WHERE ${held.sql})` +
+      " AND EXISTS (SELECT 1 FROM user u WHERE u.id = ? AND u.email = ? AND u.status = 'active') ON CONFLICT DO NOTHING",
+    [...key, deps.now(), due.namedAt, ...held.params, c.user_id, c.email],
   );
   if (claimed.changes !== 1) return false;
   try {
@@ -671,10 +749,19 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
     await deps.db.run(`DELETE FROM ${table} WHERE workspace_id = ? AND removal_at = ? AND stage = ? AND email_sha256 = ? AND sent_at IS NULL`, key);
     return true;
   }
-  await deps.db.batch([
-    { sql: `UPDATE ${table} SET sent_at = ? WHERE workspace_id = ? AND removal_at = ? AND stage = ? AND email_sha256 = ? AND sent_at IS NULL`, params: [deps.now(), ...key] },
-    auditStatement(deps, { event: "billing_warning_sent", workspaceId: c.id, subject: c.user_id, detail: { stage: due.stage, kind: clock.kind } }, { onlyAfterOneChange: true }),
-  ]);
+  const detail = { stage: due.stage, kind: clock.kind, named: due.namedAt };
+  try {
+    await deps.db.batch([
+      { sql: `UPDATE ${table} SET sent_at = ? WHERE workspace_id = ? AND removal_at = ? AND stage = ? AND email_sha256 = ? AND sent_at IS NULL`, params: [deps.now(), ...key] },
+      auditStatement(deps, { event: "billing_warning_sent", workspaceId: c.id, subject: c.user_id, detail }, { onlyAfterOneChange: true }),
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    // An admin's edit cleared the claim while the mail was out (rework round 6, M1): the mail went and the
+    // customer holds it, so the record says so, unguarded, with `cleared_by_edit`; the edit's fresh cycle
+    // stands. One workspace's race never stops the run for the others.
+    await deps.db.batch([auditStatement(deps, { event: "billing_warning_sent", workspaceId: c.id, subject: c.user_id, detail: { ...detail, cleared_by_edit: 1 } })]);
+  }
   s.mailsSent += 1;
   return true;
 }
@@ -723,6 +810,33 @@ async function heldBack(deps: Deps, c: Candidate, busy: (deps: Deps, ws: string)
 }
 
 /**
+ * The condition that the workspace `w` is still exactly as the candidate was read: on billing's
+ * trial, no allowance set by hand, and every column its clock is read from unchanged (its
+ * subscription, customer, status, period's end, cancel time, end, creation, pending checkout and
+ * content mark; with migration 0044 read its own trial end, and with 0050 read its plan given for
+ * free). The start of a removal and the claim of a warning both hold it (rework A1, A2), so an edit
+ * of the admin's that lands after the read (a trial's end moved, a plan given) stops either. Only
+ * what was read is named, so a database before 0044 or 0050 runs the text of before.
+ */
+function asReadSql(c: Candidate): { sql: string; params: (string | number | null)[] } {
+  const withTrialEnd = "trial_ends" in c;
+  const granted = "granted_plan" in c;
+  return {
+    sql:
+      "w.id = ? AND w.billing_trial = 1 AND w.storage_allowance_bytes IS NULL AND w.checkout_session_id IS ?" +
+      " AND w.subscription_status IS ? AND w.stripe_subscription_id IS ? AND w.stripe_customer_id IS ? AND w.subscription_ended_at IS ? AND w.created_at = ?" +
+      " AND w.subscription_period_end IS ? AND w.subscription_cancel_at IS ? AND w.content_removed_at IS ?" +
+      (withTrialEnd ? " AND w.trial_ends_at IS ?" : "") +
+      (granted ? " AND w.granted_plan IS ? AND w.granted_until IS ?" : ""),
+    params: [
+      c.id, c.checkout_session, c.status, c.subscription, c.customer, c.ended_at, c.created_at, c.period_end, c.cancel_at, c.content_removed_at,
+      ...(withTrialEnd ? [c.trial_ends ?? null] : []),
+      ...(granted ? [c.granted_plan ?? null, c.granted_until ?? null] : []),
+    ],
+  };
+}
+
+/**
  * Starts the removal in one batch, under the conditions read again in SQL: the account still
  * active, no admin, with the address the warnings went to, alone in its workspace; the workspace
  * still on the clock exactly as read (its subscription, customer, status, period's end, cancel
@@ -732,15 +846,28 @@ async function heldBack(deps: Deps, c: Candidate, busy: (deps: Deps, ws: string)
  * SWEEP_ACTOR, with two audit rows that guard the batch. False when anything changed meanwhile:
  * nothing was written.
  */
-async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boolean> {
+async function startRemoval(deps: Deps, c: Candidate, clock: Clock, email: string): Promise<boolean> {
   // With the kept versions' files in the count and their removal (src/kept.ts), or on a database before migration 0042 without them.
-  return beforeKeptToo(() => startRemovalAt(deps, c, clock, true), () => startRemovalAt(deps, c, clock, false));
+  return beforeKeptToo(() => startRemovalAt(deps, c, clock, true, email), () => startRemovalAt(deps, c, clock, false, email));
 }
 
-async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean): Promise<boolean> {
+/**
+ * The SQL condition that every warning of the removal (its clock's stages, all accepted) is still recorded for
+ * this removal day and address (rework round 5, J2): an edit pair that clears them and puts back every other
+ * column the start holds (an allowance set then taken off, a disable then an enable) leaves no removal to start
+ * or go on. Three parameters: the workspace, the removal day, the address's digest.
+ */
+export function warningsInFullSql(clock: Clock): string {
+  const table = clock.kind === "dormant" ? "dormant_warning" : "billing_warning";
+  const stages = clock.kind === "dormant" ? DORMANT_STAGES : [30, 7, 1];
+  return `(SELECT count(DISTINCT v.stage) FROM ${table} v WHERE v.workspace_id = ? AND v.removal_at = ? AND v.email_sha256 = ? AND v.sent_at IS NOT NULL AND v.stage IN (${stages.join(", ")})) = ${stages.length}`;
+}
+
+async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean, email: string): Promise<boolean> {
   const ws = c.id;
   const uid = c.user_id!;
   const now = deps.now();
+  const held = asReadSql(c);
   const counts = await deps.db.first<{ files: number; tours: number; items: number }>(
     `SELECT (${filesSql(k)}) AS files, (SELECT count(*) FROM tour WHERE workspace_id = ?) AS tours, (SELECT count(*) FROM media WHERE workspace_id = ?) AS items`,
     [...filesParams(ws, k), ws, ws],
@@ -750,14 +877,13 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
       {
         sql:
           "UPDATE user SET status = 'disabled' WHERE id = ? AND status = 'active' AND is_admin = 0 AND email = ?" +
-          " AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.billing_trial = 1 AND w.storage_allowance_bytes IS NULL AND w.checkout_session_id IS NULL" +
-          " AND w.subscription_status IS ? AND w.stripe_subscription_id IS ? AND w.stripe_customer_id IS ? AND w.subscription_ended_at IS ? AND w.created_at = ?" +
-          " AND w.subscription_period_end IS ? AND w.subscription_cancel_at IS ? AND w.content_removed_at IS ?)" +
+          ` AND EXISTS (SELECT 1 FROM workspace w WHERE ${held.sql} AND w.checkout_session_id IS NULL)` +
           " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = ?)" +
           " AND NOT EXISTS (SELECT 1 FROM stripe_checkout k WHERE k.workspace_id = ? AND k.expires_at > ?)" +
           " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ? OR r.workspace_id = ?)" +
-          ` AND ${aloneIn("?", "user.id")}`,
-        params: [uid, c.email, ws, c.status, c.subscription, c.customer, c.ended_at, c.created_at, c.period_end, c.cancel_at, c.content_removed_at, ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws],
+          ` AND ${aloneIn("?", "user.id")}` +
+          ` AND ${warningsInFullSql(clock)}`,
+        params: [uid, c.email, ...held.params, ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws, ws, clock.removalDay, email],
       },
       auditStatement(deps, { event: "account_disabled", workspaceId: ws, subject: uid, detail: { by: "billing_sweep" } }, { onlyAfterOneChange: true }),
       { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, uid] },
@@ -765,8 +891,9 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
       { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, uid] },
       {
         // The content's removal keeps the account (migration 0047); a dormant account's removes it.
-        sql: `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, keeps_account) SELECT ?, ?, ?, ${filesSql(k)}, ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)`,
-        params: [uid, ws, SWEEP_ACTOR, ...filesParams(ws, k), now, clock.kind === "dormant" ? 0 : 1, uid],
+        // With the removal day its warnings were checked for (rework round 6, M4): each pass checks that day's again.
+        sql: `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, keeps_account, removal_day) SELECT ?, ?, ?, ${filesSql(k)}, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)`,
+        params: [uid, ws, SWEEP_ACTOR, ...filesParams(ws, k), now, clock.kind === "dormant" ? 0 : 1, clock.removalDay, uid],
       },
       auditStatement(
         deps,
@@ -783,17 +910,48 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
   return true;
 }
 
+/**
+ * Forgets a stale cycle's warnings (staleCycle) and records it: the rows of this removal day, deleted in one write
+ * with a `warning_cycle_restarted` row that says which clock, the newest day the old cycle named, the count deleted
+ * (guarded: a different count undoes the write) and why. False when the write was undone.
+ */
+async function restartCycle(deps: Deps, ws: string, clock: Clock, plan: { sent: Partial<Record<number, { named_at: number }>> }): Promise<boolean> {
+  const table = clock.kind === "dormant" ? "dormant_warning" : "billing_warning";
+  const n = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE workspace_id = ? AND removal_at = ?`, [ws, clock.removalDay]))?.n ?? 0;
+  const named = Math.max(...Object.values(plan.sent).map((r) => r!.named_at));
+  try {
+    await deps.db.batch([
+      auditStatement(deps, { event: "warning_cycle_restarted", workspaceId: ws, subject: ws, detail: { clock: clock.kind === "dormant" ? "dormant" : "content", named, warnings_cleared: n, reason: "stale" } }),
+      { sql: `DELETE FROM ${table} WHERE workspace_id = ? AND removal_at = ?`, params: [ws, clock.removalDay] },
+      { sql: "UPDATE workspace SET name = CASE WHEN changes() = ? THEN name ELSE NULL END WHERE id = ?", params: [n, ws] },
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    return false;
+  }
+  return true;
+}
+
 /** What a removal in progress needs re-read before each pass: its billing row and what the start's guard held. */
 type Recheck = BillingRow & { content_removed_at: number | null; site: number; shared: number; user_admin: number | null; late_checkouts: number };
+
+/** True for the error of a database before migration 0050: account_removal has no removal_day (rework round 7, P1). */
+function isBeforeRemovalDay(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such column: (?:[a-z_]+\.)?removal_day(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
+}
 
 /**
  * The re-check before a pass (0.1.62): "go", "hold" (Stripe gave no definite answer: try at the
  * next sweep), or the fixed word of why the removal stops for good: "live" (a live subscription,
  * stored or at Stripe, which is then stored), "checkout" (a checkout of the workspace made after
  * the removal started, or not expired, or pending on the record), "left_clock" (the workspace is on
- * no clock any more: an allowance set by hand, billing off for it, an admin's, more accounts).
+ * no clock any more: an allowance set by hand, billing off for it, an admin's, more accounts), "not_due"
+ * (on its trial's clock, but its removal day, read again now, is not reached: its trial's end was moved later).
  */
-async function recheck(deps: Deps, ws: string, userId: string, startedAt: number, keepsAccount: boolean): Promise<"go" | "hold" | "live" | "checkout" | "left_clock"> {
+async function recheck(deps: Deps, ws: string, userId: string, startedAt: number, keepsAccount: boolean, removalDay: number | null): Promise<"go" | "hold" | "live" | "checkout" | "left_clock" | "not_due" | "warnings_gone"> {
   const now = deps.now();
   const row = await trialEndToo((withEnd) => deps.db.first<Recheck>(
     `SELECT ${billingColumnsSql(deps.config, withEnd)}, workspace.content_removed_at AS content_removed_at, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
@@ -808,6 +966,21 @@ async function recheck(deps: Deps, ws: string, userId: string, startedAt: number
   // The clock the removal was started on: the content's, or the dormant account's (migration 0047).
   const onClock = keepsAccount ? clockOf(row, row.site === 1, now, row.shared === 1) : dormantClockOf(row, row.site === 1, now, row.shared === 1);
   if (row.user_admin !== 0 || onClock === null) return "left_clock";
+  // Still due by the clock as re-read now (rework A1): on a trial's clock, its removal day reached and
+  // its 90 days passed, so a trial end an admin moved later after the start stops it. Only the trial's
+  // clock: its end is the one an admin edit moves. An ended subscription's end is Stripe's, and a notice
+  // that stores it a little ahead of this clock must not undo a removal under way (test/billing-content-kept.test.ts).
+  if (onClock.kind === "trial" && (now < onClock.removalDay || now <= onClock.end)) return "not_due";
+  // Every warning of the removal still recorded for the day its start was guarded on, and this address (rework
+  // round 5 J2, round 6 M4): cleared since, by an edit that gives a fresh cycle, the removal stops. That day, not
+  // the one the clock reads now: an ended subscription's end is Stripe's, and a notice that stores it a little
+  // later moves the clock's day without undoing the warnings the removal went on. A removal started before
+  // migration 0050 recorded no day: its start had no such check either, and none is made.
+  if (removalDay !== null) {
+    const to = await deps.db.first<{ email: string }>("SELECT email FROM user WHERE id = ?", [userId]);
+    const full = to === null ? null : await deps.db.first<{ ok: number }>(`SELECT ${warningsInFullSql(onClock)} AS ok`, [ws, removalDay, await emailSha256(to.email)]);
+    if (full === null || full.ok !== 1) return "warnings_gone";
+  }
   // Stripe is asked whatever the record says: what Stripe says is not over is stored, and so cancelled.
   if (row.subscription !== null) {
     const answer = await subscriptionBeforeRemoval(deps, row, "all");
@@ -842,8 +1015,8 @@ async function continueRemoval(
   if (!room(12)) return "out_of_budget";
   const t = await readTarget(deps, userId);
   if (t === null || t.workspace_id !== ws || t.removing !== 1 || t.status !== "disabled") return "held";
-  const record = await deps.db.first<{ total: number; created_at: number; stopped_at: number | null; keeps_account: number }>(
-    "SELECT total, created_at, stopped_at, keeps_account FROM account_removal WHERE user_id = ? AND workspace_id = ? AND started_by = ?",
+  const record = await deps.db.first<{ total: number; created_at: number; stopped_at: number | null; keeps_account: number; removal_day: number | null }>(
+    "SELECT total, created_at, stopped_at, keeps_account, removal_day FROM account_removal WHERE user_id = ? AND workspace_id = ? AND started_by = ?",
     [userId, ws, SWEEP_ACTOR],
   );
   if (record === null || record.stopped_at !== null) return "held";
@@ -854,7 +1027,7 @@ async function continueRemoval(
     // The lock renewed between passes too (third review L3): lost, this sweep stops at once.
     if (!(await keepLock())) return "out_of_budget";
     const keeps = record.keeps_account === 1;
-    const check = await recheck(deps, ws, userId, record.created_at, keeps);
+    const check = await recheck(deps, ws, userId, record.created_at, keeps, record.removal_day);
     if (check === "hold") return "held";
     if (check !== "go") {
       await stopRemoval(deps, ws, userId, check);
@@ -897,7 +1070,7 @@ async function continueRemoval(
 }
 
 /** Stops a removal for good: marked stopped (no sweep continues it), with the audit row `billing_removal_stopped` and the reason, a billing problem for the admin. */
-async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live" | "checkout" | "left_clock"): Promise<void> {
+async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live" | "checkout" | "left_clock" | "not_due" | "warnings_gone"): Promise<void> {
   try {
     await deps.db.batch([
       { sql: "UPDATE account_removal SET stopped_at = ? WHERE user_id = ? AND workspace_id = ? AND stopped_at IS NULL", params: [deps.now(), userId, ws] },
@@ -947,7 +1120,7 @@ export function sweepLines(s: SweepSummary): string[] {
   if (!s.billing) return ["Billing is off on this site, so there is nothing to sweep. Nothing was changed."];
   if (s.alreadyRunning) return ["A billing sweep is already running. Nothing was done."];
   // UNAPPROVED wording (this line, and the dry run's three groups and the line of accounts removed below)
-  if (s.beforeMigration) return ["The database is before migration 0047, so no warning was sent and nothing was removed. Run the migrations."];
+  if (s.beforeMigration) return [`The database is before migration ${s.migrationNeeded ?? "0047"}, so no warning was sent and nothing was removed. Run the migrations.`];
   const lines = [
     s.dryRun ? "Dry run: nothing was sent, changed or removed." : "Billing sweep done.",
     `Workspaces looked at: ${s.checked}.`,

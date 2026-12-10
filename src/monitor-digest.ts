@@ -23,7 +23,7 @@
 //
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
-import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
+import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, trialEndSql, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { paidWords } from "./billing-rules.ts";
 import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
@@ -34,7 +34,7 @@ const DAY_MS = 86_400_000;
 const ROWS_AT_MOST = 1000;
 
 /** What a plan name is read from: the workspace's billing columns, as PLAN_COLUMNS_SQL reads them. */
-export type PlanRow = { status: string | null; trial: number; admin: number; own_allowance: number | null; subscription: string | null; sub_plan: string | null };
+export type PlanRow = { status: string | null; trial: number; admin: number; own_allowance: number | null; subscription: string | null; sub_plan: string | null; granted_plan?: string | null; granted_until?: number | null; trial_end?: number | null };
 
 /** The columns of PlanRow, over the row `workspace` in scope. They take no parameter. */
 export const PLAN_COLUMNS_SQL =
@@ -57,11 +57,21 @@ function paidPlanOf(stored: unknown): string {
  * billing needs for its own column check and types anyway. The digest names it as billing stores
  * it, counts it in the totals and names a switch to or from it, with no change here.
  */
-export function planName(row: PlanRow): string {
+export function planName(row: PlanRow, now?: number): string {
   if (isLive(row.status)) return paidPlanOf(row.sub_plan);
-  if (isEnded(row.status)) return "ended";
-  if (row.trial === 1 && row.admin !== 1 && !(row.own_allowance !== null && row.subscription === null)) return "trial";
-  return "no plan";
+  // A workspace that has everything (the admin's, made before billing, or an allowance set by hand with no
+  // subscription) is that, a plan given for free or not, as standingOf treats it (rework round 2, D12).
+  // An allowance set by hand, whatever the subscription's state but live (rework round 6, M6), as standingOf says.
+  const exempt = row.trial !== 1 || row.admin === 1 || row.own_allowance !== null;
+  if (exempt) return "no plan";
+  // A plan the admin gave for free, while it lasts at `now` (migration 0050): "granted essentials" or "granted personal".
+  const g = grantOf(row);
+  if (now !== undefined && g !== null && grantActive(row, now)) return `granted ${g.plan}`;
+  // A free plan that ended once the trial was over is ended, as standingOf says (rework round 4, G5).
+  if (now !== undefined && g !== null && typeof row.trial_end === "number" && now >= row.trial_end) return "ended";
+  // Ended as standingOf says it (rework round 3, E6): a cancelled or unpaid subscription; one that never began (incomplete_expired) leaves the trial.
+  if (isLapsed(row.status)) return "ended";
+  return "trial";
 }
 
 /**
@@ -134,14 +144,16 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const end = dayStart + DAY_MS;
   const total = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM user WHERE created_at >= ? AND created_at < ?", [dayStart, end]);
   // Its own workspace: the one whose oldest member it is. LEFT JOIN, so an account without a membership is listed too.
-  const fresh = await deps.db.all<PlanRow & { email: string; own: number | null }>(
-    `SELECT u.email AS email, ${PLAN_COLUMNS_SQL},` +
+  // With a plan given for free (migration 0050); on a database before it, as before (grantedPlanToo).
+  const fresh = await grantedPlanToo((grant) => deps.db.all<PlanRow & { email: string; own: number | null }>(
+    `SELECT u.email AS email, ${PLAN_COLUMNS_SQL},${grant ? ` ${GRANTED_COLUMNS_SQL}, ${trialEndSql("workspace", true)} AS trial_end,` : ""}` +
       " (SELECT o.user_id FROM membership o WHERE o.workspace_id = m.workspace_id ORDER BY o.created_at, o.user_id LIMIT 1) = u.id AS own" +
       " FROM user u LEFT JOIN membership m ON m.user_id = u.id LEFT JOIN workspace ON workspace.id = m.workspace_id" +
       ` WHERE u.created_at >= ? AND u.created_at < ? ORDER BY u.created_at, u.id LIMIT ${DIGEST_LINES_AT_MOST}`,
     [dayStart, end],
-  );
-  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r) }));
+  ));
+  // Each named as of the day the digest covers, its last moment (D12): a free plan that ended since is still that day's.
+  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r, end - 1) }));
 
   const rows = await deps.db.all<{ workspace_id: string | null; detail: string | null }>(
     `SELECT workspace_id, detail FROM audit WHERE event = 'billing_changed' AND at >= ? AND at < ? AND workspace_id IS NOT NULL ORDER BY at, id LIMIT ${ROWS_AT_MOST}`,

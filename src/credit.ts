@@ -31,7 +31,7 @@
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, LAPSED_STATUSES, billingColumnsSql, trialEndToo, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+import { LAPSED_STATUSES, billingColumnsSql, trialEndToo, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, grantClause, grantSql, grantTime, standingOf, type BillingRow, type BillingSettings, type GrantAt, type WithEnd } from "./billing-rules.ts";
 import { apiError, json } from "./http.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { hitLimit, workspaceKey, type Limit } from "./rate.ts";
@@ -66,21 +66,29 @@ const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ")
  * in the same statement. Without billing it reads the flag alone (every workspace is exempt);
  * with the site's line off and no billing it reads nothing at all.
  */
-export function creditSql(config: CreditConfig, ws: string, column = true): string {
+export function creditSql(config: CreditConfig, ws: string, column: boolean, at: GrantAt | null): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
   // A database migration 0031 has not reached (beforeCreditLineToo): no switch to read, so no value.
   if (!column) return "NULL";
   if (!billingConfigured(config)) return config.creditLine === false ? "0" : `(SELECT ${HIDDEN_BIT} * coalesce(workspace.credit_line_off, 0) FROM workspace WHERE workspace.id = ${ws})`;
   const hidden = `${HIDDEN_BIT} * coalesce(workspace.credit_line_off, 0)`;
+  // With a plan the admin gave (at a time, on a database with migration 0050), two clauses more
+  // (grantClause): while it lasts, as a subscriber of that plan; once it ended, the trial's stamp
+  // while the trial runs, else as a lapsed subscription.
+  const now = grantTime(at);
+  const g = now === null ? null : grantSql("workspace", now);
   return (
     "(SELECT CASE" +
     // Subscribed (a live status wins over everything, as standingOf says): Personal always shows it.
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN CASE WHEN ${PLAN_SQL} = 'personal' THEN 0 ELSE ${hidden} END` +
-    // Exempt: made while billing was off, or the admin's; or an allowance set by hand, never a subscription.
+    // Exempt: made while billing was off, or the admin's; or an allowance set by hand, whatever the subscription's
+    // state but live (rework round 6, M6). It wins over a grant.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN ${hidden}` +
-    ` WHEN workspace.storage_allowance_bytes IS NOT NULL AND workspace.stripe_subscription_id IS NULL THEN ${hidden}` +
+    ` WHEN workspace.storage_allowance_bytes IS NOT NULL THEN ${hidden}` +
+    (g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND ${g.active} THEN CASE WHEN ${g.personal} THEN 0 ELSE ${hidden} END`)) +
     // A lapsed subscription: no stamp, the line always.
     ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN 0` +
+    (g === null ? "" : grantClause(` WHEN ${g.given} THEN CASE WHEN ${g.trialEnd} > ${now} THEN ${STAMP_BIT} ELSE 0 END`)) +
     // The trial (also past its end): the stamp, the line always.
     ` ELSE ${STAMP_BIT} END FROM workspace WHERE workspace.id = ${ws})`
   );
@@ -159,6 +167,7 @@ export function creditRuleOf(config: CreditConfig, row: BillingRow | null, now: 
   if (row === null) return ruleOf("lapsed");
   const s = standingOf(row, now);
   if (s.kind === "subscribed") return ruleOf(row.plan === "personal" ? "personal" : null);
+  if (s.kind === "granted") return ruleOf(s.plan === "personal" ? "personal" : null);
   if (s.kind === "exempt") return ruleOf(null);
   if (s.kind === "ended") return ruleOf("lapsed");
   return ruleOf("trial");
@@ -182,7 +191,7 @@ type Row = { off: number | null } & Partial<BillingRow>;
 async function rowOf(deps: Deps, workspaceId: string): Promise<{ off: boolean; rule: CreditRule } | null> {
   const billing = billingConfigured(deps.config);
   // With billing, the workspace's own trial end too (migration 0044); on a database before it, the text of before (trialEndToo).
-  const sql = (withEnd: boolean) =>
+  const sql = (withEnd: WithEnd) =>
     billing ? `SELECT workspace.credit_line_off AS off, ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?` : "SELECT workspace.credit_line_off AS off FROM workspace WHERE workspace.id = ?";
   const row = await trialEndToo((withEnd) => deps.db.first<Row>(sql(withEnd), [workspaceId]));
   if (row === null) return null;

@@ -18,7 +18,7 @@
 // whole numbers under the job's own keys (SUMMARY_KEYS), never a workspace's name or id, an address or
 // a file key. The newest RUNS_KEPT rows per job are kept.
 import { monitorNotices } from "./monitor-checks.ts";
-import { auditStatement, type AuditEvent } from "./audit.ts";
+import { actorNameFrom, auditStatement, type AuditEvent } from "./audit.ts";
 import type { Db, Deps, Stmt } from "./ports.ts";
 
 export const SCHEDULED_JOBS = ["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"] as const;
@@ -93,7 +93,7 @@ export const SUMMARY_KEYS: Readonly<Record<ScheduledJob, readonly string[]>> = {
   monitor: ["checks", "failed", "warnings", "mails", "not_sent", "busy", "unfinished"],
   "billing-sweep": ["looked", "warned", "not_sent", "waiting", "unconfirmed", "would_warn", "started", "removed", "in_progress", "stopped", "would_remove", "accounts_removed", "would_remove_accounts", "kept_off_clock", "restarted", "removal_off", "held", "capped", "billing_off", "mail_off", "busy", "more", "unfinished"],
   "storage-sweep": ["looked", "sent", "not_sent", "waiting", "unconfirmed", "would_send", "mail_off", "more", "unfinished"],
-  "audit-trim": ["removed", "would_remove", "off", "refused", "bad_setting", "no_room", "more", "unfinished"],
+  "audit-trim": ["removed", "would_remove", "off", "refused", "bad_setting", "bad_admin_setting", "keep_days", "admin_keep_days", "no_room", "more", "unfinished"],
   "direct-sweep": ["removed", "would_remove", "failed", "more", "unfinished"],
 };
 
@@ -419,14 +419,15 @@ export const TICK_STOPPED_MS = 45 * MINUTE_MS;
  */
 export async function startJobs(deps: Deps, adminId: string): Promise<"started" | "already" | "no_tick"> {
   const now = deps.now();
-  const t = await deps.db.first<{ last_at: number; prev_at: number | null; started_at: number | null }>("SELECT last_at, prev_at, started_at FROM job_tick WHERE id = 1");
+  // The admin's username for the audit row (rework round 5, K6), read with the tick: no call more.
+  const t = await deps.db.first<{ last_at: number; prev_at: number | null; started_at: number | null; actor: string | null }>("SELECT last_at, prev_at, started_at, (SELECT u.username FROM user u WHERE u.id = ?) AS actor FROM job_tick WHERE id = 1", [adminId]);
   if (t !== null && t.started_at !== null) return "already";
   const ticking = (x: { last_at: number; prev_at: number | null } | null): boolean =>
     x !== null && x.prev_at !== null && x.prev_at >= now - START_TICK_MS && x.last_at <= now + START_TICK_MS && x.last_at - x.prev_at >= START_TICK_GAP_MS;
   if (!ticking(t)) return "no_tick";
   await deps.db.batch([
     { sql: "UPDATE job_tick SET started_at = ?, started_by = ? WHERE id = 1 AND started_at IS NULL AND prev_at >= ? AND last_at - prev_at >= ?", params: [now, adminId, now - START_TICK_MS, START_TICK_GAP_MS] },
-    auditStatement(deps, { event: "jobs_started", userId: adminId }, { onlyAfterOneChange: true }),
+    auditStatement(deps, { event: "jobs_started", userId: adminId, detail: { actor: actorNameFrom(t!.actor) } }, { onlyAfterOneChange: true }),
     {
       sql: `UPDATE job_schedule SET claimed_slot = CASE WHEN CAST(? AS INTEGER) - ${SLOT_OF_SQL} >= every_minutes * 30000 THEN max(coalesce(claimed_slot, 0), ${SLOT_OF_SQL}) ELSE claimed_slot END`,
       params: [now, now, now],
@@ -569,9 +570,10 @@ export function changeProblem(job: ScheduledJob, c: ScheduleChange): "cannot_pau
  * when nothing changes. Refused before the jobs are started. Two calls (the read and the batch).
  */
 export async function setSchedule(deps: Deps, adminId: string, job: ScheduledJob, c: ScheduleChange): Promise<{ changed: boolean; event: AuditEvent | null } | "not_started" | null> {
-  const old = await deps.db.first<{ enabled: number; every_minutes: number; at_minute: number; started_at: number | null }>(
-    "SELECT enabled, every_minutes, at_minute, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule WHERE job = ?",
-    [job],
+  // The admin's username for the audit row (rework round 5, K6), read with the schedule: no call more.
+  const old = await deps.db.first<{ enabled: number; every_minutes: number; at_minute: number; started_at: number | null; actor: string | null }>(
+    "SELECT enabled, every_minutes, at_minute, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at, (SELECT u.username FROM user u WHERE u.id = ?) AS actor FROM job_schedule WHERE job = ?",
+    [adminId, job],
   );
   if (old === null) return null;
   if (old.started_at === null) return "not_started";
@@ -594,7 +596,7 @@ export async function setSchedule(deps: Deps, adminId: string, job: ScheduledJob
       sql: `UPDATE job_schedule SET enabled = ?, every_minutes = ?, at_minute = ?, changed_by = ?, changed_at = ?, claimed_slot = max(coalesce(claimed_slot, 0), ?)${pause} WHERE job = ? AND enabled = ? AND every_minutes = ? AND at_minute = ?`,
       params: [enabled, c.every_minutes, c.at_minute, adminId, now, current, ...pauseParams, job, old.enabled, old.every_minutes, old.at_minute],
     },
-    auditStatement(deps, { event, userId: adminId, detail: { job: auditWord(job), on: enabled, every_minutes: c.every_minutes, at_minute: c.at_minute, was_every_minutes: old.every_minutes, was_at_minute: old.at_minute } }, { onlyAfterOneChange: true }),
+    auditStatement(deps, { event, userId: adminId, detail: { job: auditWord(job), on: enabled, every_minutes: c.every_minutes, at_minute: c.at_minute, was_every_minutes: old.every_minutes, was_at_minute: old.at_minute, actor: actorNameFrom(old.actor) } }, { onlyAfterOneChange: true }),
   ]);
   return { changed: true, event };
 }
@@ -611,7 +613,8 @@ export function auditWord(job: ScheduledJob): string {
  * of a job that is off (`paused`), and a job the database has no row of (`missing`). Two calls.
  */
 export async function queueRun(deps: Deps, adminId: string, job: ScheduledJob, kind: "run" | "trial"): Promise<"queued" | "not_started" | "paused" | "missing"> {
-  const row = await deps.db.first<{ enabled: number; started_at: number | null }>("SELECT enabled, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule WHERE job = ?", [job]);
+  // The admin's username for the audit row (rework round 5, K6), read with the schedule: no call more.
+  const row = await deps.db.first<{ enabled: number; started_at: number | null; actor: string | null }>("SELECT enabled, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at, (SELECT u.username FROM user u WHERE u.id = ?) AS actor FROM job_schedule WHERE job = ?", [adminId, job]);
   if (row === null) return "missing";
   if (row.started_at === null) return "not_started";
   if (kind === "run" && row.enabled !== 1) return "paused";
@@ -622,7 +625,7 @@ export async function queueRun(deps: Deps, adminId: string, job: ScheduledJob, k
       : "UPDATE job_schedule SET trial_queued_by = ?, trial_queued_at = coalesce(trial_queued_at, ?) WHERE job = ?";
   await deps.db.batch([
     { sql, params: [adminId, now, job] },
-    auditStatement(deps, { event: kind === "run" ? "job_run_queued" : "job_trial_queued", userId: adminId, detail: { job: auditWord(job) } }, { onlyAfterOneChange: true }),
+    auditStatement(deps, { event: kind === "run" ? "job_run_queued" : "job_trial_queued", userId: adminId, detail: { job: auditWord(job), actor: actorNameFrom(row.actor) } }, { onlyAfterOneChange: true }),
   ]);
   return "queued";
 }

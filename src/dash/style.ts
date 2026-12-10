@@ -561,4 +561,26 @@ ${SETTINGS_SKETCH_CSS}/* The Embed box on the Tours page (Plan 11, its approved 
 .embed-box .corners label { margin: 0; font-weight: 400; }
 .inline .embed-width { flex: 0 1 120px; }
 .embed-dims { color: var(--text-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+/* The Admin page's Plan column and one workspace's page (the approved admin edits mockup, src/dash/admin-workspace.ts). */
+.accounts td.plan { min-width: 9em; }
+.accounts td.plan .tag { margin-left: 6px; }
+.back-line { margin: 0 0 12px; }
+.edit-rows .row .r { justify-content: flex-end; text-align: right; }
+.edit-rows .row .r .d { color: var(--text-muted); font-size: 13px; }
+.edit-rows .row > span:first-child { font-weight: 600; }
+.edit-box { max-height: calc(100vh - 32px); overflow: auto; }
+.dialog label.chk { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; font-size: 14px; font-weight: 400; line-height: 20px; cursor: pointer; }
+.dialog label.chk input { margin-top: 3px; flex: none; }
+.change-list { margin: 8px 0 0; padding-left: 20px; font-size: 14px; line-height: 20px; }
+.change-list li { margin: 0 0 4px; }
+.before-after { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); font-size: 14px; }
+.before-after dt { color: var(--text-muted); }
+.before-after dd { margin: 0; font-weight: 600; }
+.audit-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 0 0 12px; }
+.audit-tools > div { flex: 0 1 220px; }
+.audit-tools label { display: block; font-weight: 600; font-size: 13px; line-height: 18px; margin: 0 0 4px; }
+.accounts.audit td { vertical-align: top; }
+.accounts.audit .rec { display: block; margin-top: 4px; font: 12px/16px var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
+.accounts.audit .ba { white-space: normal; min-width: 7em; }
+.accounts.audit .ba s { color: var(--text-muted); }
 `;

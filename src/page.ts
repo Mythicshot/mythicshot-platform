@@ -33,7 +33,7 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditFor, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { trialEndToo } from "./billing-rules.ts";
+import { trialEndToo, type GrantAt } from "./billing-rules.ts";
 import { brandLabel, brandLevels, brandLogoPath, brandFor, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
@@ -224,8 +224,11 @@ const PAGE_SQL_BEFORE_ACCOUNTS = `SELECT s.data ${PAGE_FROM}`;
 // own workspace: no call more.
 // The workspace's brand (brandSql, src/workspace-brand.ts) comes after the credit, so a database
 // before 0031 names the credit's column first and is answered in two calls, as before.
-const pageSql = (config: Parameters<typeof creditSql>[0], column = true, brand: boolean | BrandLevel = column) =>
-  `SELECT s.data, ${creditSql(config, "t.workspace_id", column)} AS credit, ${brandSql(config, "t.workspace_id", brand)} AS brand ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
+// Both read at the request's clock (`at`), so a plan the admin gave (migration 0050) counts on the
+// page while it lasts and stops counting the moment it ends, with no write; a database before 0050
+// (withEnd not true) reads no grant column.
+const pageSql = (config: Parameters<typeof creditSql>[0], at: GrantAt, column: boolean, brand: boolean | BrandLevel = column) =>
+  `SELECT s.data, ${creditSql(config, "t.workspace_id", column, at)} AS credit, ${brandSql(config, "t.workspace_id", brand, at)} AS brand ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -559,8 +562,8 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       () =>
         trialEndToo((withEnd) =>
           beforeCreditLineToo(
-            () => brandLevels((level) => deps.db.first<Row>(pageSql(deps.config, true, level) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug])),
-            () => deps.db.first<Row>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug]),
+            () => brandLevels((level) => deps.db.first<Row>(pageSql(deps.config, { now: deps.now(), withEnd }, true, level) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug])),
+            () => deps.db.first<Row>(pageSql(deps.config, { now: deps.now(), withEnd }, false) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug]),
           ),
         ),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),

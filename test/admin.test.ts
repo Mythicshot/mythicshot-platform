@@ -253,7 +253,7 @@ describe("the first admin", () => {
     await claimFirstAdmin(deps, { email: "you@example.com", username: "robin" });
     const rows = await deps.db.all<Record<string, unknown>>("SELECT * FROM audit");
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ id: expect.stringMatching(/^aud_[0-9a-f]{24}$/), at: NOW, event: "first_admin", user_id: site.userId, workspace_id: site.workspaceId, subject: site.userId, detail: null });
+    expect(rows[0]).toEqual({ id: expect.stringMatching(/^aud_[0-9a-f]{24}$/), at: NOW, event: "first_admin", user_id: site.userId, workspace_id: site.workspaceId, subject: site.userId, detail: null, seq: expect.any(Number) });
     const text = JSON.stringify(rows);
     for (const never of ["you@example.com", "example.com", "robin", "typed-at-setup", "@"]) expect(text, never).not.toContain(never);
   });
@@ -279,7 +279,7 @@ describe("the printed sign-in link", () => {
     expect(JSON.stringify(stored)).not.toContain(code.slice(4));
 
     const audit = await deps.db.all<Record<string, unknown>>("SELECT * FROM audit WHERE event = 'signin_link_printed'");
-    expect(audit).toEqual([{ id: expect.stringMatching(/^aud_[0-9a-f]{24}$/), at: NOW, event: "signin_link_printed", user_id: site.userId, workspace_id: site.workspaceId, subject: site.userId, detail: null }]);
+    expect(audit).toEqual([{ id: expect.stringMatching(/^aud_[0-9a-f]{24}$/), at: NOW, event: "signin_link_printed", user_id: site.userId, workspace_id: site.workspaceId, subject: site.userId, detail: null, seq: expect.any(Number) }]);
     for (const never of [code, code.slice(4), "example.com", "@", String(stored[0].hash)]) expect(JSON.stringify(await deps.db.all("SELECT * FROM audit")), never).not.toContain(never);
 
     // It signs in once, as a mailed link does.

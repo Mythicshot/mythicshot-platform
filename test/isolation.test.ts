@@ -687,7 +687,13 @@ const SELF_ENDS = Object.entries(SELF).filter(([, entry]) => entry.ends !== unde
 const SELF_CHANGES = Object.keys(SELF).filter((key) => SELF[key].changes !== undefined && key.includes("/account/email"));
 
 /** The fields of one account in the admin's list: who it is, its counts and its allowance. */
-const ACCOUNT_FIELDS = ["id", "username", "email", "status", "admin", "created_at", "deleting", "workspace_id", "workspace_name", "tours", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "counted", "counted.pictures", "counted.logos", "counted.uploads_in_progress", "counted.images", "counted.gifs", "terms"];
+/** One row of the audit record as the admin reads it (src/audit-view.ts). */
+const AUDIT_ROW_FIELDS = ["at", "event", "admin_action", "user_id", "workspace_id", "subject", "who", "who.kind", "who.username", "who.admin", "who.app", "detail"];
+
+/** A workspace's plan line (src/admin-edit.ts), as the list and one workspace's read give it on a site with billing; no free plan in this world. */
+const PLAN_FIELDS = ["state", "why", "name", "pays", "trial_ends_at", "trial_end", "returning", "ended_at", "granted"];
+
+const ACCOUNT_FIELDS = ["id", "username", "email", "status", "admin", "created_at", "deleting", "workspace_id", "workspace_name", "tours", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "counted", "counted.pictures", "counted.logos", "counted.uploads_in_progress", "counted.images", "counted.gifs", "terms", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan"];
 
 /**
  * Routes that cross workspaces on purpose, for the site's admin alone: why, a request the
@@ -699,7 +705,7 @@ const ACCOUNT_FIELDS = ["id", "username", "email", "status", "admin", "created_a
  * it is not 200; `answers` gives the fields per status for a route whose answer may be
  * either of two (a delete that finishes in one request or takes more).
  */
-const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fields: string[]; status?: number; answers?: Record<number, string[]> }> = {
+const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fields: string[]; status?: number; answers?: Record<number, string[]>; text?: true }> = {
   "GET /api/v1/admin/accounts": {
     reason: "the admin's overview of how each account uses its storage: counts and the allowance, nothing of any tour",
     request: () => ({ method: "GET", path: "/api/v1/admin/accounts" }),
@@ -715,7 +721,50 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "PATCH /api/v1/admin/workspaces/:id": {
     reason: "the admin sets or clears one workspace's storage allowance, by the workspace's id; it answers the numbers only",
     request: (w) => ({ method: "PATCH", path: `/api/v1/admin/workspaces/${w.b.workspaceId}`, json: { storage_allowance_bytes: 1_000_000 } }),
-    fields: ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over"],
+    fields: ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over", "changed"],
+  },
+  // One workspace on the Admin page (src/admin-edit.ts): its page's read, and the edits of its plan, trial end, name and username.
+  "GET /api/v1/admin/workspaces/:id": {
+    reason: "one workspace's page on the Admin page, by its id: its name, its account (id, username, email, status, join date), its numbers, its connected computers' count, its plan line and what taking a free plan back would lead to (null without one); nothing of what is inside it",
+    request: (w) => ({ method: "GET", path: `/api/v1/admin/workspaces/${w.b.workspaceId}` }),
+    fields: ["workspace_id", "workspace_name", "created_at", "account", "account.id", "account.username", "account.email", "account.status", "account.admin", "account.created_at", "deleting", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "connections", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "take_back"],
+  },
+  "PUT /api/v1/admin/workspaces/:id/trial-end": {
+    reason: "the admin sets the last day of a workspace's trial, by its id; it answers the new end, or why not",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.b.workspaceId}/trial-end`, json: { ends: new Date(w.deps.now() + 40 * 86_400_000).toISOString().slice(0, 10) } }),
+    fields: ["workspace_id", "trial_ends_at", "returning", "changed"],
+    answers: { 200: ["workspace_id", "trial_ends_at", "returning", "changed"], 409: ["error", "detail"] },
+  },
+  "PUT /api/v1/admin/workspaces/:id/plan": {
+    reason: "the admin gives a workspace a plan for free, by its id; it answers the workspace's plan line, or why not",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.b.workspaceId}/plan`, json: { plan: "essentials", until: null } }),
+    fields: ["workspace_id", "changed", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan.granted.plan", "plan.granted.until", "plan.granted.at", "plan.granted.active"],
+    answers: { 200: ["workspace_id", "changed", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan.granted.plan", "plan.granted.until", "plan.granted.at", "plan.granted.active"], 409: ["error", "detail"] },
+  },
+  // The admin's own workspace and account, so the other side's name, by which this suite looks for leaks, stays its own.
+  "PUT /api/v1/admin/workspaces/:id/name": {
+    reason: "the admin renames a workspace, by its id; it answers the new name",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.a.workspaceId}/name`, json: { name: "Renamed by the admin" } }),
+    fields: ["workspace_id", "workspace_name", "changed"],
+  },
+  "PUT /api/v1/admin/accounts/:id/username": {
+    reason: "the admin changes an account's username, by its id; it answers the new username",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/accounts/${w.a.userId}/username`, json: { username: "site-admin-renamed", allow_reserved: false } }),
+    fields: ["account_id", "username", "reserved", "changed"],
+  },
+  // The audit record (src/audit-view.ts), read-only: every row of the site, as the site-wide card shows it.
+  "GET /api/v1/admin/audit": {
+    reason: "the admin reads the audit record, every row of the site: times, events, the ids of accounts and workspaces, who acted by username, and each row's few words and numbers; another id (a tour, an item, a session, a token) only as its kind, and nothing inside a workspace",
+    // With the plan of a CSV part asked for, so its fields are answered too.
+    request: () => ({ method: "GET", path: "/api/v1/admin/audit?kind=all&csv_part=1" }),
+    // keep is an object here: no run of the trim is recorded yet, so both its days are null (rework round 2, D3).
+    fields: ["rows", "next", "keep", "keep.keep_days", "keep.admin_keep_days", "csv_part", "csv_part.part", "csv_part.rows", "csv_part.first_seq", "csv_part.last_seq", "csv_part.first_at", "csv_part.last_at", "csv_part.more", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
+  },
+  "GET /api/v1/admin/audit.csv": {
+    reason: "the same rows as a CSV file: text, not JSON, so it answers no field; what it holds is checked for names below, as every admin answer is",
+    request: () => ({ method: "GET", path: "/api/v1/admin/audit.csv?kind=all" }),
+    fields: [],
+    text: true,
   },
   "GET /api/v1/admin/accounts/:id/removal": {
     reason: "the counts the admin's delete question shows for one account, by its id: its username and address, and how many tours, items and connections it has and the bytes it uses",
@@ -1009,8 +1058,8 @@ describe("the tables against the route table", () => {
     for (const [key, entry] of Object.entries(VIEWER)) expect(entry.reason.length, `${key} needs a reason`).toBeGreaterThan(10);
     for (const [key, entry] of Object.entries(ADMIN)) {
       expect(entry.reason.length, `${key} needs a reason`).toBeGreaterThan(10);
-      // Only an answer with no body has no field.
-      if (entry.status !== 204) expect(entry.fields.length, `${key} must list the fields it may answer`).toBeGreaterThan(0);
+      // Only an answer with no body, or a file of text (the audit record's CSV), has no field; a file's text is scanned for names as every answer is.
+      if (entry.status !== 204 && entry.text !== true) expect(entry.fields.length, `${key} must list the fields it may answer`).toBeGreaterThan(0);
     }
     // The admin routes are there, and are in ADMIN.
     expect(routes().filter(isAdminKey).sort()).toEqual(Object.keys(ADMIN).sort());
@@ -2414,11 +2463,13 @@ describe("the admin routes", () => {
       if (entry.answers === undefined) expect(r.status, `${key}: ${r.text}`).toBe(entry.status ?? 200);
       else expect(Object.keys(entry.answers), `${key}: ${r.text}`).toContain(String(r.status));
       expect(r.headers.get("cache-control"), key).toBe("no-store");
+      if (entry.text === true) expect(r.headers.get("content-type"), key).toBe("text/csv; charset=utf-8");
       // Exactly the listed fields: none more, none missing.
       expect([...new Set(keyPaths(r.json))].sort(), key).toEqual([...(entry.answers?.[r.status] ?? entry.fields)].sort());
       // And no name of either workspace's content, by any of its names. The list of accounts
       // alone names each workspace, for the admin page's Workspace column.
-      const named = key === "GET /api/v1/admin/accounts" ? [w.a.workspaceName, w.b.workspaceName] : [];
+      // The audit record names a workspace where a rename recorded its names before and after.
+      const named = key === "GET /api/v1/admin/accounts" || key === "GET /api/v1/admin/workspaces/:id" || key.startsWith("GET /api/v1/admin/audit") ? [w.a.workspaceName, w.b.workspaceName] : [];
       for (const n of [...before.a, ...before.b]) if (!named.includes(n)) expect(r.text.includes(n), `${key} told the admin ${n}`).toBe(false);
     }
   });
@@ -2526,11 +2577,13 @@ describe("deleting an account", () => {
     const invitesAfter = await deps.db.all<Json>("SELECT * FROM invite ORDER BY id");
     expect(invitesAfter).toEqual(invitesBefore.filter((i) => i.email !== b.email).map((i) => (i.invited_by === b.userId ? { ...i, invited_by: null } : i)));
     expect(invitesAfter.find((i) => i.id === w.invite.id)).toEqual(invitesBefore.find((i) => i.id === w.invite.id));
-    // The audit record keeps what it had, and one row more: who deleted which account, by ids alone.
+    // The audit record keeps what it had, and two rows more: the delete's start and its end, who deleted which
+    // account, by ids, the admin's username and the deleted account's (none here), nothing else of it.
     const auditAfter = await deps.db.all<Json>("SELECT * FROM audit ORDER BY id");
     const added = auditAfter.filter((row) => !auditBefore.some((x) => x.id === row.id));
-    expect(added.map(({ event, user_id, workspace_id, subject, detail }) => ({ event, user_id, workspace_id, subject, detail }))).toEqual([
-      { event: "account_deleted", user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: null },
+    expect(added.map(({ event, user_id, workspace_id, subject, detail }) => ({ event, user_id, workspace_id, subject, detail })).sort((x, y) => String(x.event).localeCompare(String(y.event)))).toEqual([
+      { event: "account_delete_started", user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: '{"actor":null,"username":null}' },
+      { event: "account_deleted", user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: '{"actor":null,"username":null}' },
     ]);
     expect(auditAfter.filter((row) => auditBefore.some((x) => x.id === row.id))).toEqual(auditBefore);
     expect(JSON.stringify(auditAfter).includes(b.email)).toBe(false);

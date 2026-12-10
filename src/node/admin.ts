@@ -23,6 +23,8 @@
 //   node dist/node/admin.js jobs-stop
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
+//   node dist/node/admin.js plan --workspace <workspace id> essentials|personal|none [--until YYYY-MM-DD]
+//   node dist/node/admin.js plan list
 //
 // Without a command, `--email` with `--username` is first-admin and `--email` alone is
 // signin-link, which is how `./cpanel.sh admin --email … --username …` reads.
@@ -45,8 +47,10 @@ import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
+import { auditStatement, type AuditEntry } from "../audit.ts";
+import { CSV_HEADER, auditPage, csvLine, forTerminalLine, terminalLine } from "../audit-view.ts";
 import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, type EmailSetProblem } from "../admin.ts";
-import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, TRIM_OFF_UNREAD, auditTrim, auditTrimLines, auditTrimSwitchedOn, futureAuditLines, futureAuditRows, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
+import { AUDIT_ADMIN_KEEP_SETTING, AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, TRIM_OFF_UNREAD, adminKeepDaysSetting, auditTrim, auditTrimLines, auditTrimSwitchedOn, futureAuditLines, futureAuditRows, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
 import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import { mediaHousekeeping } from "../media.ts";
@@ -57,9 +61,11 @@ import { PRUNE_ROWS, pruneItemDeletions } from "../deletion-notice.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
-import { forgetSafetyCopy } from "../monitor-checks.ts";
+import { forgetSafetyCopyStatement } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
-import { removalSwitchedOn } from "../removal-rules.ts";
+import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
+import { grantEndOf, setGrant } from "../admin-edit.ts";
+import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
@@ -69,7 +75,7 @@ import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, typ
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
-import { LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
+import { OPERATOR_ACTOR, LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
 import { JOB_WORDS } from "../monitor-mail.ts";
 import { runTick, type JobRunner } from "../tick.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -98,7 +104,7 @@ export type AdminOptions = {
    * app.cjs, which puts the settings file's lines and nothing else in the environment): the
    * environment.
    */
-  auditTrim?: { trim: string | undefined; keep: string | undefined; source: "process-one" } | { source: "process-one-unknown" };
+  auditTrim?: { trim: string | undefined; keep: string | undefined; adminKeep?: string | undefined; source: "process-one" } | { source: "process-one-unknown" };
 };
 
 /** The line audit-trim says before it deletes: where AUDIT_TRIM=on came from. */
@@ -123,7 +129,7 @@ export const REMOVAL_SETTING = "BILLING_REMOVAL";
  * settings file for this command, so the file is the command's only source: each one the
  * Node target reads, and the recovery setting.
  */
-export const ADMIN_SETTINGS: readonly string[] = [...NODE_SETTINGS, RECOVERY_SETTING, REMOVAL_SETTING, AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING];
+export const ADMIN_SETTINGS: readonly string[] = [...NODE_SETTINGS, RECOVERY_SETTING, REMOVAL_SETTING, AUDIT_KEEP_SETTING, AUDIT_ADMIN_KEEP_SETTING, AUDIT_TRIM_SETTING];
 
 /**
  * True for the command line of this application's server as the image starts it (the
@@ -189,10 +195,10 @@ export function processOneSettings(names: readonly string[], at: ProcessOne = TH
   return out;
 }
 
-/** The audit trim's two settings for a run as its own file: process 1's, or unknown when it cannot be read. */
+/** The audit trim's settings for a run as its own file: process 1's, or unknown when it cannot be read. */
 export function auditTrimFromProcessOne(at: ProcessOne = THIS_SYSTEM): NonNullable<AdminOptions["auditTrim"]> {
-  const read = processOneSettings([AUDIT_TRIM_SETTING, AUDIT_KEEP_SETTING], at);
-  return read === null ? { source: "process-one-unknown" } : { trim: read[AUDIT_TRIM_SETTING], keep: read[AUDIT_KEEP_SETTING], source: "process-one" };
+  const read = processOneSettings([AUDIT_TRIM_SETTING, AUDIT_KEEP_SETTING, AUDIT_ADMIN_KEEP_SETTING], at);
+  return read === null ? { source: "process-one-unknown" } : { trim: read[AUDIT_TRIM_SETTING], keep: read[AUDIT_KEEP_SETTING], adminKeep: read[AUDIT_ADMIN_KEEP_SETTING], source: "process-one" };
 }
 
 /** The migration that made the tables this command reads and writes. */
@@ -242,6 +248,8 @@ const usage = (name: string): string[] => [
   "      Say whether mail is set up, without showing any setting. With --send-to, send one test mail.",
   "  audit [--last <n>]",
   "      Print the last n rows of the audit record, oldest first (default 20, at most 1000).",
+  "  audit --admin [--workspace <id>] [--csv]",
+  "      Print the admin actions in the audit record, oldest first; with --csv, as CSV.",
   "  terms publish <file>",
   '      Publish the site\'s terms from a plain-text file (the format is in docs/terms-example.txt); "-" reads it from standard input. From then on every account is asked to agree to them before it uses the dashboard.',
   "  terms list",
@@ -257,7 +265,7 @@ const usage = (name: string): string[] => [
   "  storage-sweep --clear-claim <workspace id>",
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  audit-trim [--dry-run | --force] [--allow-large]",
-  "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, at most 100,000 a run, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
+  "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), and those of the admin's and the server operator's actions older than AUDIT_ADMIN_KEEP_DAYS days (default 2555, 7 years, never fewer than AUDIT_KEEP_DAYS), in small batches, at most 100,000 a run, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
   "      It refuses when the newest row is more than a day after the clock; when the record holds 1,000 rows or more and more than half of the rows no hold keeps are due; and when every row no hold keeps is due, whatever the size. --allow-large lets the last two through for this one run, after you checked the clock.",
   "  audit-trim --future",
   "      Show how many audit rows are dated more than a day after the clock, the earliest and the latest: the rows that make audit-trim refuse. Counts and times only; changes nothing.",
@@ -279,6 +287,10 @@ const usage = (name: string): string[] => [
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
   "      --remove-extra also deletes every file at the destination that the source does not hold, so the destination ends holding exactly the source's files. R2 has no bin: a file deleted there cannot be brought back. It needs --expect-extra <n>, the number of extra files a run with --dry-run --remove-extra shows, and refuses when that is not the number it finds, when a source is empty while its destination is not, or when the data folder has no drafts or public folder to copy from. A copy to R2 that leaves extra files in the public bucket ends with Not done: remove them before FILE_STORE is set to r2.",
+  "  plan --workspace <workspace id> essentials|personal|none [--until YYYY-MM-DD]",
+  "      Give a workspace a plan for free, or take it back, as the Admin page does. Recorded in the audit record.",
+  "  plan list",
+  "      List the workspaces with a free plan, with the plan and its end date.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -306,6 +318,34 @@ const SAID = {
   mailOn: "Mail is set to SMTP: host, port, user, password and sender are set.",
   mailNoLinkHost: "Mail is off because no address for sign-in links is set. Set APP_HOST and TOURS_HOST, or SITE_HOST.",
   auditEmpty: "The audit record is empty.",
+  // UNAPPROVED wording
+  auditNoAdmin: "The audit record holds no admin action.",
+  // UNAPPROVED wording
+  notRecorded: "This was not written to the audit record: the site's database could not be written.",
+  // No data folder, or no database in it (rework round 2, D9): nothing could be written, and this says why.
+  notRecordedNoDb: "This was not written to the audit record: there is no site database here.",
+  // A database there but not migrated (rework round 3, F8): the existing "older version" line does not say the row was not written, and this does. UNAPPROVED wording.
+  notRecordedOlder: "This was not written to the audit record: the site's database is from an older version.",
+} as const;
+
+/** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
+export const PLAN_SAID = {
+  noBilling: "This site has no billing, so every workspace already has everything.",
+  noChange: "Nothing would change. Pick another plan or date.",
+  badDay: "Pick a day from tomorrow up to 5 years ahead.",
+  removal: "Finish or undo the removal first.",
+  payment: "A payment is being confirmed for this workspace. Try again in a few minutes.",
+  // UNAPPROVED wording
+  notFound: "No workspace has that id. Nothing was changed.",
+  // UNAPPROVED wording
+  hasEverything: "This workspace has everything already: it is the admin's, or it was made before billing was switched on. Nothing was changed.",
+  // UNAPPROVED wording
+  given: (id: string, name: string, until: number | null) => `${id} now has ${name} for free, ${until === null ? "with no end date" : `until ${fullDate(until - DAY_MS)}`}.`,
+  // UNAPPROVED wording
+  takenBack: (id: string) => `The free plan of ${id} was taken back.`,
+  // UNAPPROVED wording
+  none: "No workspace has a free plan.",
+  row: (id: string, plan: string, until: number | null) => `${id}  ${plan}  ${until === null ? "no end date" : `until ${new Date(until - DAY_MS).toISOString().slice(0, 10)}`}`,
 } as const;
 
 /** What the terms commands say: fixed lines, and functions for the lines that carry a version's number, id or label. */
@@ -391,6 +431,7 @@ type Parsed =
   | { kind: "signin-link"; email: string }
   | { kind: "mail-check"; sendTo: string | null }
   | { kind: "audit"; last: number }
+  | { kind: "audit-admin"; workspaceId: string | null; csv: boolean }
   | { kind: "terms-publish"; file: string }
   | { kind: "terms-list" }
   | { kind: "terms-show"; id: string }
@@ -407,6 +448,8 @@ type Parsed =
   | { kind: "monitor-forget" }
   | { kind: "tick" }
   | { kind: "jobs-stop" }
+  | { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null }
+  | { kind: "plan-list" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -455,6 +498,8 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     if (argv.length === 4 && argv[1] === "--workspace" && /^ws_[0-9a-f]{24}$/.test(argv[2]) && (argv[3] === "on" || argv[3] === "off")) return { kind: "audit-hold", workspaceId: argv[2], on: argv[3] === "on" };
     return null;
   }
+  // audit --admin takes --workspace with an id and --csv, each once, in any order; audit without --admin is the generic parser's.
+  if (argv[0] === "audit" && argv.includes("--admin")) return parseAuditAdmin(argv.slice(1));
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
   if (argv[0] === "monitor") {
     if (argv.length === 1) return { kind: "monitor", force: false };
@@ -464,6 +509,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   if (argv[0] === "tick") return argv.length === 1 ? { kind: "tick" } : null;
   if (argv[0] === "jobs-stop") return argv.length === 1 ? { kind: "jobs-stop" } : null;
+  if (argv[0] === "plan") return parsePlan(argv.slice(1));
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "terms-list" };
@@ -516,6 +562,48 @@ function parseArgs(argv: readonly string[]): Parsed | null {
       return { kind: "audit", last: Number(last) };
     }
   }
+}
+
+/** audit --admin's words: --admin, and optionally --workspace <id> and --csv, each once. */
+function parseAuditAdmin(args: readonly string[]): Parsed | null {
+  let admin = false;
+  let csv = false;
+  let workspaceId: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--admin" && !admin) admin = true;
+    else if (a === "--csv" && !csv) csv = true;
+    else if (a === "--workspace" && workspaceId === null && i + 1 < args.length && /^ws_[0-9a-f]{24}$/.test(args[i + 1]!)) workspaceId = args[++i]!;
+    else return null;
+  }
+  return admin ? { kind: "audit-admin", workspaceId, csv } : null;
+}
+
+/** plan's words: `list`, or --workspace with an id, the plan, and --until with a day, each once, in any order. */
+function parsePlan(args: readonly string[]): Parsed | null {
+  if (args.length === 1 && args[0] === "list") return { kind: "plan-list" };
+  let workspaceId: string | null = null;
+  let plan: "essentials" | "personal" | "none" | null = null;
+  let until: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--workspace" || a === "--until") {
+      const v = args[++i];
+      if (v === undefined || v.startsWith("-")) return null;
+      if (a === "--workspace") {
+        if (workspaceId !== null || !/^ws_[0-9a-f]{24}$/.test(v)) return null;
+        workspaceId = v;
+      } else {
+        if (until !== null || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v)) return null;
+        until = v;
+      }
+    } else if (a === "essentials" || a === "personal" || a === "none") {
+      if (plan !== null) return null;
+      plan = a;
+    } else return null;
+  }
+  if (workspaceId === null || plan === null || (plan === "none" && until !== null)) return null;
+  return { kind: "plan", workspaceId, plan, until };
 }
 
 /** files-copy's options: --from and --to, disk and r2 one each way, and the three flags, each at most once. */
@@ -581,7 +669,40 @@ function auditLine(row: AuditRow): string {
   if (row.workspace_id !== null) parts.push(`workspace=${row.workspace_id}`);
   if (row.subject !== null) parts.push(`subject=${row.subject}`);
   if (row.detail !== null) parts.push(row.detail);
-  return parts.join("  ");
+  // A name in a detail (a rename, a username) is held to its rule; the line is made safe for a terminal all the same.
+  return forTerminalLine(parts.join("  "));
+}
+
+/**
+ * Writes one audit row for a server command that changed something outside the database (r2-check,
+ * files-copy, mail-check --send-to), under the operator's fixed id, in the site's database. Without
+ * a data folder or a database in it (a site never started, or these commands run before the setup), a
+ * database that is not migrated, or a write that fails, it says the one line that it was not recorded:
+ * the command's own work is done and stays done. Exported for its test.
+ */
+export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void): Promise<void> {
+  const dir = env.DATA_DIR;
+  const dbPath = typeof dir === "string" && dir !== "" ? join(dir, "db.sqlite") : null;
+  // No database to write to (DATA_DIR unset, or no db.sqlite in it) while the command acted outside: said, never silent (rework B7), in its own true words (D9).
+  if (dbPath === null || !existsSync(dbPath)) {
+    out(SAID.notRecordedNoDb);
+    return;
+  }
+  let db: NodeDb | null = null;
+  try {
+    db = new NodeDb(dbPath);
+    const migrated = await db.first("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = '_migrations'");
+    if (migrated === null || (await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [ACCOUNTS_MIGRATION])) === null) {
+      out(SAID.notRecordedOlder);
+      return;
+    }
+    const deps: Deps = { db, drafts: NO_FILES, pub: NO_FILES, config: config ?? ({} as Config), now: () => Date.now() };
+    await db.batch([auditStatement(deps, { ...entry, userId: OPERATOR_ACTOR })]);
+  } catch {
+    out(SAID.notRecorded);
+  } finally {
+    db?.close();
+  }
 }
 
 /**
@@ -650,9 +771,12 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       await mail.mailer.send({ to, subject: `Test mail from ${host}`, text: `This is a test mail from the site at ${host}. Nothing needs to be done.\n` });
     } catch (err) {
       out(`The mail server did not take the test mail (${err instanceof SmtpError ? err.reason : "unknown"}).`);
+      await recordServerRow(env, config, { event: "mail_check_sent", detail: { by: "cli", taken: 0 } }, out);
       return 1;
     }
     out(`A test mail was handed to the mail server for ${to}.`);
+    // Whether the mail server took it, never the address.
+    await recordServerRow(env, config, { event: "mail_check_sent", detail: { by: "cli", taken: 1 } }, out);
     return 0;
   }
 
@@ -729,9 +853,11 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         return 1;
       }
       if (parsed.kind === "monitor-forget") {
-        // Under the run lock, so a run going on cannot write back what is forgotten.
+        // Under the run lock, so a run going on cannot write back what is forgotten; the delete and its
+        // row under the operator's fixed id are one batch (rework B6): neither lands without the other.
         const open = db;
-        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), () => forgetSafetyCopy(open))) === null) {
+        const forget = () => open.batch([forgetSafetyCopyStatement(), auditStatement(deps, { event: "safety_copy_forgotten", userId: OPERATOR_ACTOR, detail: { by: "cli" } })]).then(() => true);
+        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), forget)) === null) {
           out("The monitor is running just now. Nothing was changed; run this again in a minute.");
           return 1;
         }
@@ -748,6 +874,32 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         return 1;
       }
       return await auditCommand(parsed, deps, env, out, opts);
+    }
+
+    if (parsed.kind === "plan" || parsed.kind === "plan-list") return await planCommand(parsed, deps, out, opts);
+
+    if (parsed.kind === "audit-admin") {
+      // Every admin action, oldest first, a thousand rows a read; each line made safe for a terminal,
+      // each CSV cell inert (src/audit-view.ts). No cap: the operator asked for the whole record.
+      if (parsed.csv) out(CSV_HEADER);
+      // Paged on the record's own order (rework round 5, L4): a row written later with an older time is never skipped.
+      // A database before migration 0050 has no such order: by time, as before.
+      const seqToo = (await db.first<{ n: number }>("SELECT count(*) AS n FROM pragma_table_info('audit') WHERE name = 'seq'"))?.n === 1;
+      let after = 0;
+      let before: { at: number; id: string } | null = null;
+      let any = false;
+      for (;;) {
+        const page: Awaited<ReturnType<typeof auditPage>> = seqToo
+          ? await auditPage(deps, { workspace: parsed.workspaceId, kind: "admin", before: null, limit: 1000, bySeq: "asc", seqAfter: after })
+          : await auditPage(deps, { workspace: parsed.workspaceId, kind: "admin", before, limit: 1000, oldestFirst: true });
+        for (const [n, row] of page.rows.entries()) out(parsed.csv ? csvLine(row, page.seqs[n] ?? null) : terminalLine(row));
+        any ||= page.rows.length > 0;
+        if (!page.more || page.last === null) break;
+        if (seqToo && page.last.seq !== null) after = page.last.seq;
+        else before = page.after;
+      }
+      if (!any && !parsed.csv) out(SAID.auditNoAdmin);
+      return 0;
     }
 
     if (parsed.kind === "terms-publish" || parsed.kind === "terms-list" || parsed.kind === "terms-show") {
@@ -1186,10 +1338,12 @@ async function auditRun(dryRun: boolean, allowLarge: boolean, deps: Deps, env: N
     }
     const trim = given === undefined ? env[AUDIT_TRIM_SETTING] : given.trim;
     const keep = given === undefined ? env[AUDIT_KEEP_SETTING] : given.keep;
+    const adminKeep = given === undefined ? env[AUDIT_ADMIN_KEEP_SETTING] : given.adminKeep;
     const remove = auditTrimSwitchedOn(trim) && !parsed.dryRun;
     if (remove) out(given === undefined ? TRIM_SOURCE.settings : TRIM_SOURCE.processOne);
     const summary = await auditTrim(deps, {
       keepDays: keepDaysSetting(keep),
+      adminKeepDays: adminKeepDaysSetting(adminKeep),
       remove,
       ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }),
       maxBatches: NODE_MAX_BATCHES,
@@ -1462,6 +1616,8 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
       }
     }
     out(ok ? FILES_SAID.checkPassed : FILES_SAID.checkFailed);
+    // It wrote and deleted probe files (and marked the buckets the first time): recorded with its verdict.
+    await recordServerRow(env, null, { event: "buckets_checked", detail: { by: "cli", passed: ok ? 1 : 0 } }, out);
     return ok ? 0 : 1;
   }
   // Never into the files the site serves from: the changeover copies to R2 while FILE_STORE is
@@ -1535,6 +1691,7 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
   out((parsed.dryRun ? FILES_SAID.dryRun : "") + (parsed.to === "r2" ? FILES_SAID.toR2 : FILES_SAID.toDisk));
   let failed = 0;
   let bad = 0;
+  const totals = { copied: 0, replaced: 0, removed: 0 };
   for (const [i, pair] of pairs.entries()) {
     const { source, dest } = listed[i];
     if (parsed.from === "disk" && source.missing) out(FILES_SAID.noFolder(pair.folder));
@@ -1542,6 +1699,9 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
     const never = [...source.bad, ...dest.bad];
     failed += c.failed;
     bad += never.length;
+    totals.copied += c.copied;
+    totals.replaced += c.replaced;
+    totals.removed += c.removed;
     out(FILES_SAID.counts(pair.name, c, never.length, parsed.dryRun, parsed.removeExtra));
     for (const what of never) out(FILES_SAID.cannotCopy(pair.name, what));
     // What the destination holds now (or would), by key prefix, so a public bucket holding
@@ -1561,6 +1721,10 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
     out(FILES_SAID.prefixes(pair.name, byPrefix(after)));
   }
   if (parsed.dryRun) out(FILES_SAID.extraTotal(totalExtra));
+  // A copy that wrote (and with --remove-extra deleted) files: recorded with its counts and whether it removed.
+  if (!parsed.dryRun) {
+    await recordServerRow(env, null, { event: "files_copied", detail: { by: "cli", from: parsed.from, to: parsed.to, copied: totals.copied + totals.replaced, removed: totals.removed, failed, remove_extra: parsed.removeExtra ? 1 : 0 } }, out);
+  }
   // A missing folder on the disk side is never a finished copy: DATA_DIR may name the wrong folder.
   const missingFolders = parsed.from === "disk" ? pairs.filter((_, i) => listed[i].source.missing).map((p) => p.folder) : [];
   // Toward R2, a public picture the data folder no longer holds must not stay in the public bucket.
@@ -1580,6 +1744,63 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
  * only read. Each prints only its own fixed lines and the version's number, id, time, label and,
  * for show, its text, made safe for the terminal.
  */
+const DAY_MS = 86_400_000;
+const GRANTED_MIGRATION = "0050_granted_plan.sql";
+
+/**
+ * plan: gives a workspace a plan for free, changes its end, or takes it back, as the Admin page does
+ * (setGrant, src/admin-edit.ts), recorded under the operator's fixed id with by "cli"; plan list:
+ * the workspaces with a free plan that lasts, ids, plans and end dates only, never an address.
+ * On a site without billing it changes nothing and says every workspace has everything already.
+ */
+async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null } | { kind: "plan-list" }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  if (!billingConfigured(deps.config)) {
+    out(PLAN_SAID.noBilling);
+    return 0;
+  }
+  if ((await deps.db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [GRANTED_MIGRATION])) === null) {
+    out(SAID.older);
+    return 1;
+  }
+  const now = (opts.now ?? Date.now)();
+  const at = { ...deps, now: () => now };
+  if (parsed.kind === "plan-list") {
+    let rows: { id: string; plan: string; until: number | null }[];
+    try {
+      rows = await deps.db.all<{ id: string; plan: string; until: number | null }>(
+        "SELECT id, granted_plan AS plan, granted_until AS until FROM workspace WHERE granted_plan IS NOT NULL AND (granted_until IS NULL OR granted_until > ?) ORDER BY id LIMIT 10000",
+        [now],
+      );
+    } catch (err) {
+      if (!isBeforeGrantedPlan(err)) throw err;
+      out(SAID.older);
+      return 1;
+    }
+    if (rows.length === 0) out(PLAN_SAID.none);
+    for (const r of rows) out(PLAN_SAID.row(r.id, r.plan, r.until));
+    return 0;
+  }
+  let until: number | null = null;
+  if (parsed.until !== null) {
+    until = grantEndOf(parsed.until, now);
+    if (until === null) {
+      out(PLAN_SAID.badDay);
+      return 1;
+    }
+  }
+  const done = await setGrant(at, parsed.workspaceId, { plan: parsed.plan === "none" ? null : parsed.plan, until }, { id: OPERATOR_ACTOR, username: null, cli: true });
+  if (!done.ok) {
+    out(done.refusal === "removal_in_progress" ? PLAN_SAID.removal : done.refusal === "payment_pending" ? PLAN_SAID.payment : done.refusal === "has_everything" ? PLAN_SAID.hasEverything : done.refusal === "no_billing" ? PLAN_SAID.noBilling : PLAN_SAID.notFound);
+    return 1;
+  }
+  if (!done.changed) {
+    out(PLAN_SAID.noChange);
+    return 0;
+  }
+  out(parsed.plan === "none" ? PLAN_SAID.takenBack(parsed.workspaceId) : PLAN_SAID.given(parsed.workspaceId, grantedPlanNameOf(parsed.plan), until));
+  return 0;
+}
+
 async function termsCommand(
   parsed: { kind: "terms-publish"; file: string } | { kind: "terms-list" } | { kind: "terms-show"; id: string },
   deps: Deps,

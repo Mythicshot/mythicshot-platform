@@ -217,7 +217,8 @@ describe("the fill", () => {
       const n = countOf(db, table);
       if (plan.kind === "transient") expect(n, table).toBe(0);
       else expect(n, table).toBeGreaterThan(0);
-      if (table !== "_migrations" && table !== "connect_key") {
+      // Rows a migration writes, not the fill: the runner's own, the key of 0011 and the audit counter of 0050.
+      if (table !== "_migrations" && table !== "connect_key" && table !== "audit_seq") {
         const counted = rows.get(table) ?? { fixed: 0, time: 0, ghost: 0 };
         expect(counted.fixed + counted.time + counted.ghost, table).toBe(n);
       }
@@ -304,7 +305,14 @@ describe("the fill", () => {
     // 69 and 70: open sign-up (src/signup.ts): signup_completed and the new account's signin, one pair per account made, as an accepted invite's pair; rarer than a day's sign-ins, so the profiles need no rate of their own.
     // 71: billing_content_removed (src/account-removal.ts), once per workspace whose content the billing sweep removed, as rare as a removal; scripts/measure-db.ts writes none.
     // 72 and 73: the sweep's own account_enabled at the end of a content removal, and an admin's account_disabled during one (src/account-removal.ts), as rare as the removal; scripts/measure-db.ts writes none.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(75); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    // 79: the admin's edits of one workspace (src/admin-edit.ts): plan_granted, trial_end_set, workspace_renamed and username_changed, one row per change an admin makes on the Admin page, rarer than a day's sign-ins, so the profiles need no rate of their own for them; scripts/measure-db.ts writes one plan_granted.
+    // 83: the gaps the audit record closes (Part 2c of the admin edits): account_delete_started (src/account-removal.ts), once per delete an admin starts; terms_published (src/terms.ts), once per version the operator publishes; and the server command's rows (src/node/admin.ts: safety_copy_forgotten, and one shared statement for buckets_checked, files_copied and mail_check_sent), an operator's commands, all rarer than a day's sign-ins, so the profiles need no rate of their own; scripts/measure-db.ts writes none.
+    // 87: content_mark_cleared (src/billing-sweep.ts, rework round 4 H3), once per workspace whose stale removal mark the sweep clears; warning_cycle_restarted (src/billing-sweep.ts, round 5 K1), once per workspace whose cycle of warnings went stale (the sweep missed more than 14 days); and billing_cancelled_for_deletion for a subscription Stripe no longer has (src/billing.ts, round 5 K2), once per such delete: all rarer than a day's sign-ins, so the profiles need no rate of their own, and scripts/measure-db.ts writes none. The fourth is no new line: auditStatement calls itself once (src/audit.ts) to build the row of a token's owner (round 4 H1). Reviewed with it: the lines the script writes now carry what the app records (a warning's named day, the admin's actor, a token's change under its owner's account).
+    // 89: billing_warning_sent with cleared_by_edit (src/billing-sweep.ts, rework round 6 M1), written only when an admin's edit lands while that warning's mail is being sent, as rare as a race; and billing_invoices_voided (src/billing.ts, round 6 N4), one row per delete that voided open invoices, as rare as a delete of a paying account. Neither needs a profile rate, and scripts/measure-db.ts writes neither. billing_checkout_expired (round 6 N4) shares the one statement of a checkout's settling with billing_cancelled_for_deletion, so it adds no call: one row per open checkout a delete expired, rarer still.
+    // 91 (rework round 7, Q1 and Q3): no new event. A checkout's settling writes what it did and what it read in two
+    // statements (one more call), and a cancel whose stored state changed meanwhile is recorded on its own with
+    // record_changed (one more): both as rare as a delete, so the profiles need no rate and scripts/measure-db.ts writes neither.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(91); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

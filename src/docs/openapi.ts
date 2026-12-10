@@ -9,6 +9,7 @@
 //
 // It names no host: `servers` is "/", so a tool resolves every path against the address
 // it fetched the description from. The one example carries a placeholder address.
+import { AUDIT_CSV_ROWS, AUDIT_PAGE, AUDIT_PART_MAX, AUDIT_PART_ROWS, CSV_COLUMNS } from "../audit-view.ts";
 import { ACCESS_BODY_BYTES, MAX_VIEWERS } from "../access.ts";
 import { ADMIN_PAGE, MAX_ALLOWANCE_BYTES } from "../admin-api.ts";
 import { BILLING_PROBLEMS_LISTED } from "../billing.ts";
@@ -1172,7 +1173,7 @@ function schemas(): Record<string, Schema> {
         {
           connected: whole("The workspace's connected computers: its tokens of kind sign_in that are neither revoked nor expired. A setup token is no computer."),
           held: whole("Computers still connecting: requests confirmed that the app has not collected yet and that have not expired. Each holds a place under the limit until the app collects its token or the request expires."),
-          limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no subscription)." },
+          limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no live subscription)." },
         },
         "The workspace's connected computers, of its plan's limit.",
       ),
@@ -1276,6 +1277,7 @@ function schemas(): Record<string, Schema> {
           },
           "What used_bytes is made of, in bytes, as in GET /api/v1/usage. The five numbers add up to used_bytes.",
         ),
+        plan: { ...ref("PlanLine"), description: "Only on a site with billing switched on: the workspace's plan line." },
         terms: orNull(
           object(
             ["version", "agreed_at", "current"],
@@ -1370,6 +1372,130 @@ function schemas(): Record<string, Schema> {
       },
       "The site's storage in all. Three numbers, nothing of any workspace, and on a site with billing its billing problems.",
     ),
+    PlanLine: object(
+      ["state", "why", "name", "pays", "trial_ends_at", "trial_end", "returning", "ended_at", "granted"],
+      {
+        state: { type: "string", enum: ["exempt", "trial", "trial_over", "subscribed", "granted", "ended"], description: "Where the workspace stands: exempt (it has everything: the admin's, made before billing was switched on, or an allowance set by hand), on its trial or past it, subscribed (a live subscription, which wins over a free plan), granted (a plan given for free that lasts), or ended (a subscription or a free plan that ended: read-only)." },
+        why: { type: ["string", "null"], enum: ["admin", "before_billing", "allowance", null], description: "Why it has everything, for exempt; else null." },
+        name: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan in force (subscribed, granted or ended); else null." },
+        pays: { type: ["string", "null"], enum: ["monthly", "yearly", null], description: "How a subscriber pays; else null." },
+        trial_ends_at: { type: ["integer", "null"], description: "On the trial or past it: when it ends or ended, in milliseconds since 1970; else null." },
+        trial_end: whole("When its trial ends or ended, whatever the standing: what taking a free plan back leads to, in milliseconds since 1970."),
+        returning: { type: "boolean", description: "true when the address had a trial before (its trial was over when the workspace was made): setting a trial end gives it a second one." },
+        ended_at: { type: ["integer", "null"], description: "For ended: when, in milliseconds since 1970; else null." },
+        granted: orNull(
+          object(["plan", "until", "at", "active"], {
+            plan: { type: "string", enum: ["essentials", "personal"] },
+            until: { type: ["integer", "null"], description: "When it ends (the start of the UTC day after its last free day, or the moment it was taken back), in milliseconds since 1970. null for no end." },
+            at: { type: ["integer", "null"], description: "When it was given, in milliseconds since 1970." },
+            active: { type: "boolean", description: "true while it lasts. Under a live subscription it waits, and comes back if that subscription ends while it still lasts." },
+          }, "The plan given for free, as stored, also once it ended; null when none was ever given."),
+        ),
+      },
+      "A workspace's plan as the Admin page shows it. Only on a site with billing switched on. Never who gave a free plan: the audit record says that.",
+    ),
+    AdminWorkspace: object(
+      ["workspace_id", "workspace_name", "created_at", "account", "deleting", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "connections"],
+      {
+        workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
+        workspace_name: { type: "string", description: "The workspace's name. Show it as text: it may hold any characters." },
+        created_at: whole("When the workspace was made, in milliseconds since 1970."),
+        account: orNull(object(["id", "username", "email", "status", "admin", "created_at"], {
+          id: { type: "string", pattern: "^usr_[0-9a-f]{24}$" },
+          username: { type: ["string", "null"] },
+          email: { type: ["string", "null"], description: "The address it signs in with." },
+          status: { type: ["string", "null"], enum: ["active", "disabled", null] },
+          admin: { type: "boolean" },
+          created_at: { type: ["integer", "null"] },
+        }, "Its account (the oldest of its members); null for a workspace with none.")),
+        deleting: { type: "boolean", description: "true while a delete or the billing sweep's content removal is under way." },
+        used_bytes: whole("What the workspace uses, in bytes, counted as GET /api/v1/usage counts it."),
+        allowance_bytes: { type: ["integer", "null"], description: "The allowance in force, in bytes. null when there is no limit." },
+        storage_allowance_bytes: { type: ["integer", "null"], description: "The workspace's own number, in bytes; null when none was set by hand." },
+        over: { type: "boolean" },
+        connections: whole("Its connected computers: its tokens that are not revoked. Their holder manages them."),
+        plan: ref("PlanLine"),
+        take_back: orNull(
+          object(["state", "links_down_at", "removal_day"], {
+            state: { type: "string", enum: ["exempt", "trial", "trial_over", "subscribed", "granted", "ended"], description: "Where it would stand, as PlanLine's state." },
+            links_down_at: { type: ["integer", "null"], description: "When its links would come down, in milliseconds since 1970; null when it would be on no removal clock: exempt, an allowance set by hand, the site's own workspace, one with more than one account, or one whose content was removed already." },
+            removal_day: { type: ["integer", "null"], description: "The day its tours, images and clips would be removed after three warning mails (the start of that UTC day, in milliseconds since 1970); null when it would be on no removal clock, for the reasons links_down_at gives." },
+          }, "What taking its free plan back now would lead to, by the server's own rules; null when it has no free plan that lasts."),
+        ),
+      },
+      "One workspace, for its page on the Admin page: its account, its numbers and, on a site with billing, its plan and what taking a free plan back would lead to (plan and take_back are left out without billing). Nothing of what is inside it.",
+    ),
+    WorkspaceNameChange: object(["name"], { name: text(80, "The new name: 1 to 80 characters once trimmed, with no control, zero-width or direction character (setup's own rule).", 1) }),
+    WorkspaceRenamed: object(["workspace_id", "workspace_name", "changed"], {
+      workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
+      workspace_name: { type: "string", description: "The name now, trimmed." },
+      changed: { type: "boolean", description: "false when it already had that name: nothing was written and no mail went." },
+    }),
+    UsernameChange: object(["username", "allow_reserved"], {
+      username: { type: "string", maxLength: 64, description: "The new username: 3 to 30 lowercase letters, digits and single inner hyphens, a letter first (spaces around it are dropped, A to Z lowercased). No other account may have it, hyphens not counting." },
+      allow_reserved: { type: "boolean", description: "true to give a name the site holds back (a reserved word, or one holding the product's name) for this one change. The shape and the uniqueness always apply." },
+    }),
+    UsernameChanged: object(["account_id", "username", "reserved", "changed"], {
+      account_id: { type: "string", pattern: "^usr_[0-9a-f]{24}$" },
+      username: { type: "string" },
+      reserved: { type: "boolean", description: "true when the name is one the site holds back, given with allow_reserved." },
+      changed: { type: "boolean", description: "false when the account already had that name: nothing was written and no mail went." },
+    }),
+    AuditRow: object(["at", "event", "admin_action", "user_id", "workspace_id", "subject", "who", "detail"], {
+      at: { type: "integer", description: "When, in milliseconds since 1970 (UTC)." },
+      event: { type: "string", description: "What happened, as one word (account_disabled, plan_granted, signin, ...)." },
+      admin_action: { type: "boolean", description: "true for an action of the site's admin or of the server's operator: the rows kind=admin shows." },
+      user_id: { type: ["string", "null"], description: "The account the row is recorded under: the one that acted for an account's own action (signed in, or through its connected app), the account a mail was for in a row of a mail the site could not send (who.kind is then server), the account made or changed by an operator's command; the site's own rows name an id of all zeros. An id is shown whole only for an account, a workspace, a version of the terms or an invite; any other (a tour, an item, a session, a token) is its kind and the underscore alone, such as tour_, here, in workspace_id, subject and detail." },
+      workspace_id: { type: ["string", "null"] },
+      subject: { type: ["string", "null"], description: "The id of what was acted on: an account, a workspace, a session, a version of the terms." },
+      who: object(["kind", "username", "admin", "app"], {
+        kind: { type: "string", enum: ["account", "deleted", "server", "visitor", "provider", "app"], description: "Who acted, from the event and the row's own fields: account, an account that exists; deleted, one deleted since; server, the site itself (its scheduled jobs, a mail it could not send) or its operator's commands; visitor, a signed-out person; provider, a notice from the payment provider; app, a connected app whose account an older row did not record." },
+        username: { type: ["string", "null"], description: "For an admin's action (the rows whose admin is true or false: plan_granted, trial_end_set, workspace_renamed, username_changed, allowance_set, account_disabled, account_enabled, account_delete_started, account_deleted, account_removal_undone, the invite and job rows, billing_cancelled_for_deletion, billing_invoices_voided and billing_checkout_expired), the admin's username at that moment, as the row recorded it. For every other row of an account, its username now, not at the time: the row does not record it. For a deleted account, the username the row recorded, if any. null for the other kinds." },
+        admin: { type: ["boolean", "null"], description: "For an admin's action (the rows named under username), true when an admin's account did it, as the row records it. null where the row does not say: every other row, and the kinds that are no account. The CSV file's who_is_admin is yes, no or empty alike." },
+        app: { type: "boolean", description: "true when the account acted through a connected app (a token), and for the app kind." },
+      }),
+      detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
+    }),
+    AuditPage: object(["rows", "next", "keep"], {
+      rows: { type: "array", items: ref("AuditRow") },
+      next: { type: ["string", "null"], description: "The cursor of the next (older) page, for before=; null on the last page." },
+      keep: {
+        ...object(["keep_days", "admin_keep_days"], {
+          keep_days: { type: ["integer", "null"], description: "The days a row is kept (AUDIT_KEEP_DAYS); null when the last run gives none." },
+          admin_keep_days: { type: ["integer", "null"], description: "The days a row of an admin's or the server operator's action is kept (AUDIT_ADMIN_KEEP_DAYS, never fewer than keep_days); null as keep_days." },
+        }),
+        description: "How long rows are kept, as the audit trim's own last run says: its two periods when it could delete and counted them; both null when no run is recorded yet, the trim was off, could not use a setting, or the run was recorded before it counted its days. Then say only that entries cannot be changed from the page.",
+      },
+      csv_part: {
+        ...object(["part", "rows", "first_seq", "last_seq", "first_at", "last_at", "more"], {
+          part: { type: "string", description: "The part's cursor, for part= on GET /api/v1/admin/audit.csv with the same filter, and after= of the next part's plan. It holds the filter it was planned with and how many rows it was planned with." },
+          rows: { type: "integer", description: "How many rows of the filter the part holds now: with a workspace or admin filter, fewer than its range of numbers spans, since the numbers are the whole record's." },
+          first_seq: { type: "integer", description: "The number of the part's first row in the record's own order (every row numbered 1, 2, 3 and on as it was written, never reused)." },
+          last_seq: { type: "integer", description: "The number of the part's last row." },
+          first_at: { type: "integer", description: "The time of the part's first row, in milliseconds since 1970." },
+          last_at: { type: "integer", description: "The time of the part's last row, in milliseconds since 1970." },
+          more: { type: "boolean", description: "true when rows numbered after this part are there." },
+        }),
+        type: ["object", "null"],
+        description: `Only with csv_part=1 in the query: the plan of one part of the CSV file, the first ${AUDIT_PART_ROWS.toLocaleString("en-US")} rows of the filter in the record's own order (the order rows were written), numbered after after= (the cursor of the part before; none: from the first row); null when there is none. A row written later always has a larger number, so it is in a later part, never in the gap between two; an export can be continued at any later time with after= the last part's cursor.`,
+      },
+    }),
+    PlanChange: object(["plan", "until"], {
+      plan: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan to give for free; null to take a free plan back (its end becomes now)." },
+      until: { type: ["string", "null"], pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "The last free day (UTC), from tomorrow up to the same day 5 years ahead: the plan lasts to the end of that day. null for no end; always null with plan null." },
+    }),
+    PlanSet: object(["workspace_id", "plan", "changed"], {
+      workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
+      plan: ref("PlanLine"),
+      changed: { type: "boolean", description: "false when nothing would change: nothing was written." },
+    }),
+    TrialEndChange: object(["ends"], { ends: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "The new last day of the trial (UTC), from 7 days ahead up to 1 year ahead." } }),
+    TrialEndSet: object(["workspace_id", "trial_ends_at", "returning", "changed"], {
+      workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
+      trial_ends_at: whole("The trial's end now: the last moment of that day, in milliseconds since 1970."),
+      returning: { type: "boolean", description: "true when the address had a trial before: this gives it a second one." },
+      changed: { type: "boolean", description: "false when the trial already ended then: nothing was written." },
+    }),
     AdminAccountList: object(["accounts", "next", "current_terms"], {
       current_terms: orNull(object(["version"], { version: { type: "string", description: "Its label. Show it as text." } }, "The site's current terms: the newest version published.")),
       accounts: { type: "array", maxItems: ADMIN_PAGE, description: `The accounts, in the order they were made, at most ${ADMIN_PAGE}.`, items: ref("AdminAccount") },
@@ -1471,13 +1597,14 @@ function schemas(): Record<string, Schema> {
       username: { type: "string", description: "The account's username exactly as stored, or, for an account with no username, its email address exactly as the list of accounts shows it." },
     }),
     AllowanceSet: object(
-      ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over"],
+      ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over", "changed"],
       {
         workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
         allowance_bytes: { type: ["integer", "null"], description: "The allowance now in force, in bytes. null when there is no limit." },
         storage_allowance_bytes: { type: ["integer", "null"], description: "The workspace's own number as just set. null when the site's default applies." },
         used_bytes: whole("What the workspace uses, in bytes."),
         over: { type: "boolean", description: "true when the workspace uses more than its new allowance. Nothing is deleted: only uploads that need room are refused." },
+        changed: { type: "boolean", description: "false when the workspace had this number already: nothing was written and the audit record got no row." },
       },
     ),
     Health: object(
@@ -3022,6 +3149,15 @@ function paths(): OpenApiDoc["paths"] {
       },
     },
     "/api/v1/admin/workspaces/{id}": {
+      get: {
+        tags: ["Admin"],
+        summary: "One workspace, for its page on the Admin page",
+        description: `For the site's admin: one workspace's name, its account (id, username, email, status, join date), what it uses and its allowance, its connected computers' count, and on a site with billing its plan line. Nothing of what is inside it: no tour, item, title, link or picture. It only reads. Every refusal is the one 404. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminGetWorkspace",
+        security: SESSION,
+        parameters: [workspaceId],
+        responses: { "200": answer("The workspace.", ref("AdminWorkspace")), "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")) },
+      },
       patch: {
         tags: ["Admin"],
         summary: "Set a workspace's storage allowance",
@@ -3033,7 +3169,103 @@ function paths(): OpenApiDoc["paths"] {
         responses: {
           "200": answer("The workspace's numbers after the change.", ref("AllowanceSet")),
           "400": refusal("bad_request: the body is not a JSON object holding storage_allowance_bytes and nothing else. bad_allowance: the value is not a whole number of bytes from 0 to 9007199254740991, or null for the site's default.", "bad_request", "bad_allowance"),
+          "409": refusal("removal_in_progress: the account's delete or the billing sweep's content removal is under way; nothing was changed.", "removal_in_progress"),
           "404": answer("No such workspace, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+        },
+      },
+    },
+    "/api/v1/admin/workspaces/{id}/name": {
+      put: {
+        tags: ["Admin"],
+        summary: "Rename a workspace",
+        description: `For the site's admin: sets the workspace's name. Its links do not change; the name is never shown on a public page. The change is in the audit record (workspace_renamed, with the name before and after and the admin's username), written in the same batch as the change, and the workspace's account gets a mail that says so (never with mail off, never to a disabled account). A name that is already the workspace's changes nothing. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminRenameWorkspace",
+        security: SESSION,
+        parameters: [workspaceId],
+        requestBody: { required: true, content: json(ref("WorkspaceNameChange")) },
+        responses: {
+          "200": answer("The name now.", ref("WorkspaceRenamed")),
+          "400": refusal("bad_request: the body is not a JSON object holding name and nothing else. bad_workspace_name: the name is not 1 to 80 characters of text without a hidden character.", "bad_request", "bad_workspace_name"),
+          "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("removal_in_progress: the account's delete or the billing sweep's content removal is under way. Finish or undo the removal first.", "removal_in_progress"),
+        },
+      },
+    },
+    "/api/v1/admin/accounts/{id}/username": {
+      put: {
+        tags: ["Admin"],
+        summary: "Change an account's username",
+        description: `For the site's admin: sets the account's username. The shape rule and the uniqueness (hyphens not counting; the database holds it too) always apply; only the rule that holds names back can be set aside, for this one change, with allow_reserved. The account still signs in with its email address and its links do not change. The change is in the audit record (username_changed, with the name before and after, reserved_allowed and the admin's username), and the account gets a mail that says so (never with mail off, never to a disabled account). ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminChangeUsername",
+        security: SESSION,
+        parameters: [accountId],
+        requestBody: { required: true, content: json(ref("UsernameChange")) },
+        responses: {
+          "200": answer("The username now.", ref("UsernameChanged")),
+          "400": refusal("bad_request: the body is not a JSON object holding username and allow_reserved (true or false) and nothing else. bad_username: the name is not of the shape rule.", "bad_request", "bad_username"),
+          "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("reserved_username: the site holds this name back; send allow_reserved true to give it anyway. username_taken: another account has it, hyphens not counting. removal_in_progress: the account's delete or content removal is under way.", "reserved_username", "username_taken", "removal_in_progress"),
+        },
+      },
+    },
+    "/api/v1/admin/audit": {
+      get: {
+        tags: ["Admin"],
+        summary: "Read the audit record",
+        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, and csv_part=1 for the plan of a part of the CSV file (csv_part), with after= the cursor of the part before it, each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminReadAudit",
+        security: SESSION,
+        responses: {
+          "200": answer("One page of rows.", ref("AuditPage")),
+          "404": answer("A query that is not as described (another name, a malformed workspace id, kind or cursor), or anything other than the site's admin, signed in on this address: no credential, a token, another account's session, a token with a session, a session on the tours address. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+        },
+      },
+    },
+    "/api/v1/admin/audit.csv": {
+      get: {
+        tags: ["Admin"],
+        summary: "Download the audit record as CSV",
+        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), the newest first in the record's own order (the order rows were written), at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest (a cursor of this file, not the viewer's), and the file ends with one more row, of the header's columns, whose first cell says the number and time of its last entry and that the record has older entries. Or, with part= a plan's cursor (with the filter it was planned with: any other is the 404), every row of that part, oldest first, never more and never cut: a part can only lose rows the trim deletes, and none can join it; above ${AUDIT_PART_MAX.toLocaleString("en-US")} rows (a cursor made by hand) it answers 409 audit_part_too_large and no file. A part's file always ends with one more row saying the range of numbers it was planned for, how many entries it was planned with and how many it holds, that the others were deleted from the record after it was planned when it holds fewer, the number and time of its last entry, and, when rows numbered after it are there (the header x-part-after then holds the after= of the next plan), that the record has newer entries. Each part's file name holds its range of numbers. The first column is each entry's number in the record's own order. The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminDownloadAudit",
+        security: SESSION,
+        responses: {
+          "200": { description: "The CSV file.", content: { "text/csv": { schema: { type: "string", format: "binary" } } } },
+          "409": refusal(`audit_part_too_large: the part asked for holds more than ${AUDIT_PART_MAX.toLocaleString("en-US")} rows (a cursor not made by a plan); no file is sent, plan the part again.`, "audit_part_too_large"),
+          "404": answer("As GET /api/v1/admin/audit.", bare("not_found")),
+        },
+      },
+    },
+    "/api/v1/admin/workspaces/{id}/plan": {
+      put: {
+        tags: ["Admin"],
+        summary: "Give a workspace a plan for free, or take it back",
+        description: `Only on a site with billing switched on (without it this route does not exist). For the site's admin: gives the workspace Mythicshot Essentials or Mythicshot Personal for free, until the end of a UTC day or with no end, changes its end, or with plan null takes it back (its end becomes now). While it lasts the workspace has that plan exactly as a subscriber of it has it. It never touches a subscription: a live one wins and the free plan waits underneath; the person keeps paying until they cancel it themselves. When it ends: back to the trial if the trial still has days, else read-only like a cancelled subscription (links up 30 days, the content removed after 90 days and three warning mails). The change is in the audit record (plan_granted, with the plan and its end before and after and the admin's username). A change that changes nothing writes nothing. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminSetPlan",
+        security: SESSION,
+        parameters: [workspaceId],
+        requestBody: { required: true, content: json(ref("PlanChange")) },
+        responses: {
+          "200": answer("The workspace's plan line now.", ref("PlanSet")),
+          "400": refusal("bad_request: the body is not exactly plan and until as described. bad_until: until is not a day from tomorrow up to 5 years ahead.", "bad_request", "bad_until"),
+          "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("has_everything: the workspace is the admin's or was made before billing was switched on, so it has everything already. removal_in_progress: its delete or content removal is under way. payment_pending: a first payment is being confirmed (a checkout is open or Stripe has not confirmed it).", "has_everything", "removal_in_progress", "payment_pending"),
+        },
+      },
+    },
+    "/api/v1/admin/workspaces/{id}/trial-end": {
+      put: {
+        tags: ["Admin"],
+        summary: "Set the last day of a workspace's trial",
+        description: `Only on a site with billing switched on (without it this route does not exist). For the site's admin: for a workspace on its trial, running or over, with no subscription and no free plan, sets the trial's last day, from 7 days ahead up to 1 year ahead. A trial that was over runs again at once (its links work again). The day its content would be removed moves with it; warning mails already sent no longer count, and three new ones go out first. An address that had a trial before gets a second one (returning). In the audit record as trial_end_set. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminSetTrialEnd",
+        security: SESSION,
+        parameters: [workspaceId],
+        requestBody: { required: true, content: json(ref("TrialEndChange")) },
+        responses: {
+          "200": answer("The trial's end now.", ref("TrialEndSet")),
+          "400": refusal("bad_request: the body is not a JSON object holding ends and nothing else. bad_ends: ends is not a day from 7 days ahead up to 1 year ahead.", "bad_request", "bad_ends"),
+          "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("not_on_trial: the workspace is not on its trial (it pays, has a free plan, has everything, or its subscription ended). removal_in_progress: its delete or content removal is under way.", "not_on_trial", "removal_in_progress"),
         },
       },
     },

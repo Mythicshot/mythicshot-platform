@@ -67,6 +67,9 @@ export const BILLING_ROUTE_KEYS = [
   "GET /dash/billing.js",
 ] as const;
 
+/** The Admin page's two routes that exist only with billing (src/admin-edit.ts): a plan given for free, and the trial's end. Admin routes: the one 404 for anyone else. */
+export const ADMIN_BILLING_ROUTE_KEYS = ["PUT /api/v1/admin/workspaces/:id/plan", "PUT /api/v1/admin/workspaces/:id/trial-end"] as const;
+
 type Json = Record<string, any>;
 
 // ---- Values of the shapes Stripe really sends (from the owner's sandbox run, 0.1.59) ----

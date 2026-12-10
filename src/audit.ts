@@ -4,13 +4,29 @@
 // code that deletes its rows.
 //
 // A row holds the time, the event, the acting account's id, the workspace id, a subject
-// id (a session, an account or a workspace) and, for some events, a few numbers. It never
-// holds an email, a network address, a sign-in code, a cookie, a token or a digest of
-// one. The writer below takes only what a row is meant to hold (ids of the one form every
+// id (a session, an account or a workspace) and, for some events, a few numbers. Outside the
+// names below it never holds an email, a network address, a sign-in code, a cookie, a token or a
+// digest of one. The writer below takes only what a row is meant to hold (ids of the one form every
 // row id has, whole numbers, nulls and short lowercase words) and refuses everything
 // else, so a mistake in a caller fails loudly in its tests instead of putting a secret
 // in the database.
+//
+// Two narrow exceptions take text (NAME_EVENTS): a workspace's name before and after an admin's
+// rename, and an account's username before and after an admin's change, each value held to its own
+// rule and length. A workspace's name is stored as it was typed (rework round 5, K8): a person may
+// have typed an email address or any other personal detail into it, and the record then holds it,
+// for the audit's retention; the site's privacy text must say so (docs/design/admin-edits-design.md,
+// decision 13); and the admin's actions name the admin by username (`actor`, ACTOR_EVENTS), so
+// the record says who acted also after that account is gone, and the admin's actions on an account
+// name that account by username (`username`, SUBJECT_NAME_EVENTS), so a delete does not leave an id
+// that resolves to nobody. A name is stored as a JSON string, so
+// no quote or backslash in it can end the value; it never holds a control, line break or direction
+// character (the name rules refuse them). Wherever a row is shown it is still text, never markup or
+// a formula: the Admin page sets it as text, a CSV export and the server command make it inert
+// (src/audit-view.ts). The rows of an account outlive its delete: only the audit trim deletes rows.
 import type { Deps, Stmt, Value } from "./ports.ts";
+import { usernameShapeOk } from "./usernames.ts";
+import { oldNameShapeOk, parseWorkspaceName } from "./workspace-name.ts";
 
 export const AUDIT_EVENTS = [
   "first_admin",
@@ -64,6 +80,10 @@ export const AUDIT_EVENTS = [
   "billing_payment_failed",
   "billing_risk",
   "billing_cancelled_for_deletion",
+  // A delete's other steps at Stripe (rework round 6, N4): the open invoices it voided (`count`), and an open
+  // checkout it expired; each with who did it (`actor`, or `by` billing_sweep).
+  "billing_invoices_voided",
+  "billing_checkout_expired",
   "billing_stale_confirmed",
   "billing_answer_refused",
   "data_exported",
@@ -112,11 +132,116 @@ export const AUDIT_EVENTS = [
   // owner's id and the workspace's; the detail says why (a mail client's word, `failed`, `no_address`
   // or `limit_site`) and how many items were counted. Never an address.
   "deletion_notice_not_sent",
+  // The admin's edits of one workspace on the Admin page (src/admin-edit.ts), each one row in the batch
+  // of its change, with the admin's username at that moment (`actor`) and the value before and after:
+  // a plan given for free or taken back (`plan`/`plan_was`, `until`/`until_was`), the trial's end
+  // (`ends`/`ends_was`, `returning`), the workspace's name and the account's username (`before`/`after`,
+  // the one place text that is not a word is recorded, each value held to its own rule: NAME_EVENTS).
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
+  // Part 2c of the admin edits: the actions that left no row before. An admin's delete that began
+  // removing an account's files (src/account-removal.ts; the account's username, `account_deleted`
+  // follows when it ends); a version of the terms published on the server (`terms publish`, the
+  // version as the subject); and the server commands that change something outside the database:
+  // `monitor --forget-safety-copy`, `files-copy` (its counts, and `remove_extra`), `r2-check`
+  // (its verdict) and `mail-check --send-to` (whether the mail server took it, never the address).
+  // The server's rows are recorded under the operator's fixed id (OPERATOR_ACTOR) with `by: "cli"`.
+  "account_delete_started",
+  "terms_published",
+  "safety_copy_forgotten",
+  "files_copied",
+  "buckets_checked",
+  "mail_check_sent",
+  // The billing sweep forgot a content-removed mark that no longer counts (rework round 4, H3a): the
+  // workspace subscribed, was given a plan for free, or has an allowance with no subscription since. The
+  // detail has the mark's time, the warnings it cleared with it, and the reason.
+  "content_mark_cleared",
+  // The billing sweep started a stale cycle of warnings over (staleCycle, rework round 5 K1): the detail says which
+  // clock (content or dormant), the newest day the old cycle named, the warnings it deleted, and the reason.
+  "warning_cycle_restarted",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
+/**
+ * The admin's and the server operator's actions: the rows the viewer's "Admin actions" shows, the
+ * rows `audit --admin` prints, and the rows the trim keeps for AUDIT_ADMIN_KEEP_DAYS
+ * (src/audit-trim.ts). Every other event is something an account, a visitor, Stripe or a scheduled
+ * job did.
+ */
+export const ADMIN_EVENTS = [
+  "first_admin",
+  "signin_link_printed",
+  "email_changed_on_server",
+  "allowance_set",
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
+  "account_disabled",
+  "account_enabled",
+  "account_delete_started",
+  "account_deleted",
+  "account_removal_undone",
+  "invite_sent",
+  "invite_resent",
+  "invite_cancelled",
+  "job_schedule_changed",
+  "job_paused",
+  "job_resumed",
+  "job_run_queued",
+  "job_trial_queued",
+  "jobs_started",
+  "jobs_stopped",
+  "audit_hold_on",
+  "audit_hold_off",
+  "audit_trimmed",
+  "storage_mail_claim_cleared",
+  "billing_warning_claim_cleared",
+  "terms_published",
+  "safety_copy_forgotten",
+  "files_copied",
+  "buckets_checked",
+  "mail_check_sent",
+  // An admin's delete cancelling the workspace's subscription (rework round 5, K2); the billing sweep's own
+  // (by billing_sweep) is no admin action.
+  "billing_cancelled_for_deletion",
+  // And its other steps at Stripe (rework round 6, N4), by the same rule.
+  "billing_invoices_voided",
+  "billing_checkout_expired",
+] as const satisfies readonly AuditEvent[];
+
+/** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
+export const ADMIN_EVENTS_SQL = ADMIN_EVENTS.map((e) => `'${e}'`).join(", ");
+
+/** The id the server's own rows are written under: the billing sweep's and the operator's commands'. */
+const SERVER_ACTOR_ID = "usr_000000000000000000000000";
+
+/**
+ * The one SQL rule of an admin action (rework round 6, N2), for the page's filter and the trim's keep period alike:
+ * an event of ADMIN_EVENTS, but not the billing sweep's own row (by billing_sweep, under no account or the server's
+ * id). `p` is the table's alias with its dot ("a.") or "" for none. Fixed text: no parameter.
+ */
+export function adminActionSql(p: string): string {
+  return (
+    `(${p}event IN (${ADMIN_EVENTS_SQL}) AND NOT (coalesce(json_extract(${p}detail, '$.by'), '') = 'billing_sweep' AND coalesce(${p}user_id, '${SERVER_ACTOR_ID}') = '${SERVER_ACTOR_ID}')` +
+    // Rows an earlier build wrote for the sweep under the all-zero id with no `by` (rework round 7, Q5): the command
+    // line never writes these events, so under that id they are the sweep's, never an operator's.
+    ` AND NOT (${p}event IN (${SWEEP_ONLY_EVENTS_SQL}) AND coalesce(${p}user_id, '') = '${SERVER_ACTOR_ID}'))`
+  );
+}
+
+/**
+ * The admin events the command line never writes (checked against src/node/admin.ts, src/terms.ts and src/jobs.ts):
+ * under the all-zero id they can only be the billing sweep's (rework round 7, Q5).
+ */
+export const SWEEP_ONLY_EVENTS: readonly AuditEvent[] = ["account_deleted", "billing_cancelled_for_deletion", "account_disabled", "account_enabled"];
+const SWEEP_ONLY_EVENTS_SQL = SWEEP_ONLY_EVENTS.map((e) => `'${e}'`).join(", ");
+
+
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
-export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link";
+export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link" | "workspace_renamed_notice" | "username_changed_notice";
 
 /** The line when even the row for a mail that was not sent could not be written. Fixed text. */
 export const MAIL_NOT_RECORDED = "mail: a mail that was not sent could not be recorded either";
@@ -202,6 +327,82 @@ function checkWord(s: unknown): asserts s is string {
  */
 const STORAGE_KEY = /^[um]\/[a-z0-9._\/-]{1,198}$/;
 
+/**
+ * The admin's actions whose detail names the admin by username as it was at that moment (`actor`),
+ * so the record says who acted also once that account is gone. A username of its shape, or null for
+ * an account without one.
+ */
+export const ACTOR_EVENTS: ReadonlySet<string> = new Set([
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
+  "allowance_set",
+  "account_disabled",
+  "account_enabled",
+  "account_delete_started",
+  "account_deleted",
+  "account_removal_undone",
+  // Every other admin action an admin's account does records the admin's username too (rework round 5, K6).
+  "invite_sent",
+  "invite_resent",
+  "invite_cancelled",
+  "job_schedule_changed",
+  "job_paused",
+  "job_resumed",
+  "job_run_queued",
+  "job_trial_queued",
+  "jobs_started",
+  "billing_cancelled_for_deletion",
+  "billing_invoices_voided",
+  "billing_checkout_expired",
+]);
+
+/**
+ * The username of the account `userId` as an admin action records it (`actor`): its username when it has
+ * one the record can hold, else null (rework round 5, K6).
+ */
+export async function actorNameOf(db: { first<T>(sql: string, params?: Value[]): Promise<T | null> }, userId: string): Promise<string | null> {
+  const row = await db.first<{ username: string | null }>("SELECT username FROM user WHERE id = ?", [userId]);
+  return actorNameFrom(row?.username ?? null);
+}
+
+/** The same from a username already read with another statement (the jobs' routes read it with their own row, so no call more). */
+export function actorNameFrom(name: string | null | undefined): string | null {
+  return typeof name === "string" && auditableName("username", name) ? name : null;
+}
+
+/**
+ * The two events that record text that is not a word, and the rule each value is held to: a
+ * workspace's name before and after a rename (src/workspace-name.ts: 1 to 80 characters, trimmed,
+ * nothing hidden), and an account's username before and after a change (the shape rule of
+ * src/usernames.ts; `before` may be null, an account without one). Nothing else of any event is text.
+ */
+const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "workspace_or_null" | "old_workspace" | "username" | "username_or_null">>>> = {
+  // The old name whole (oldNameForRecord, rework round 4 H6), or null for one with nothing left.
+  workspace_renamed: { before: "old_workspace", after: "workspace" },
+  username_changed: { before: "username_or_null", after: "username" },
+};
+
+/**
+ * True when `value` may be recorded as a name of this kind: held to its rule, at most its length,
+ * with no part of a secret (as every recorded value), so it can never be more than the name it is.
+ * The rename and the username change refuse a name this refuses before anything changes.
+ */
+export function auditableName(kind: "workspace" | "workspace_or_null" | "old_workspace" | "username" | "username_or_null", value: unknown): boolean {
+  if (value === null) return kind === "username_or_null" || kind === "workspace_or_null" || kind === "old_workspace";
+  if (kind === "old_workspace") return typeof value === "string" && !SECRET_PREFIX.test(value) && !LONG_HEX.test(value) && oldNameShapeOk(value);
+  if (typeof value !== "string" || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) return false;
+  return kind === "workspace" || kind === "workspace_or_null" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
+}
+
+/**
+ * The admin's actions on an account whose detail names that account by its username (`username`),
+ * so the record says who it was also after the account is deleted: a username of its shape, or null
+ * for an account without one.
+ */
+export const SUBJECT_NAME_EVENTS: ReadonlySet<string> = new Set(["account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone"]);
+
 /** The detail as JSON text, or null when there is none. */
 function detailText(detail: unknown, event?: string): string | null {
   if (detail === undefined || detail === null) return null;
@@ -223,6 +424,15 @@ function detailText(detail: unknown, event?: string): string | null {
     } else if (event === "direct_put_unreadable" && key === "storage_key") {
       if (typeof value !== "string" || !STORAGE_KEY.test(value) || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) refuse();
       out[key] = value;
+    } else if (key === "actor" && event !== undefined && ACTOR_EVENTS.has(event)) {
+      if (!auditableName("username", value)) refuse();
+      out[key] = value as string;
+    } else if (key === "username" && event !== undefined && SUBJECT_NAME_EVENTS.has(event)) {
+      if (!auditableName("username_or_null", value)) refuse();
+      out[key] = value as string | null;
+    } else if (event !== undefined && Object.hasOwn(NAME_EVENTS, event) && Object.hasOwn(NAME_EVENTS[event]!, key)) {
+      if (!auditableName(NAME_EVENTS[event]![key]!, value)) refuse();
+      out[key] = value as string;
     } else {
       checkWord(value);
       out[key] = value;
@@ -232,7 +442,7 @@ function detailText(detail: unknown, event?: string): string | null {
 }
 
 /** A new audit row id: "aud_" and 24 lowercase hex characters, the form every row id has. */
-function newAuditId(): string {
+export function newAuditId(): string {
   let s = "aud_";
   for (const b of crypto.getRandomValues(new Uint8Array(12))) s += b.toString(16).padStart(2, "0");
   return s;
@@ -259,19 +469,42 @@ function newAuditId(): string {
  *   a digest;
  * - a detail value is anything but such a word, a safe whole number or null.
  *
- * So no email, network address, cookie, token, code or digest can pass. Neither message
+ * So, outside a workspace's name as it was typed (NAME_EVENTS), no email, network address, cookie,
+ * token, code or digest can pass. Neither message
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] }; userOfToken?: string; id?: string } = {}): Stmt {
+  // `id`: the row's id given by the caller (newAuditId), so one row tried twice, or in two forms, is one row at most
+  // (rework round 8, R1): the second write finds the id taken.
+  if (opts.id !== undefined && !/^aud_[0-9a-f]{24}$/.test(opts.id)) throw new Error("audit: bad id");
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
+  // With userOfToken (a connected app's request, rework round 4 H1a): the account the token belongs to
+  // (api_token.user_id, migration 0025), read in the same statement, as the row's account.
+  if (opts.userOfToken !== undefined) {
+    if (!/^tok_[0-9a-f]{24}$/.test(opts.userOfToken) || (e.userId !== null && e.userId !== undefined)) throw new Error("audit: bad token");
+    if (opts.onlyIf !== undefined) throw new Error("audit: token owner with onlyIf");
+    const plain = auditStatement(deps, { ...e, userId: null }, { ...opts, userOfToken: undefined });
+    // The fourth value (user_id) becomes the owner's lookup; its parameter is the token's id.
+    const sql = plain.sql.replace(/, \?, \?, \?, \?\)$/, ", (SELECT t.user_id FROM api_token t WHERE t.id = ?), ?, ?, ?)");
+    const params = [...(plain.params as Value[])];
+    const userAt = params.length - 4;
+    params[userAt] = opts.userOfToken;
+    return { sql, params };
+  }
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);
   const detail = detailText(e.detail, e.event);
-  const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
+  const values = [opts.id ?? newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
   if (opts.onlyIf !== undefined) {
     return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };
+  }
+  // With onlyAfterChanges (the audit trim's record of one delete, rework round 2 D3) the same guard for
+  // that many rows: the record and the delete it counts are written together or not at all.
+  if (opts.onlyAfterChanges !== undefined) {
+    if (!Number.isSafeInteger(opts.onlyAfterChanges) || opts.onlyAfterChanges < 1) throw new Error("audit: bad change count");
+    return { sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, CASE WHEN changes() = ? THEN ? END, ?, ?, ?, ?, ?)", params: [values[0]!, opts.onlyAfterChanges, ...values.slice(1)] };
   }
   return {
     // With onlyAfterOneChange the row is the guard of a batch: it must come right after the

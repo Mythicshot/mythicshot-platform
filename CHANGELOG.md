@@ -2,6 +2,17 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.118 (2026-12-09)
+
+- Admin page: "Edit workspace" (More, on a workspace). An admin can give a plan for free, with or without an end date, and take it back; move a trial's end; rename a workspace; change an account's username, reserved names included; and set the storage allowance. Each change asks first and shows the value before and after.
+- An allowance set by hand always makes a workspace usable, also one whose subscription ended.
+- The customer's Billing card shows a free plan: "Free until" its last free day, and "Free plan ended" afterwards. The warning mails say when a free plan ended, and a trial ended early from the Admin page gets mails that name the trial's end and the real removal day.
+- Audit record on the Admin page: read-only, for the whole site and per workspace, newest first, "Admin actions" or "Everything", with a CSV download in parts. Every admin edit writes a row with who, when, before and after; the server's own commands are recorded too.
+- Admin actions that were not recorded before now are: disable, enable, delete and its undo, invites, scheduled jobs, and what a deletion did at the payment provider.
+- Admin rows are kept for `AUDIT_ADMIN_KEEP_DAYS` days (7 years unless set), longer than the rest of the record, also after an account is deleted. The audit record now keeps usernames and renamed workspace names for admin actions; see the README.
+- Server commands: `audit --admin [--workspace <id>] [--csv]`, and giving or taking back a free plan from the command line.
+- Migration 0050 (`granted_plan`): run the migrations before the update serves requests. On Cloudflare, apply it before deploying.
+
 ## 0.1.117 (2026-12-04)
 
 - A tour with one chapter no longer mentions chapters: no chapter name under the title, no "Chapters" button, no "Watch a chapter again" on the end card. A tour with two or more chapters is unchanged.

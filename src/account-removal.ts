@@ -31,8 +31,9 @@
 import { isBeforeDeletionNotice } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { prepareDeletion } from "./billing.ts";
-import { SWEEP_ACTOR, isBeforeContentRemoved } from "./removal-rules.ts";
-import { auditStatement } from "./audit.ts";
+import { SWEEP_ACTOR, deleteExactly, isBeforeContentRemoved, warningCounts } from "./removal-rules.ts";
+import { auditStatement, auditableName } from "./audit.ts";
+import { actorDetail, actorOf } from "./admin-edit.ts";
 import { requireAuth } from "./auth.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
@@ -161,6 +162,14 @@ const KEPT_FILES =
 export const filesSql = (kept: boolean) => (kept ? [...FILES_PARTS, KEPT_FILES] : FILES_PARTS).join(" + ");
 export const filesParams = (ws: string, kept: boolean) => Array<string>(kept ? FILES_PARTS.length + 1 : FILES_PARTS.length).fill(ws);
 
+/**
+ * The account's username as the admin's rows about it record it (`username`, SUBJECT_NAME_EVENTS in
+ * src/audit.ts), so the record says who it was also after its delete: null for an account without one.
+ */
+function subjectName(t: { username: string | null }): string | null {
+  return auditableName("username", t.username) ? t.username : null;
+}
+
 /** The account's id from a request that passed `requireAuth` with `admin`, which only a session does. */
 function adminOf(auth: { session?: { userId: string } }): string | null {
   return auth.session?.userId ?? null;
@@ -225,6 +234,8 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
   // trial is over. Without billing nothing. `trialToo` false: a database before 0044, which has no table
   // for it (the last batch is sent again without it, so a removal never stops on it).
   const trialHash = await trialAddressHash(deps.config, t.email);
+  // Who deleted it, by username as it is now, for the row that ends the delete.
+  const actor = await actorOf(deps, adminId);
   const trial: Stmt[] = trialHash === null ? [] : [trialUsedStatement(trialHash, ws, deps.now())];
   // Wherever the private store is object storage (directObjectsOf: the Worker always, Node with its files
   // on R2, signing settings or not), the rows of upload addresses (migration 0034) are left too: each is
@@ -239,7 +250,8 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
         sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND ${nothingLeft} AND EXISTS (SELECT 1 FROM user WHERE id = ? AND status = 'disabled')`,
         params: [uid, ws, ...tables.map(() => ws), uid],
       },
-      auditStatement(deps, { event: "account_deleted", userId: adminId, workspaceId: ws, subject: uid }, { onlyAfterOneChange: true }),
+      // The billing sweep's own removal of a dormant account says so: no admin action (rework round 5, K5).
+      auditStatement(deps, { event: "account_deleted", userId: adminId, workspaceId: ws, subject: uid, detail: { ...(adminId === SWEEP_ACTOR ? { by: "billing_sweep" } : actorDetail(actor, "account_deleted")), username: subjectName(t) } }, { onlyAfterOneChange: true }),
       { sql: "DELETE FROM connect_request WHERE workspace_id = ? OR confirmed_by = ?", params: [ws, uid] },
       { sql: "DELETE FROM api_token WHERE workspace_id = ?", params: [ws] },
       { sql: "DELETE FROM session WHERE user_id = ?", params: [uid] },
@@ -527,7 +539,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
         try {
           await deps.db.batch([
             { sql: "UPDATE account_removal SET reenable = 0 WHERE user_id = ? AND keeps_account = 1 AND reenable = 1", params: [id] },
-            auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+            auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(await actorOf(deps, adminId), "account_disabled"), username: subjectName(t) } }, { onlyAfterOneChange: true }),
           ]);
         } catch (err) {
           // Finished or disabled by another request a moment before.
@@ -539,6 +551,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t.status === "disabled") return noContent();
     if (t.is_admin === 1 && t.other_admins === 0) return lastAdmin();
     const now = deps.now();
+    const actor = await actorOf(deps, adminId);
     try {
       await deps.db.batch([
         {
@@ -546,7 +559,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
                  WHERE id = ? AND status = 'active'`,
           params: [id],
         },
-        auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_disabled"), username: subjectName(t) } }, { onlyAfterOneChange: true }),
         { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, id] },
         { sql: "UPDATE signin_code SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
         { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
@@ -585,10 +598,17 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t === null) return notFound();
     if (t.removing === 1) return (await keptRemovalOf(deps, id)) !== null ? removingContent() : deleting();
     if (t.status === "active") return noContent();
+    const actor = await actorOf(deps, adminId);
+    // An account enabled again starts its workspace's warnings over on both clocks (rework round 4 G1, round 5 J1):
+    // someone who could not sign in or download while it was disabled gets a full fresh cycle on whichever clock
+    // they return to, the content's or the dormant account's; the counts recorded are the counts deleted.
+    const counts = t.workspace_id === null ? { warnings: 0, dormant: 0, dormantTable: false } : await warningCounts(deps.db, t.workspace_id);
+    const warnings = counts.warnings;
     try {
       await deps.db.batch([
         { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)", params: [id, id] },
-        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_enabled"), username: subjectName(t), ...(warnings > 0 ? { warnings_cleared: warnings } : {}), ...(counts.dormant > 0 ? { dormant_cleared: counts.dormant } : {}) } }, { onlyAfterOneChange: true }),
+        ...(t.workspace_id === null ? [] : [...deleteExactly("billing_warning", t.workspace_id, warnings), ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant, counts.dormantTable)]),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -613,7 +633,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
    * removal_started: send the delete again to finish it). One read, then one batch: the record's
    * delete under those conditions, and the audit row `account_removal_undone` as its guard. What
    * the delete's preparation did at Stripe (a subscription cancelled, checkouts expired) is not
-   * undone; it is in the audit record already.
+   * undone; it is in the audit record already, unless its record failed to be written twice (rework
+   * round 8, R1: then a log line says so, and no later call claims the act).
    */
   app.post("/api/v1/admin/accounts/:id/undo-removal", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
@@ -639,7 +660,9 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (record === null) return notDeleting();
     const bySweep = record.by_sweep === 1;
     const stopped = record.stopped === 1;
-    const detail = { ...(bySweep ? { by: "billing_sweep" } : {}), ...(stopped ? { files_removed: record.removed } : {}) };
+    // A removal the sweep started: both warning tables start over, the counts recorded exactly (rework round 5, J1).
+    const counts = bySweep ? await warningCounts(deps.db, t.workspace_id) : { warnings: 0, dormant: 0, dormantTable: false };
+    const detail = { ...(bySweep ? { by: "billing_sweep" } : {}), ...(stopped ? { files_removed: record.removed } : {}), ...(counts.warnings > 0 ? { warnings_cleared: counts.warnings } : {}), ...(counts.dormant > 0 ? { dormant_cleared: counts.dormant } : {}), ...actorDetail(await actorOf(deps, adminId), "account_removal_undone"), username: subjectName(t) };
     try {
       await deps.db.batch([
         stopped
@@ -648,8 +671,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
               sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND work_started_at IS NULL AND total = (${filesSql(record.kept === 1)})`,
               params: [id, t.workspace_id, ...filesParams(t.workspace_id, record.kept === 1)],
             },
-        auditStatement(deps, { event: "account_removal_undone", userId: adminId, workspaceId: t.workspace_id, subject: id, ...(Object.keys(detail).length > 0 ? { detail } : {}) }, { onlyAfterOneChange: true }),
-        ...(bySweep ? [{ sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [t.workspace_id] }] : []),
+        auditStatement(deps, { event: "account_removal_undone", userId: adminId, workspaceId: t.workspace_id, subject: id, detail }, { onlyAfterOneChange: true }),
+        ...(bySweep ? [...deleteExactly("billing_warning", t.workspace_id, counts.warnings), ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant, counts.dormantTable)] : []),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -718,13 +741,27 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
       // Recorded only while the account is still disabled and no delete of it is recorded,
       // with the workspace's file count for the progress. From then on it cannot be enabled
       // (enable refuses while this row exists), so it stays disabled until the last batch.
-      const start = (k: boolean) => d.db.run(
-        `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at)
+      // The audit row `account_delete_started` (who, and the account's username) guards the same
+      // batch, so a delete that begins is in the record even if it never finishes.
+      const actor = await actorOf(d, adminId);
+      const start = async (k: boolean): Promise<{ changes: number }> => {
+        try {
+          await d.db.batch([
+            {
+              sql: `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at)
          SELECT u.id, m.workspace_id, ?, ${filesSql(k)}, ? FROM user u JOIN membership m ON m.user_id = u.id
           WHERE u.id = ? AND m.workspace_id = ? AND u.status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = u.id)
             AND ${aloneIn("m.workspace_id", "u.id")}`,
-        [adminId, ...filesParams(t.workspace_id, k), d.now(), id, t.workspace_id],
-      );
+              params: [adminId, ...filesParams(t.workspace_id, k), d.now(), id, t.workspace_id],
+            },
+            auditStatement(d, { event: "account_delete_started", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_delete_started"), username: subjectName(t) } }, { onlyAfterOneChange: true }),
+          ]);
+          return { changes: 1 };
+        } catch (err) {
+          if (isNotNullViolation(err)) return { changes: 0 };
+          throw err;
+        }
+      };
       const started = await beforeKeptToo(() => start(true), () => start(false));
       if (started.changes === 0) {
         // Another delete request recorded it a moment before (go on), or the account was
@@ -740,7 +777,16 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     // meanwhile and end up kept with its subscription cancelled), the workspace's subscription
     // is cancelled at Stripe and its open checkouts closed there, before anything of it is
     // deleted; without Stripe's definite answer nothing is. No call without billing.
-    const prepared = await prepareDeletion(d, t.workspace_id, adminId, (cost) => meter.calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET);
+    // A throw while preparing (a database error) ends as the other failures do (rework round 8, R2): retried by the
+    // next delete call, never an unhandled 500.
+    let prepared: "ok" | "more" | "failed";
+    try {
+      prepared = await prepareDeletion(d, t.workspace_id, adminId, (cost) => meter.calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET);
+    } catch {
+      // Fixed text only, as below.
+      console.error("account delete: could not prepare a deleted account's billing; the next delete call retries");
+      prepared = "failed";
+    }
     if (prepared === "failed") {
       return apiError(500, "cleanup_pending", "the account is being deleted, but some of its files could not be removed yet; delete it again to retry");
     }

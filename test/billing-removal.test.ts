@@ -150,7 +150,7 @@ describe("the warning mails", () => {
     expect(mailsTo(s, s.admin.email)).toEqual([]);
     // One audit row per mail, with the stage and no address.
     const rowsA = await audits(s.deps, s.a.workspaceId, "billing_warning_sent");
-    expect(rowsA.map((r) => JSON.parse(r.detail))).toEqual([{ stage: 30, kind: "trial" }, { stage: 7, kind: "trial" }, { stage: 1, kind: "trial" }]);
+    expect(rowsA.map((r) => JSON.parse(r.detail))).toEqual([{ stage: 30, kind: "trial", named: REMOVAL_DAY }, { stage: 7, kind: "trial", named: REMOVAL_DAY }, { stage: 1, kind: "trial", named: REMOVAL_DAY }]);
   });
 
   it("an ended subscription's mails use its own 30-day words and the dates of its end", async () => {
@@ -208,8 +208,10 @@ describe("the warning mails", () => {
     // Nothing ran until 8 April: the 30-day mail goes then and names 8 May.
     await daily(s, at3(3, 8), at3(4, 7));
     const sent = mailsTo(s, s.a.email);
-    expect(sent.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days", "7 days left to keep your Mythicshot content", "Tomorrow your Mythicshot content is removed"]);
-    expect(sent[0].text).toContain("Your trial ends on 7 May 2027.");
+    // The removal day is not the day after the trial's end any more: the mails name the two apart (rework round 6, M3).
+    expect(sent.map((m) => m.subject)).toEqual(["Your Mythicshot content is removed in 30 days", "7 days left to keep your Mythicshot content", "Tomorrow your Mythicshot content is removed"]);
+    expect(sent[0].text).toContain("Your trial ends on 10 April 2027. On 8 May 2027 your tours, images and clips are removed.");
+    expect(sent[1].text).not.toContain("the links to them stop working");
     expect(sent[1].text).toContain("On 8 May 2027");
     expect(sent[2].text).toContain("Tomorrow, 8 May 2027,");
     // Removed on 8 May, not on 11 April.
@@ -344,8 +346,9 @@ describe("removal", () => {
     s.at(at3(2, 21));
     await sweep(s);
     const fresh = mailsTo(s, "renamed@example.com");
-    expect(fresh.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);
-    expect(fresh[0].text).toContain("Your trial ends on 19 April 2027.");
+    // Its removal day is now 20 April, not the day after the trial's end: the two are named apart (rework round 6, M3).
+    expect(fresh.map((m) => m.subject)).toEqual(["Your Mythicshot content is removed in 30 days"]);
+    expect(fresh[0].text).toContain("Your trial ends on 10 April 2027. On 20 April 2027 your tours, images and clips are removed.");
     await daily(s, at3(2, 22), at3(3, 19));
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(mailsTo(s, s.a.email)).toHaveLength(1);
@@ -378,18 +381,22 @@ describe("removal", () => {
     await s.deps.db.run("UPDATE billing_warning SET sent_at = ? WHERE workspace_id = ? AND stage = 1", [at3(3, 11) + 3_600_000, s.a.workspaceId]);
     await sweep(s);
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
-    // Jumped ahead: from the first warning straight to December. The 7-day mail goes, naming a week later.
+    // Jumped ahead: from the first warning straight to December. The day it named passed long ago, so the cycle
+    // starts over (rework round 4, G1): the 30-day mail goes again, naming 30 days later, and nothing is skipped.
     const t = await site();
     t.at(at3(2, 12));
     await sweep(t);
     t.at(at3(11, 1));
     await sweep(t);
     expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
-    expect(mailsTo(t, t.a.email).map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days", "7 days left to keep your Mythicshot content"]);
-    expect(mailsTo(t, t.a.email)[1].text).toContain("On 8 December 2027");
-    await daily(t, at3(11, 2), at3(11, 7));
+    const sent = mailsTo(t, t.a.email);
+    // The second names a removal day that is not the day after the trial's end: the true-date subject (rework round 6, M3).
+    expect(sent.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days", "Your Mythicshot content is removed in 30 days"]);
+    expect(sent[1]!.text).toContain("Your trial ended on 10 April 2027.");
+    expect(sent[1]!.text).toContain("On 31 December 2027 your tours");
+    await daily(t, at3(11, 2), at3(11, 30));
     expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
-    t.at(at3(11, 8));
+    t.at(at3(11, 31));
     await sweep(t);
     expect(await contentGone(t.deps, t.a.workspaceId)).toBe(true);
   });

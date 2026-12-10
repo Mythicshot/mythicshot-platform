@@ -470,8 +470,8 @@ describe("without the setting", () => {
     ` ELSE ${TRIAL_BYTES} END)`;
 
   it("every workspace's allowance is the one of before, in every standing, with and without the site's default", async () => {
-    expect(allowanceSqlOf({})).toBe("coalesce(workspace.storage_allowance_bytes, ?)");
-    expect(allowanceSqlOf({ billing: null })).toBe("coalesce(workspace.storage_allowance_bytes, ?)");
+    expect(allowanceSqlOf({}, null)).toBe("coalesce(workspace.storage_allowance_bytes, ?)");
+    expect(allowanceSqlOf({ billing: null }, null)).toBe("coalesce(workspace.storage_allowance_bytes, ?)");
     const s = await site(BILLING_YEARLY);
     const rows: [string, string | null, number, string | null][] = [
       ["trial", null, 1, null],
@@ -502,7 +502,7 @@ describe("without the setting", () => {
     for (const billing of [BILLING, BILLING_YEARLY]) {
       for (const site of [null, 7 * GB]) {
         const read = (sql: string) => s.deps.db.all<{ id: string; a: number | null }>(`SELECT workspace.id AS id, ${sql} AS a FROM workspace ORDER BY workspace.id`, [site]);
-        expect(await read(allowanceSqlOf({ billing }))).toEqual(await read(OLD_ALLOWANCE));
+        expect(await read(allowanceSqlOf({ billing }, null))).toEqual(await read(OLD_ALLOWANCE));
       }
     }
   });

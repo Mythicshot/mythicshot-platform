@@ -207,6 +207,7 @@ export const JOBS_TEXT = `    jobMonitor: "Monitor",
     monitorNotSentOne: "1 monitor mail not sent",
     monitorNotSentMany: " monitor mails not sent",
     trimBadSetting: "Could not run: AUDIT_KEEP_DAYS cannot be used",
+    trimBadAdminSetting: "Could not run: AUDIT_ADMIN_KEEP_DAYS cannot be used",
     trimNoRoom: "Could not run: too little of its call budget was left; it goes on at the next tick",
     didNotFinish: "Did not finish",
     noTick: "The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.",
@@ -356,6 +357,7 @@ export const JOBS_JS = `
         : parts(c, [["sent", TEXT.mailSent, TEXT.mailsSent], ["not_sent", TEXT.mailNotSentOne, TEXT.mailNotSentMany], ["waiting", TEXT.mailWaitOne, TEXT.mailWaitMany], ["unconfirmed", TEXT.unconfirmedOne, TEXT.unconfirmedMany]]);
     } else if (job === "audit-trim") {
       if (jobCount(c, "bad_setting") > 0) return TEXT.trimBadSetting;
+      if (jobCount(c, "bad_admin_setting") > 0) return TEXT.trimBadAdminSetting;
       if (jobCount(c, "no_room") > 0) return TEXT.trimNoRoom;
       if (jobCount(c, "refused") > 0) return TEXT.trimRefused;
       if (!trial && jobCount(c, "off") > 0) return TEXT.trimOff;

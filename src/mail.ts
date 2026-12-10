@@ -393,6 +393,39 @@ export function maskEmail(email: string): string {
   return `${at < 3 ? "" : email[0]}…${email.slice(at)}`;
 }
 
+/** A username as the admin's notices name it: as stored when it is of the shape rule, else "(no name)" (lineName's word for none). */
+function usernameInMail(v: unknown): string {
+  return typeof v === "string" && /^[a-z0-9-]{1,30}$/.test(v) ? v : lineName(null);
+}
+
+/**
+ * The notice to an account whose username the site's admin changed (docs/admin-edits-design.md,
+ * decision 11), in new-wording.md's words. Both names are of the username rule, or "(no name)" for
+ * an account that had none; nothing else of the account is in it.
+ */
+export function usernameChangedMail(to: string, before: string | null, after: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return {
+    to,
+    subject: `Your ${name} username was changed`,
+    text: [`The username of your ${name} account was changed from "${usernameInMail(before)}" to "${usernameInMail(after)}" by the site's admin. You still sign in with this email address, and your links did not change.`, ""].join("\n"),
+  };
+}
+
+/**
+ * The notice to a workspace's holder after the site's admin renamed it, in new-wording.md's words.
+ * Each name goes through lineName, so it stays on its line, cannot close its quotes and cannot
+ * become a link in a mail client.
+ */
+export function workspaceRenamedMail(to: string, before: string, after: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return {
+    to,
+    subject: `Your ${name} workspace was renamed`,
+    text: [`Your workspace was renamed from "${lineName(before)}" to "${lineName(after)}" by the site's admin. Your links did not change.`, ""].join("\n"),
+  };
+}
+
 /**
  * The notice to the old address once an email change has taken effect, in the words of the
  * approved mockup. The new address is shown partly hidden (`maskEmail`), so the notice does
