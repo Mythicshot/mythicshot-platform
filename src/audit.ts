@@ -168,9 +168,11 @@ export const AUDIT_EVENTS = [
   "action_started",
   // Plan 14, changing plan (src/plan-change.ts): a subscriber confirmed a change, written with its taking in hand and
   // before Stripe is asked to change anything (`plan`, `plan_was`, the amount due today and its currency, `again` for
-  // a confirmation sent again after a lost answer); and its outcome (`outcome`: changed, bank_approval, card_failed,
-  // refused, stripe_refused, no_answer, expired, paid_unapplied; with `plan`, `plan_was`, and `voided`, `void_due`,
-  // `bank` or `differs` where they apply), by the account, or by Stripe's notice under no account. Never a Stripe id.
+  // a confirmation sent again after a lost answer); and its outcome (`outcome`: changed, bank_approval, processing,
+  // card_failed, refused, stripe_refused, no_answer, expired, cleaned_up, paid_unapplied; with `plan`, `plan_was`, and
+  // `voided`, `void_due`, `bank`, `late` or `differs` where they apply), written by the account (its confirmation or its
+  // own preview's clean-up), by Stripe's notice under no account, or by the billing sweep (the server's id, `by`
+  // billing_sweep). Never a Stripe id.
   "plan_change_requested",
   "plan_change_outcome",
 ] as const;

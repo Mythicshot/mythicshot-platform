@@ -83,7 +83,7 @@ import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./p
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { movesOffered, settleAfterNotice } from "./plan-change-rules.ts";
+import { OPEN_CHANGES_SQL, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, isBeforePlanChange, movesOffered, settleAfterNotice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -340,14 +340,11 @@ export async function subscriptionBeforeRemoval(deps: Deps, row: BillingRow, rep
  * same plan's price once (billing_price_mismatch), so the next pass finds none. "checked", or
  * "unknown" when Stripe gave no definite answer or the record changed meanwhile.
  */
-export async function recheckPrice(deps: Deps, row: BillingRow, room?: (cost: number) => boolean): Promise<"checked" | "unknown"> {
+export async function recheckPrice(deps: Deps, row: BillingRow): Promise<"checked" | "unknown"> {
   if (row.subscription === null) return "unknown";
   const read = await readSubscription(deps, row.subscription);
   if (read === null || read === "missing" || (row.customer !== null && read.customer !== row.customer)) return "unknown";
   const stored = await storeSubscription(deps, null, row, read, null);
-  // Plan 14: a plan change in hand is settled from this daily read too, so an abandoned one is voided even when no
-  // notice ever comes; within the sweep's room (its read, and the clean-up's calls only when one is needed).
-  if (room !== undefined && (stored === "stored" || stored === "unchanged")) await settleAfterNotice(deps, row.id, read.price, read.pending, room);
   return stored === "stored" || stored === "unchanged" ? "checked" : "unknown";
 }
 
@@ -680,6 +677,40 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
     if (isNotNullViolation(err)) return "conflict";
     throw err;
   }
+}
+
+/** What a plan change's clean-up needs of a subscription, read now (one call): its price and pending update; a subscription Stripe no longer has is no price and no pending update; null for no definite answer. */
+async function subscriptionFacts(deps: Deps, id: string): Promise<SubFacts> {
+  const read = await readSubscription(deps, id);
+  if (read === "missing") return { price: null, pending: false };
+  return read === null ? null : { price: read.price, pending: read.pending };
+}
+
+/** How many open plan changes one sweep settles at most. */
+export const PLAN_CHANGES_PER_RUN = 10;
+
+/**
+ * The billing sweep's own step for plan changes (Plan 14, S2): every workspace whose change is open (oldest first),
+ * whatever its subscription's state and whenever its price was last compared, is settled from Stripe's facts
+ * (settleAfterNotice, which reads the change's own subscription), each only within `room`; then decided changes older
+ * than DECIDED_KEEP_MS are cleared (P3). Each act is on the row it read alone. "stopped" when the room ran out. Nothing
+ * on a database before migration 0051. Not in a dry run (the caller's).
+ */
+export async function settlePlanChanges(deps: Deps, room: (cost: number) => boolean): Promise<"done" | "stopped"> {
+  if (!room(2)) return "stopped";
+  let ids: { id: string }[];
+  try {
+    ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [PLAN_CHANGES_PER_RUN]);
+  } catch (err) {
+    if (isBeforePlanChange(err)) return "done";
+    throw err;
+  }
+  for (const { id } of ids) {
+    const r = await settleAfterNotice(deps, id, (sub) => subscriptionFacts(deps, sub), "sweep", room);
+    if (r === "skipped") return "stopped";
+  }
+  await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS]);
+  return "done";
 }
 
 /** Records the notice with an audit row for a workspace (or none), and nothing else. A repeat of the notice that raced this one is no failure. */
@@ -1674,7 +1705,7 @@ async function readBackOwn(deps: Deps, eventId: string, row: BillingRow, audit: 
   const stored = await storeSubscription(deps, eventId, row, sub, null, audit);
   // Plan 14: a plan change in hand is settled with what Stripe now says (the bank approved it, or its pending update
   // lapsed and its invoice is voided). Never throws and never changes this answer.
-  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, sub.price, sub.pending);
+  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, (id) => subscriptionFacts(deps, id), null);
   return answerFor(deps, eventId, row, stored);
 }
 
@@ -1685,6 +1716,9 @@ const ACTED = [
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
+  // Plan 14: Stripe's own word that a plan change's pending update lapsed or was applied: read back, and the change settled.
+  "customer.subscription.pending_update_expired",
+  "customer.subscription.pending_update_applied",
   "invoice.paid",
   "invoice.payment_failed",
   ...Object.keys(RISK_KINDS),

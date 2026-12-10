@@ -96,7 +96,7 @@ describe("B1: nothing payable is ever left at Stripe without a record", () => {
     const s = await site();
     await personal(s);
     yearly(s);
-    s.stripe.invoices.set("in_1Olderaaaaaaaaaaaaaaaaa", { id: "in_1Olderaaaaaaaaaaaaaaaaa", object: "invoice", subscription: A.subscription, status: "open", billing_reason: "manual", created: S0 - 3600 });
+    s.stripe.invoices.set("in_1Olderaaaaaaaaaaaaaaaaa", { id: "in_1Olderaaaaaaaaaaaaaaaaa", object: "invoice", customer: A.customer, parent: { type: "subscription_details", subscription_details: { subscription: A.subscription } }, status: "open", billing_reason: "manual", created: S0 - 3600 });
     s.stripe.change = "fails";
     const p = await previewFor(s, "yearly");
     loseNextAnswer(s);
@@ -283,7 +283,8 @@ describe("B7: the exact sentences only where their arithmetic holds", () => {
     const y = screenOf("yearly", parse({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 5900, tax: 700, start: S0, end: S0 + 365 * 86_400 }), card);
     expect(y.foot).toBe(PLAN_CHANGE_UNAPPROVED.renewsPlusTax(dayWords(T0 + 365 * DAY), "$70"));
     const m = screenOf("monthly", parse({ price: MONTHLY_PRICE, from: PERSONAL_PRICE, plus: 700, minus: 1800, due: 0, tax: 70, total: -1030, start: S0, end: S0 + 31 * 86_400 }), card);
-    expect(m.foot).toBe(PLAN_CHANGE_UNAPPROVED.creditFallback("Visa ending 4242", "$7"));
+    // Rework round 2, P10: with tax on top it says so.
+    expect(m.foot).toBe(PLAN_CHANGE_UNAPPROVED.creditFallbackPlusTax("Visa ending 4242", "$7"));
   });
   it("a discount: the figures do not add up, so no amount is worked out", () => {
     const b = previewOf({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 4200, total: 4200, start: S0, end: S0 + 365 * 86_400 });
@@ -400,7 +401,9 @@ describe("C2, C4, C5: the dialog's modal rules", () => {
     expect(js).toContain('setAttribute("inert", "")');
     expect(js).toContain('e.key === "Tab"');
     expect(js).toMatch(/function dismiss\(\) \{\s*if \(busy\) return;/);
-    expect(js).toContain('preview(error === "plan_change_changed")');
+    // Rework round 2, P7: the note is decided by what was shown, not by the error code.
+    expect(js).toContain("preview(true)");
+    expect(js).toContain("shownTotal");
     // After the wait for Stripe's notice, the card is drawn without Change plan and the focus goes to its message.
     expect(js).toContain("changeDone = true");
     expect(js).toContain("l.focus()");
@@ -417,7 +420,7 @@ describe("C6: metered", () => {
     s.stripe.hook = async (call) => {
       if (call.method === "POST" && call.path === `/v1/subscriptions/${A.subscription}`) {
         s.stripe.hook = null;
-        for (const n of [1, 2]) s.stripe.invoices.set(`in_1Extra${n}aaaaaaaaaaaaaaaa`, { id: `in_1Extra${n}aaaaaaaaaaaaaaaa`, object: "invoice", subscription: A.subscription, status: "open", billing_reason: "subscription_update", created: Math.floor(s.deps.now() / 1000) });
+        for (const n of [1, 2]) s.stripe.invoices.set(`in_1Extra${n}aaaaaaaaaaaaaaaa`, { id: `in_1Extra${n}aaaaaaaaaaaaaaaa`, object: "invoice", customer: A.customer, parent: { type: "subscription_details", subscription_details: { subscription: A.subscription } }, status: "open", billing_reason: "subscription_update", created: Math.floor(s.deps.now() / 1000) });
       }
     };
     budgetSeen.clear();

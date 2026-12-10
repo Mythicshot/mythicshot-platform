@@ -101,7 +101,8 @@ describe("the preview is Stripe's, passed through", () => {
       go: "Change plan",
     });
     expect(r.json.figures).toMatchObject({ charged_now: 0, credit_left: 1100 });
-    expect(Object.fromEntries(s.stripe.to("/v1/invoices/create_preview")[0]!.form!)["subscription_details[billing_cycle_anchor][type]"]).toBe("now");
+    // Rework round 2: the monthly move changes the interval, so no anchor; its moment is pinned instead.
+    expect(Object.fromEntries(s.stripe.to("/v1/invoices/create_preview")[0]!.form!)["subscription_details[proration_date]"]).toBe(String(S0));
   });
 
   it("an answer of a shape not taken (a line of another price) is refused, recorded, and nothing is pinned", async () => {
@@ -164,8 +165,8 @@ describe("confirming", () => {
     const p = await previewFor(s, "monthly");
     const r = await confirm(s, p.json.token);
     expect(r.json).toMatchObject({ outcome: "changed", plan: "monthly" });
-    expect(Object.fromEntries(changes(s)[0]!.form!)).toMatchObject({ "items[0][price]": MONTHLY_PRICE, [UNCONFIRMED.updateAnchor[0]]: UNCONFIRMED.updateAnchor[1] });
-    expect(Object.fromEntries(changes(s)[0]!.form!)).not.toHaveProperty("proration_date");
+    expect(Object.fromEntries(changes(s)[0]!.form!)).toMatchObject({ "items[0][price]": MONTHLY_PRICE, [UNCONFIRMED.monthlyProration]: String(S0) });
+    expect(Object.keys(Object.fromEntries(changes(s)[0]!.form!)).some((k) => k.startsWith("billing_cycle_anchor"))).toBe(false);
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: null, mark: 1 });
     await updated(s);
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: "monthly", mark: null });

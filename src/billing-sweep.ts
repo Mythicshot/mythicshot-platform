@@ -60,7 +60,7 @@ import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
 import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialEndOf, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
-import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
+import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, settlePlanChanges, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
@@ -437,6 +437,8 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
   try {
     // The removals and the mails leave PRICE_STEP_RESERVE calls; the price comparison runs after them whatever they did.
     await sweepUnderLock(deps, opts, s, (cost) => room(cost + PRICE_STEP_RESERVE), calls, () => lastDate, keepLock);
+    // Plan 14 (S2): the open plan changes, each settled from Stripe's facts, before the price comparison; not in a dry run.
+    if (!s.dryRun && (await settlePlanChanges(deps, room)) === "stopped") stop(s);
     await comparePrices(deps, s, room);
   } finally {
     if (held !== 0) await deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [LOCK_BUCKET, LOCK_KEY, held]);
@@ -667,8 +669,7 @@ async function comparePrices(deps: Deps, s: SweepSummary, room: (cost: number) =
   }
   for (const row of due) {
     if (!room(6)) return void stop(s);
-    // Plan 14: recheckPrice also settles a plan change in hand, asking this room for its read and its clean-up.
-    await recheckPrice(deps, row, room);
+    await recheckPrice(deps, row);
     await deps.db.run("UPDATE workspace SET subscription_price_checked_at = ? WHERE id = ?", [deps.now(), row.id]);
     s.pricesChecked += 1;
   }

@@ -171,6 +171,8 @@ export class FakeStripe implements Stripe {
   voidClearsPending = false;
   /** The change request itself is refused (400), nothing done, as Stripe refuses a request it will not make. */
   refuseChange = false;
+  /** The invoice list ignores its filters (subscription, customer), to check that the code reads each invoice's own. */
+  invoiceListIgnoresFilters = false;
   /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
   voidDown = false;
   /** Changes made (a replayed idempotency key is no change). */
@@ -236,7 +238,8 @@ export class FakeStripe implements Stripe {
     }
     if (method === "GET" && parts[2] === "subscriptions") {
       const s = this.subscriptions.get(parts[3]);
-      return s === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: s };
+      // A copy, as an answer is: what Stripe does after it is never seen in it.
+      return s === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: JSON.parse(JSON.stringify(s)) };
     }
     if (method === "POST" && path === "/v1/invoices/create_preview") {
       // As the sandbox answered on 2026-12-10 (API 2026-11-18.endive): the anchor as a plain string is "Invalid object",
@@ -275,9 +278,17 @@ export class FakeStripe implements Stripe {
     }
     if (method === "GET" && path === "/v1/invoices") {
       const q = Object.fromEntries(form ?? []);
+      // As Stripe lists them (API 2025 and later): newest first, the subscription under parent.subscription_details,
+      // `limit` (default 10) and `starting_after` honoured, `has_more` said.
       const after = q["created[gte]"] === undefined ? null : Number(q["created[gte]"]);
-      const data = [...this.invoices.values()].filter((i) => (q.subscription === undefined || i.subscription === q.subscription) && (q.status === undefined || i.status === q.status) && (after === null || Number(i.created ?? 0) >= after));
-      return { status: 200, body: { object: "list", data, has_more: false, url: "/v1/invoices" } };
+      const before = q["created[lte]"] === undefined ? null : Number(q["created[lte]"]);
+      const free = this.invoiceListIgnoresFilters;
+      let all = [...this.invoices.values()]
+        .filter((i) => (free || q.subscription === undefined || invoiceSub(i) === q.subscription) && (free || q.customer === undefined || i.customer === q.customer) && (q.status === undefined || i.status === q.status) && (after === null || Number(i.created ?? 0) >= after) && (before === null || Number(i.created ?? 0) <= before))
+        .sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0) || (a.id < b.id ? 1 : -1));
+      if (q.starting_after !== undefined) all = all.slice(all.findIndex((i) => i.id === q.starting_after) + 1);
+      const limit = Number(q.limit ?? 10);
+      return { status: 200, body: { object: "list", data: all.slice(0, limit), has_more: all.length > limit, url: "/v1/invoices" } };
     }
     if (method === "POST" && parts[2] === "invoices" && parts[4] === "void") {
       if (this.voidDown) return { status: 500, body: { error: { type: "api_error" } } };
@@ -285,7 +296,7 @@ export class FakeStripe implements Stripe {
       if (i === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
       if (i.status !== "open" || this.voidRefused.has(i.id)) return { status: 400, body: { error: { type: "invalid_request_error" } } };
       i.status = "void";
-      const owner = this.subscriptions.get(i.subscription);
+      const owner = this.subscriptions.get(invoiceSub(i) ?? "");
       if (this.voidClearsPending && owner !== undefined && i.billing_reason === "subscription_update") {
         owner.pending_update = null;
         delete owner.pendingPrice;
@@ -315,7 +326,7 @@ export class FakeStripe implements Stripe {
     const invoiceId = `in_1Change${this.n}aaaaaaaaaaaaaaaaaa`;
     const due = Number(this.preview?.amount_due ?? 0) + (this.change === "more" || this.change === "more_bank" ? 100 : 0);
     const now = Math.floor(this.clock() / 1000);
-    const invoice: Json = { id: invoiceId, object: "invoice", subscription: id, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", created: now, hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
+    const invoice: Json = { id: invoiceId, object: "invoice", customer: s.customer, parent: { type: "subscription_details", subscription_details: { subscription: id } }, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", created: now, hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
     let answer: StripeAnswer;
     if (this.change === "paid" || this.change === "credit" || this.change === "more") {
       Object.assign(invoice, { status: "paid", amount_paid: due });
@@ -349,9 +360,11 @@ export class FakeStripe implements Stripe {
   /** Plan 14: the bank approved and the subscriber paid the change's invoice on Stripe's page: Stripe applies the pending update. */
   payInvoice(id: string): void {
     const i = this.invoices.get(id)!;
+    // A void invoice can never be paid, as at Stripe.
+    if (i.status !== "open") throw new Error(`invoice ${id} is ${i.status}, not payable`);
     i.status = "paid";
     i.amount_paid = i.amount_due;
-    const s = this.subscriptions.get(i.subscription);
+    const s = this.subscriptions.get(invoiceSub(i) ?? "");
     if (s !== undefined && s.pending_update !== null && s.pending_update !== undefined) {
       this.applyPrice(s, s.pendingPrice);
       s.pending_update = null;
@@ -406,7 +419,8 @@ export class FakeStripe implements Stripe {
   invoice(id: string, subscription: string, status: "open" | "paid" | "void" | "draft"): void {
     // As the sandbox showed (2026-11-24): after a cancel for non-payment the failed renewal stays
     // open, with an amount still due and no automatic collection.
-    this.invoices.set(id, { id, object: "invoice", subscription, status, amount_remaining: status === "open" ? 700 : 0, auto_advance: status === "open" ? false : null });
+    const customer = this.subscriptions.get(subscription)?.customer ?? null;
+    this.invoices.set(id, { id, object: "invoice", customer, parent: { type: "subscription_details", subscription_details: { subscription } }, status, amount_remaining: status === "open" ? 700 : 0, auto_advance: status === "open" ? false : null, created: 1 });
   }
 
   /** Marks a checkout paid at Stripe, as a completed one is. */
@@ -460,6 +474,11 @@ export function previewOf(o: { price: string; from: string; plus: number; minus:
     total_taxes: o.tax === undefined ? [] : [{ amount: o.tax, tax_behavior: "exclusive" }],
     lines: { object: "list", data: lines, has_more: false },
   };
+}
+
+/** The subscription an invoice is of, as Stripe gives it now (parent.subscription_details.subscription), else the old top-level field. */
+export function invoiceSub(i: Json): string | undefined {
+  return i.parent?.subscription_details?.subscription ?? i.subscription;
 }
 
 /** Deps with billing on and a fresh fake Stripe. */

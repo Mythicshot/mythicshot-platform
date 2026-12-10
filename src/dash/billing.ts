@@ -288,6 +288,7 @@ function changeBoxWords(offer: Offer) {
     blocked: PLAN_CHANGE_UNAPPROVED.blocked,
     cardNeeded: PLAN_CHANGE_UNAPPROVED.cardNeeded,
     failedOpen: PLAN_CHANGE_UNAPPROVED.failedOpen,
+    paidUnapplied: PLAN_CHANGE_UNAPPROVED.paidUnapplied,
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -361,6 +362,9 @@ const PLAN_CHANGE_PART = `
   // After Stripe changed the price: the plan moves when its notice comes; the card is drawn again then.
   function waitForPlan(plan, line, first) {
     changeDone = true;
+    // The card of before keeps no working Change plan while Stripe's notice is awaited (P9).
+    var old = $("bc-change");
+    if (old !== null) old.disabled = true;
     var interval = plan === "yearly" ? "year" : "month";
     var tries = 0;
     var waiting = first || CHANGE.waiting;
@@ -512,14 +516,20 @@ const PLAN_CHANGE_PART = `
     function fail(res) {
       var d = res !== null && typeof res === "object" ? res.data : null;
       var error = d !== null && typeof d === "object" ? d.error : null;
-      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "plan_change_card_needed" ? CHANGE.cardNeeded : Dash.failure(res);
+      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "payment_processing" ? CHANGE.processing : error === "plan_change_card_needed" ? CHANGE.cardNeeded : Dash.failure(res);
       said.hidden = false;
     }
     function toBank(url) {
       bankUrl = url;
       pane(bank, bh);
     }
-    function show(d, changed) {
+    // What the confirmation step showed last: a new preview is said to have changed only when these differ (P7).
+    var shownTotal = null;
+    var shownGo = null;
+    function show(d, again) {
+      var changed = again && shownTotal !== null && (d.total[1] !== shownTotal || d.go !== shownGo);
+      shownTotal = d.total[1];
+      shownGo = d.go;
       token = d.token;
       ct.textContent = d.title;
       dl.textContent = "";
@@ -544,6 +554,7 @@ const PLAN_CHANGE_PART = `
       go.disabled = true;
       Dash.api("POST", "/api/v1/billing/plan-change/preview", { plan: chosen }).then(function (res) {
         busy = false;
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
         next.disabled = chosen === null || chosen === current;
         var d = res.data;
         if (res.status === 200 && screenOk(d)) { show(d, changed); return; }
@@ -569,12 +580,17 @@ const PLAN_CHANGE_PART = `
         var d = res.data;
         var error = d !== null && typeof d === "object" ? d.error : null;
         var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
         if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
+        // Money taken without the change (P1): the failed step, never "Nothing was charged".
+        if (outcome === "paid_unapplied") { failedText.textContent = CHANGE.paidUnapplied; pane(failed, fh); return; }
         if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
         // A refused card; while Stripe has not confirmed the attempt closed, never "Nothing was charged".
         if (outcome === "failed") { failedText.textContent = d.closed === false ? CHANGE.failedOpen : CHANGE.w.failedText; pane(failed, fh); return; }
-        // Out of date, or the amount changed: the new figures; the note only when the amount changed.
-        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(error === "plan_change_changed"); return; }
+        // Out of date, or the amount changed: the new figures; the note only when what is shown changed (P7).
+        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(true); return; }
+        // The request refused, or the payment service not answering: this preview is spent; back to the plans (P9).
+        if (error === "stripe_unavailable") { token = null; pane(pick, h); fail(res); return; }
         go.disabled = false;
         backButton.disabled = false;
         fail(res);
