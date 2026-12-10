@@ -282,6 +282,10 @@ export const WS_JS = `
   function planLine(a) { return a !== null && typeof a === "object" && a.plan !== null && typeof a.plan === "object" && typeof a.plan.state === "string" ? a.plan : null; }
   function grantOf(p) { return p !== null && p.granted !== null && typeof p.granted === "object" && (p.granted.plan === "essentials" || p.granted.plan === "personal") ? p.granted : null; }
 
+  // A free plan's last free day from its stored end: the day of the moment just before it, the one convention the
+  // customer's Billing card and mail use too (Alex's approved wording).
+  function lastFree(end) { return end - 1; }
+
   // The plan as one sentence (the Edit card's Plan row, the questions' "Now:" and the done note).
   function planSentence(p, a) {
     var g = grantOf(p);
@@ -290,8 +294,8 @@ export const WS_JS = `
       case "trial": return TEXT.trialComma + utcDay(p.trial_ends_at);
       case "trial_over": return TEXT.trialEndedSpace + utcDay(p.trial_ends_at);
       case "subscribed": return planName(p.name) + TEXT.paysComma + (p.pays === "yearly" ? TEXT.yearly : TEXT.monthly) + (g !== null && g.active === true ? TEXT.freeWaits : "");
-      case "granted": return planName(g === null ? p.name : g.plan) + TEXT.freeComma + (g === null || g.until === null ? TEXT.noEndLower : TEXT.untilLower + utcDay(g.until - DAY_MS));
-      case "ended": return g !== null ? TEXT.freeEndedSpace + utcDay(g.until) : TEXT.endedWord + " " + utcDay(p.ended_at);
+      case "granted": return planName(g === null ? p.name : g.plan) + TEXT.freeComma + (g === null || g.until === null ? TEXT.noEndLower : TEXT.untilLower + utcDay(lastFree(g.until)));
+      case "ended": return g !== null ? TEXT.freeEndedSpace + utcDay(lastFree(g.until)) : TEXT.endedWord + " " + utcDay(p.ended_at);
     }
     return "";
   }
@@ -319,7 +323,7 @@ export const WS_JS = `
     } else if (p.state === "granted") {
       main.textContent = planName(g === null ? p.name : g.plan);
       var left = g === null || g.until === null ? null : daysLeft(g.until);
-      d.textContent = left === null ? TEXT.noEnd : left <= 14 ? TEXT.endsIn + daysWords(left) : TEXT.untilBefore + utcDay(g.until - DAY_MS);
+      d.textContent = left === null ? TEXT.noEnd : left <= 14 ? TEXT.endsIn + daysWords(left) : TEXT.untilBefore + utcDay(lastFree(g.until));
     } else if (p.state === "ended") {
       main = el("span", "tag warn", g !== null ? TEXT.freeEnded : TEXT.endedWord);
       d.textContent = TEXT.readOnlySince + utcDay(g !== null ? g.until : p.ended_at);

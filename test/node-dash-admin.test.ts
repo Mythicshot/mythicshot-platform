@@ -897,6 +897,31 @@ describe("the Admin page against the real app", () => {
     expect(audit.map((a) => JSON.parse(a.detail))).toEqual([{ old_bytes: null, new_bytes: 1.5 * GB, actor: "realadmin" }, { old_bytes: 1.5 * GB, new_bytes: null, actor: "realadmin" }]);
   });
 
+  it("a free plan that ended shows its last free day, as the customer reads it: until 30 May (stored 31 May 00:00) and a take-back at 04:00 on 1 June", async () => {
+    for (const [until, now, day] of [[Date.UTC(2027, 4, 31), Date.UTC(2027, 4, 31, 0, 1), "30 May 2027"], [Date.UTC(2027, 5, 1, 4), Date.UTC(2027, 5, 1, 5), "1 Jun 2027"]] as const) {
+      const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+      withBilling(deps);
+      const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+      const member = await seedAccount(deps, { username: "realmember" });
+      // The trial long over, the free plan's end stored as the moment it ended.
+      await deps.db.run("UPDATE workspace SET granted_plan = 'essentials', granted_until = ?, granted_at = ?, trial_ends_at = ? WHERE id = ?", [until, until - 60 * 86_400_000, until - 30 * 86_400_000, member.workspaceId]);
+      deps.now = () => now;
+      const real = browser(deps, await sessionOf(deps, admin.userId));
+      const tab = openAdmin(async (req) => {
+        const answer = await real.respond(req);
+        return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+      });
+      await tab.settle();
+      const row = () => rows(tab).find((r) => rowOf(r).name === "realmember")!;
+      // The Plan cell: the tag, and since when it is read-only (the stored moment's day: true as it stands).
+      expect(cells(row())[2]!.textContent).toContain("Free plan ended");
+      choose(row(), "Edit workspace");
+      await tab.settle();
+      // The Edit card's Plan row: the last free day.
+      expect(tab.$("admin-detail").textContent).toContain(`Free plan ended ${day}`);
+    }
+  });
+
   it("on a site with billing, the admin opens a workspace's page and gives, takes back and edits through the two-step questions; each change is in the database and the note says so", async () => {
     const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
     withBilling(deps);
