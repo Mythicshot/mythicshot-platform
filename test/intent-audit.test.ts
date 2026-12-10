@@ -103,6 +103,21 @@ function failing(s: Site, event: string, times: number, when: "before" | "after"
   };
   return () => void (db.batch = real);
 }
+/** Makes the first try of every write of `event` fail and its retry go through: each record takes its retry (recordTwice). */
+function failingEachFirstTry(s: Site, event: string) {
+  const db = s.deps.db;
+  const real = db.batch.bind(db);
+  let fail = true;
+  db.batch = async (stmts: Stmt[]) => {
+    if (stmts.some((x) => (x.params ?? []).includes(event))) {
+      const now = fail;
+      fail = !fail;
+      if (now) throw new Error("disk I/O error");
+    }
+    return real(stmts);
+  };
+  return () => void (db.batch = real);
+}
 async function withInvoiceAndCheckout(s: Site) {
   s.stripe.invoice("in_1Intentbbbbbbbbbbbbbbb", "sub_A", "open");
   const cs = "cs_test_intentrework";
@@ -243,6 +258,75 @@ describe("0.1.119 rework: the delete never spends more calls than its room appro
     const { calls, approvedTo } = m.end();
     for (const r of restores) r();
     console.log(`metered delete: ${calls} calls, room approved up to ${approvedTo}`);
+  });
+
+  // 0.1.119 review leftover: a subscription read whose answer is refused for its shape writes a billing_answer_refused
+  // row (one call more per read). The worst of each path, with every refusal and retry it can take, stays in its room.
+  it("the cancel with a refused read, a started row retried, its record retried into the guard and the guard's row retried: within room(12)", SLOW, async () => {
+    const s = await site();
+    await subscribed(s);
+    // Stripe's answer to the read before the cancel is of a status not known: refused, and recorded.
+    s.stripe.subscriptions.get("sub_A")!.status = "bogus";
+    s.stripe.hook = async (call) => {
+      if (call.method === "DELETE") {
+        s.stripe.hook = null;
+        // A notice stores another subscription meanwhile: the record's guard fails.
+        await s.deps.db.run("UPDATE workspace SET stripe_subscription_id = 'sub_B', subscription_status = 'active' WHERE id = ?", [s.a.workspaceId]);
+      }
+    };
+    const restores = [failingEachFirstTry(s, "action_started"), failingEachFirstTry(s, "billing_cancelled_for_deletion")];
+    const m = metered(s);
+    await prepareDeletion(s.deps, s.a.workspaceId, s.admin.userId, m.room, true);
+    const { calls, approvedTo } = m.end();
+    for (const r of restores) r();
+    expect(await s.deps.db.all("SELECT 1 FROM audit WHERE event = 'billing_answer_refused'")).toHaveLength(1);
+    console.log(`metered cancel with a refused read: ${calls} calls, room approved up to ${approvedTo}`);
+  });
+
+  it("the cancel whose DELETE gives no answer, with both reads refused or the second read final: within room(12)", SLOW, async () => {
+    for (const second of ["bogus", "canceled"]) {
+      const s = await site();
+      await subscribed(s);
+      s.stripe.subscriptions.get("sub_A")!.status = "bogus";
+      s.stripe.hook = async (call) => {
+        if (call.method === "DELETE") {
+          s.stripe.hook = null;
+          s.stripe.subscriptions.get("sub_A")!.status = second;
+          throw new Error("connection reset");
+        }
+      };
+      const restores = [failingEachFirstTry(s, "action_started"), failingEachFirstTry(s, "billing_cancelled_for_deletion")];
+      const m = metered(s);
+      await prepareDeletion(s.deps, s.a.workspaceId, s.admin.userId, m.room, true);
+      m.end();
+      for (const r of restores) r();
+      expect(await s.deps.db.all("SELECT 1 FROM audit WHERE event = 'billing_answer_refused'")).toHaveLength(second === "bogus" ? 2 : 1);
+    }
+  });
+
+  it("a paid checkout whose subscription read is refused, with every started row and record retried: within CALLS_PER_CHECKOUT", SLOW, async () => {
+    for (const deleteAnswers of [true, false]) {
+      const s = await site();
+      const cs = "cs_test_intentrefused";
+      s.stripe.subscription("sub_P", "cus_A", "bogus");
+      s.stripe.sessions.set(cs, { id: cs, object: "checkout.session", status: "complete", customer: "cus_A", subscription: "sub_P" });
+      await s.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at) VALUES (?, ?, ?, ?)", [cs, s.a.workspaceId, s.now(), s.now() + 86_400_000]);
+      if (!deleteAnswers) {
+        s.stripe.hook = async (call) => {
+          if (call.method === "DELETE") {
+            s.stripe.hook = null;
+            s.stripe.subscriptions.get("sub_P")!.status = "bogus";
+            throw new Error("connection reset");
+          }
+        };
+      }
+      const restores = [failingEachFirstTry(s, "action_started"), failingEachFirstTry(s, "billing_cancelled_for_deletion")];
+      const m = metered(s);
+      await prepareDeletion(s.deps, s.a.workspaceId, s.admin.userId, m.room, true);
+      const { calls, approvedTo } = m.end();
+      for (const r of restores) r();
+      console.log(`metered paid checkout with refused reads (${deleteAnswers ? "DELETE answered" : "no answer"}): ${calls} calls, room approved up to ${approvedTo}`);
+    }
   });
 
   it("six paid checkouts, each with its own subscription (the review's measure): within what room() approved", SLOW, async () => {

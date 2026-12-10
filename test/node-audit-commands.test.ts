@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditStatement } from "../src/audit.ts";
 import { auditKeepOf } from "../src/audit-view.ts";
 import { OPERATOR_ACTOR } from "../src/jobs.ts";
-import { recordServerRow, runAdmin, type AdminOptions } from "../src/node/admin.ts";
+import { FILES_COPY_STARTED_NOT_RECORDED, recordServerRow, runAdmin, type AdminOptions } from "../src/node/admin.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { NodeFileStore } from "../src/node/files.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -262,7 +262,8 @@ describe("r2-check and files-copy", () => {
     } finally {
       db.close();
     }
-    // The started row cannot be written (a trigger refuses it here), the result row can: the one line, once, after the copy.
+    // The started row cannot be written (a trigger refuses it here), the result row can: the copy IS recorded, so the line
+    // never says it was not; its own fixed line says only the started row is missing, once, after the copy.
     const db2 = new NodeDb(join(s.dir, "db.sqlite"));
     try {
       await db2.run("CREATE TRIGGER test_refuse_started BEFORE INSERT ON audit WHEN NEW.event = 'action_started' BEGIN SELECT RAISE(ABORT, 'refused'); END");
@@ -271,9 +272,11 @@ describe("r2-check and files-copy", () => {
     }
     const refused = await run(env, ["files-copy", "--from", "disk", "--to", "r2", "--app-is-stopped"], opts);
     expect(refused.code).toBe(0);
-    expect(refused.lines.filter((l) => l.startsWith("This was not written to the audit record"))).toEqual(["This was not written to the audit record: the site's database could not be written."]);
+    expect(refused.lines.filter((l) => l.startsWith("This was not written to the audit record"))).toEqual([]);
+    expect(refused.lines.filter((l) => l.includes("audit record"))).toEqual([FILES_COPY_STARTED_NOT_RECORDED]);
+    expect((await rowsOf(s.dir, "files_copied")).length).toBe(3);
     // Said where the result row's line goes, after the copy and before the verdict.
-    expect(refused.lines.findIndex((l) => l.startsWith("This was not written"))).toBe(refused.lines.length - 2);
+    expect(refused.lines.indexOf(FILES_COPY_STARTED_NOT_RECORDED)).toBe(refused.lines.length - 2);
   });
 });
 

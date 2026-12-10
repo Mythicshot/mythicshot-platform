@@ -328,6 +328,13 @@ const SAID = {
   notRecordedOlder: "This was not written to the audit record: the site's database is from an older version.",
 } as const;
 
+/**
+ * files-copy's line when its result row (`files_copied`) was written but the row before the copy (`action_started`)
+ * could not be: the copy is in the record, only the proof that it began is not. Fixed text.
+ */
+// UNAPPROVED wording
+export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audit record, but the row saying it began could not be written: the site's database could not be written at the start.";
+
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
 export const PLAN_SAID = {
   noBilling: "This site has no billing, so every workspace already has everything.",
@@ -1729,8 +1736,9 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
   if (!parsed.dryRun) {
     let resultUnrecorded: string | null = null;
     await recordServerRow(env, null, { event: "files_copied", detail: { by: "cli", from: parsed.from, to: parsed.to, copied: totals.copied + totals.replaced, removed: totals.removed, failed, remove_extra: parsed.removeExtra ? 1 : 0 } }, (line) => void (resultUnrecorded ??= line));
-    // Said once, where the result row's line has always been, before the verdict.
-    const said = resultUnrecorded ?? unrecorded;
+    // Said once, where the result row's line has always been, before the verdict. The result row written and only the
+    // started row not: the copy is recorded, so its own line says just that the started row is missing (0.1.119 review).
+    const said = resultUnrecorded ?? (unrecorded !== null ? FILES_COPY_STARTED_NOT_RECORDED : null);
     if (said !== null) out(said);
   }
   // A missing folder on the disk side is never a finished copy: DATA_DIR may name the wrong folder.

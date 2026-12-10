@@ -1749,10 +1749,12 @@ async function handleNotice(deps: Deps, eventId: string, type: string, obj: Obj)
 /**
  * The most calls one open checkout's settling may take (counted, 0.1.119 rework): who acts (1: an admin's username), the
  * expire's started row (2, with its retry), the expire and the read after it (2); for a paid checkout's subscription,
- * its read (1), its started row (2), its cancel and the read after it (2); then its two records, what it did and the
- * settling with what it read (2 each, with their retries). 14 in all; test/intent-audit.test.ts meters it.
+ * its read (1, and 1 more for the billing_answer_refused row readSubscription writes when the answer's shape is
+ * refused), its started row (2), its cancel and the read after it (2, and 1 more for that read's refused row); then its
+ * two records, what it did and the settling with what it read (2 each, with their retries). 16 in all, an upper bound
+ * (the read after the cancel is made only when the cancel gave no answer); test/intent-audit.test.ts meters it.
  */
-const CALLS_PER_CHECKOUT = 14;
+const CALLS_PER_CHECKOUT = 16;
 
 /**
  * Cancels a subscription for a deletion and tells this request's own cancel from a state it only read (rework round
@@ -1794,7 +1796,9 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
   // True when this request expired it at Stripe (not one found expired already): recorded (rework round 6, N4).
   let expiredHere = false;
   const by = await cancelledBy(deps, adminId);
-  // Its started row before the expire (0.1.119); not written, Stripe is asked to change nothing.
+  // Its started row before the expire (0.1.119); not written, Stripe is asked to change nothing. A started row with no
+  // result row after it means the act was started, and either its answer never came or Stripe found nothing to change
+  // (the checkout already expired, or paid, so this request expired nothing): look at Stripe.
   if (!(await startedRow(deps, adminId, workspaceId, "checkout_expire", by))) return "failed";
   try {
     const a = await deps.stripe.call("POST", `/v1/checkout/sessions/${id}/expire`);
@@ -1877,9 +1881,11 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
   // 0.1.62: every subscription on record that is not definitely over (`canceled`,
   // `incomplete_expired`) is cancelled first, `unpaid` included, which could still be paid.
   if (row.subscription !== null && !isFinal(row.status)) {
-    // Counted (0.1.119 rework): who acts (1: an admin's username), the subscription's read (1), its started row (2, with
-    // its retry), its cancel and the read after it (2), its record (2) and, when its guard fails, the record again (2).
-    if (!room(10)) return "more";
+    // Counted (0.1.119 rework): who acts (1: an admin's username), the subscription's read (1, and 1 more for the
+    // billing_answer_refused row readSubscription writes when the answer's shape is refused), its started row (2, with
+    // its retry), its cancel and the read after it (2, and 1 more for that read's refused row), its record (2) and, when
+    // its guard fails, the record again (2). 12, an upper bound: test/intent-audit.test.ts meters the worst path at 11.
+    if (!room(12)) return "more";
     const by = await cancelledBy(deps, adminId);
     const cancelled = await cancelForDeletion(deps, row.subscription, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", by));
     if (cancelled === null) return "failed";
