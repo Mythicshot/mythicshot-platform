@@ -161,6 +161,11 @@ export const AUDIT_EVENTS = [
   // The billing sweep started a stale cycle of warnings over (staleCycle, rework round 5 K1): the detail says which
   // clock (content or dormant), the newest day the old cycle named, the warnings it deleted, and the reason.
   "warning_cycle_restarted",
+  // The "about to do this" row (0.1.119): written before an action that deletes or replaces customer data acts where
+  // one write cannot hold the act and its record (at Stripe, in the buckets), so a crash between leaves proof it was
+  // started. The detail names the action (`action`: subscription_cancel, checkout_expire, invoices_void, files_copy)
+  // and who (`actor`, or `by`); its result row follows when the act's answer came.
+  "action_started",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -210,6 +215,8 @@ export const ADMIN_EVENTS = [
   // And its other steps at Stripe (rework round 6, N4), by the same rule.
   "billing_invoices_voided",
   "billing_checkout_expired",
+  // The row before such a step (0.1.119), by the same rule: the sweep's own (by billing_sweep) is no admin action.
+  "action_started",
 ] as const satisfies readonly AuditEvent[];
 
 /** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
@@ -356,6 +363,7 @@ export const ACTOR_EVENTS: ReadonlySet<string> = new Set([
   "billing_cancelled_for_deletion",
   "billing_invoices_voided",
   "billing_checkout_expired",
+  "action_started",
 ]);
 
 /**

@@ -680,12 +680,13 @@ function auditLine(row: AuditRow): string {
  * database that is not migrated, or a write that fails, it says the one line that it was not recorded:
  * the command's own work is done and stays done. Exported for its test.
  */
-export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void): Promise<void> {
+export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void, quietWithoutDb = false): Promise<void> {
   const dir = env.DATA_DIR;
   const dbPath = typeof dir === "string" && dir !== "" ? join(dir, "db.sqlite") : null;
   // No database to write to (DATA_DIR unset, or no db.sqlite in it) while the command acted outside: said, never silent (rework B7), in its own true words (D9).
+  // `quietWithoutDb`: a started row (0.1.119), whose command's own result row says it once at the end.
   if (dbPath === null || !existsSync(dbPath)) {
-    out(SAID.notRecordedNoDb);
+    if (!quietWithoutDb) out(SAID.notRecordedNoDb);
     return;
   }
   let db: NodeDb | null = null;
@@ -1689,6 +1690,8 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
     }
   }
   out((parsed.dryRun ? FILES_SAID.dryRun : "") + (parsed.to === "r2" ? FILES_SAID.toR2 : FILES_SAID.toDisk));
+  // The started row before the first file is copied or removed (0.1.119): a copy cut short leaves proof it began.
+  if (!parsed.dryRun) await recordServerRow(env, null, { event: "action_started", detail: { action: "files_copy", by: "cli", from: parsed.from, to: parsed.to, remove_extra: parsed.removeExtra ? 1 : 0 } }, out, true);
   let failed = 0;
   let bad = 0;
   const totals = { copied: 0, replaced: 0, removed: 0 };

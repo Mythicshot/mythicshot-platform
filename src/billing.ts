@@ -1165,20 +1165,35 @@ const INVOICE_ID = /^in_[A-Za-z0-9_]{1,250}$/;
  * Writes a batch that records what a request did at Stripe, tried twice with the same statements, so the same row ids
  * (rework round 7 Q4, round 8 R1): a write committed although it reported a failure is never doubled, since its
  * retry finds the id taken (or, for a guarded write, its guard no longer met). "guard": a row's guard was not met
- * (onlyAfterOneChange: the record changed meanwhile). "failed": both tries failed otherwise, said in a fixed log line.
+ * (onlyAfterOneChange: the record changed meanwhile). "exists": a row's id is taken, so that row was committed already
+ * (0.1.119: also on the first try, for a row written again with an id given before). "failed": both tries failed
+ * otherwise, said in a fixed log line.
  */
-async function recordTwice(deps: Deps, stmts: Stmt[]): Promise<"ok" | "guard" | "failed"> {
+async function recordTwice(deps: Deps, stmts: Stmt[]): Promise<"ok" | "guard" | "exists" | "failed"> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       await deps.db.batch(stmts);
       return "ok";
     } catch (err) {
       if (isNotNullViolation(err)) return "guard";
-      if (attempt === 2 && isUniqueViolation(err)) return "ok";
+      if (isUniqueViolation(err)) return "exists";
       console.error(attempt === 1 ? "billing: a record of what a deletion did at Stripe could not be written; trying once more" : "billing: a record of what a deletion did at Stripe could not be written");
     }
   }
   return "failed";
+}
+
+/** The steps of a delete at Stripe an `action_started` row names (0.1.119). */
+type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void";
+
+/**
+ * The "about to do this" row (0.1.119, Alex's yes of 9 Dec 2026): written before a delete asks Stripe to change
+ * anything, with who asks (`actor`, or `by` billing_sweep), so a crash between the call and its result row leaves proof
+ * the act was started. True when written; false and nothing is asked of Stripe otherwise: no act without its row.
+ */
+async function startedRow(deps: Deps, adminId: string, workspaceId: string, action: StartedAction, extra: Record<string, number> = {}): Promise<boolean> {
+  const by = await cancelledBy(deps, adminId);
+  return (await recordTwice(deps, [auditStatement(deps, { event: "action_started", userId: adminId, workspaceId, detail: { action, ...extra, ...by } })])) === "ok";
 }
 
 async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
@@ -1186,11 +1201,13 @@ async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string
   // Every invoice voided at Stripe is in the record (rework round 6, N4): one row for the call's voids, written
   // after them whatever comes next, with who did it.
   let voided = 0;
+  let startedVoids = false;
   const done = async (result: "ok" | "more" | "failed"): Promise<"ok" | "more" | "failed"> => {
     if (voided === 0) return result;
     const row = auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: voided, ...(await cancelledBy(deps, adminId)) } });
     // A retry finds nothing left to void, so the row is tried twice (rework round 7, Q4); failing both, the step fails.
-    return (await recordTwice(deps, [row])) === "ok" ? result : "failed";
+    const written = await recordTwice(deps, [row]);
+    return written === "ok" || written === "exists" ? result : "failed";
   };
   let list;
   try {
@@ -1203,6 +1220,11 @@ async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string
     if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE_ID.test(inv.id)) return done("failed");
     if (inv.status !== "open") continue;
     if (!room(1)) return done("more");
+    // Its started row once, before the first void of this call (0.1.119).
+    if (!startedVoids) {
+      if (!(await startedRow(deps, adminId, workspaceId, "invoices_void"))) return done("failed");
+      startedVoids = true;
+    }
     try {
       const v = await deps.stripe.call("POST", `/v1/invoices/${inv.id}/void`);
       if (v.status !== 200 || !isObj(v.body) || v.body.status !== "void") return done("failed");
@@ -1723,11 +1745,13 @@ const CALLS_PER_CHECKOUT = 7;
  * this request's act, recorded by it whatever happens to the stored state. "missing": Stripe has no such subscription
  * (a read); null: no definite answer.
  */
-async function cancelForDeletion(deps: Deps, id: string): Promise<{ sub: Subscription; act: boolean } | "missing" | null> {
+async function cancelForDeletion(deps: Deps, id: string, started: () => Promise<boolean>): Promise<{ sub: Subscription; act: boolean } | "missing" | null> {
   if (deps.stripe === undefined) return null;
   const before = await readSubscription(deps, id);
   if (before === "missing") return "missing";
   if (before !== null && isFinal(before.status)) return { sub: before, act: false };
+  // Its started row before the cancel (0.1.119); not written, nothing is asked.
+  if (!(await started())) return null;
   try {
     const a = await deps.stripe.call("DELETE", `/v1/subscriptions/${id}`);
     if (isMissing(a.status, a.body)) return "missing";
@@ -1753,6 +1777,8 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
   let body: Obj | null = null;
   // True when this request expired it at Stripe (not one found expired already): recorded (rework round 6, N4).
   let expiredHere = false;
+  // Its started row before the expire (0.1.119); not written, nothing is asked.
+  if (!(await startedRow(deps, adminId, workspaceId, "checkout_expire"))) return "failed";
   try {
     const a = await deps.stripe.call("POST", `/v1/checkout/sessions/${id}/expire`);
     if (a.status === 200 && isObj(a.body) && a.body.status === "expired") {
@@ -1788,7 +1814,7 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
     const sub = body === null ? null : subscriptionNamedBy(body);
     // The workspace's own subscription is cancelled already (prepareDeletion); any other is cancelled here.
     if (sub !== null && sub !== own) {
-      const cancelled = await cancelForDeletion(deps, sub);
+      const cancelled = await cancelForDeletion(deps, sub, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", { checkout: 1 }));
       if (cancelled === null) return "failed";
       // Stripe has no such subscription (rework round 6, N1): never recorded as a cancel. The billing sweep takes
       // no 404 as proof, as for the workspace's own subscription (missingAllowsRemoval); an admin's delete
@@ -1800,7 +1826,10 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
   }
   // Tried twice (rework round 8, R1). Both failing, the step fails and the act is in no record: a later call finds the
   // checkout expired or the subscription over at Stripe, a state it only reads, and claims no act it cannot know it did.
-  if (acts.length > 0 && (await recordTwice(deps, acts.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail })))) !== "ok") return "failed";
+  if (acts.length > 0) {
+    const written = await recordTwice(deps, acts.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail })));
+    if (written !== "ok" && written !== "exists") return "failed";
+  }
   // Settled: it is no longer open, so a later delete request does not ask again; guarded on the end that was read,
   // so of two requests only one settles it, and only that one writes the rows it read.
   const settled = await recordTwice(deps, [
@@ -1834,7 +1863,7 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
   if (row.subscription !== null && !isFinal(row.status)) {
     // Its read, cancel and read again, and up to two writes (rework round 7, Q2 and Q3).
     if (!room(5)) return "more";
-    const cancelled = await cancelForDeletion(deps, row.subscription);
+    const cancelled = await cancelForDeletion(deps, row.subscription, () => startedRow(deps, adminId, workspaceId, "subscription_cancel"));
     if (cancelled === null) return "failed";
     // The billing sweep takes no 404 as proof that a subscription is gone (missingAllowsRemoval).
     if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
@@ -1863,13 +1892,14 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
         ...(cancelled.act ? [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: by }, { onlyAfterOneChange: true, id: rowId })] : []),
       ]);
       if (r === "failed") return "failed";
+      if (r === "exists") return "ok";
       if (r === "guard") {
         // The record changed meanwhile, or the first try was committed after all (its retry then finds the state
-        // stored): the act is written on its own with the same id, so a committed first try keeps the one row.
+        // stored): the act is written on its own with the same id, never read first (0.1.119: a read can fail). Its
+        // id taken means the first try's row is there: committed, one row, done.
         if (cancelled.act) {
-          const stored = await deps.db.first<{ x: number }>("SELECT 1 AS x FROM audit WHERE id = ?", [rowId]);
-          if (stored === null) await recordTwice(deps, [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { ...by, record_changed: 1 } }, { id: rowId })]);
-          if (stored !== null) return "ok";
+          const again = await recordTwice(deps, [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { ...by, record_changed: 1 } }, { id: rowId })]);
+          if (again === "exists") return "ok";
         }
         return "failed";
       }
