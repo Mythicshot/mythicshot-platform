@@ -262,6 +262,18 @@ describe("r2-check and files-copy", () => {
     } finally {
       db.close();
     }
+    // The started row cannot be written (a trigger refuses it here), the result row can: the one line, once, after the copy.
+    const db2 = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db2.run("CREATE TRIGGER test_refuse_started BEFORE INSERT ON audit WHEN NEW.event = 'action_started' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    } finally {
+      db2.close();
+    }
+    const refused = await run(env, ["files-copy", "--from", "disk", "--to", "r2", "--app-is-stopped"], opts);
+    expect(refused.code).toBe(0);
+    expect(refused.lines.filter((l) => l.startsWith("This was not written to the audit record"))).toEqual(["This was not written to the audit record: the site's database could not be written."]);
+    // Said where the result row's line goes, after the copy and before the verdict.
+    expect(refused.lines.findIndex((l) => l.startsWith("This was not written"))).toBe(refused.lines.length - 2);
   });
 });
 
