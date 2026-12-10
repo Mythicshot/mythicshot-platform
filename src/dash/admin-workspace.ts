@@ -784,7 +784,8 @@ export const WS_JS = `
       apply: function () { return put(WORKSPACES + encodeURIComponent(a.workspace_id) + "/name", { name: q.next }); },
       done: function (data) {
         var now = data !== null && typeof data === "object" && typeof data.workspace_name === "string" ? data.workspace_name : "";
-        return [TEXT.savedBefore + TEXT.rowName + TEXT.savedOf, now, TEXT.savedColon, now, TEXT.savedEnd];
+        // The new name once (Alex's approved wording): "Saved. Workspace name: {new name}."
+        return [TEXT.savedBefore + TEXT.rowName + TEXT.savedColon, now, TEXT.savedEnd];
       },
     });
   }

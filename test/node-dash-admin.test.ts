@@ -947,6 +947,8 @@ describe("the Admin page against the real app", () => {
     await tab.settle();
     expect((await deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [member.workspaceId]))!.name).toBe("Harbor Studio");
     expect(tab.$("detail-title").textContent).toBe("Harbor Studio");
+    // The note names the new name once (the approved wording).
+    expect(tab.$("detail-note").textContent).toBe("Saved. Workspace name: Harbor Studio.");
     // The username: held back until the box is ticked, then a warning in the confirmation.
     tab.$("edit-username").click();
     tab.$("us-name").value = "mythicshot-team";
@@ -958,6 +960,8 @@ describe("the Admin page against the real app", () => {
     go();
     await tab.settle();
     expect((await deps.db.first<{ username: string }>("SELECT username FROM user WHERE id = ?", [member.userId]))!.username).toBe("mythicshot-team");
+    // The workspace it belongs to, then the new username: not the doubled shape.
+    expect(tab.$("detail-note").textContent).toBe("Saved. Username of Harbor Studio: mythicshot-team.");
     // Take the plan back: back on the trial.
     tab.$("edit-plan").click();
     pick("pl-plan", "none");

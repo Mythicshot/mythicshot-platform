@@ -119,7 +119,8 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     lines = [
       // UNAPPROVED wording (the free plan's line: a plan the admin gave that ended, migration 0050)
       typeof w.freePlanEndedAt === "number"
-        ? `Your free plan ended on ${fullDate(w.freePlanEndedAt)}. On ${removed} your tours, images and clips are removed.`
+        ? // The last free day, the day of the moment just before the stored end, as the Billing card says it (Alex's approved wording).
+          `Your free plan ended on ${fullDate(w.freePlanEndedAt - 1)}. On ${removed} your tours, images and clips are removed.`
         : `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
       ACCOUNT_KEPT,
       keep,

@@ -289,13 +289,15 @@ export function billingScript(offer: Offer | null): string {
   var GONE = ${JSON.stringify(CONTENT_REMOVED_WORDS)};
   var FREE = ${JSON.stringify(FREE_PLAN_WORDS)};
   var FREE_NOTICE_DAYS = ${FREE_PLAN_NOTICE_DAYS};
-  var DAY_MS = 86400000;
+  // A free plan's last free day from its stored end, the one convention the card uses while it runs and once it
+  // ended, as the warning mail does (Alex's approved wording): the day of the moment just before the end.
+  function lastFree(end) { return end - 1; }
   // A free plan that ends within the notice's days: its last free day, and the days left; else null.
   function freeSoon(s) {
     var until = num(s.granted_until);
     var days = num(s.days_left);
     if (s.state !== "granted" || until === null || days === null || days > FREE_NOTICE_DAYS || s.then === "same") return null;
-    return { last: until - DAY_MS, days: days };
+    return { last: lastFree(until), days: days };
   }
   var CUT = ${JSON.stringify(DOWNLOAD_SENTENCE.split("Account page"))};
   // "You can download everything from your Account page.", its "Account page" a link to the download card.
@@ -469,15 +471,15 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       meter(c, s);
       var until = num(s.granted_until);
       c.appendChild(row(FREE.price, FREE.priceFree));
-      c.appendChild(row(FREE.freeUntil, until === null ? FREE.noEnd : dateOf(until - DAY_MS)));
-      c.appendChild(el("p", "hint", until === null ? FREE.noEndText : FREE.untilBefore + dateOf(until - DAY_MS) + FREE.untilAfter));
+      c.appendChild(row(FREE.freeUntil, until === null ? FREE.noEnd : dateOf(lastFree(until))));
+      c.appendChild(el("p", "hint", until === null ? FREE.noEndText : FREE.untilBefore + dateOf(lastFree(until)) + FREE.untilAfter));
       if (freeSoon(s) !== null) acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "ending") {
       title.textContent = ${planTitle};
       c.appendChild(row(W.ends, dateOf(s.ends_at)));
       // A free plan that waits under the subscription follows it (migration 0050).
       var freeAfter = s.granted_after !== null && typeof s.granted_after === "object" && typeof s.granted_after.plan === "string" ? s.granted_after : null;
-      if (freeAfter !== null) c.appendChild(row(FREE.afterThat, num(freeAfter.until) !== null ? freeAfter.plan + FREE.until + dateOf(freeAfter.until - DAY_MS) : freeAfter.plan + FREE.free));
+      if (freeAfter !== null) c.appendChild(row(FREE.afterThat, num(freeAfter.until) !== null ? freeAfter.plan + FREE.until + dateOf(lastFree(freeAfter.until)) : freeAfter.plan + FREE.free));
       else {
         c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
         c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
@@ -486,7 +488,7 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       if (s.manage === true) acts.appendChild(manageButton(line));
     } else if (s.state === "ended") {
       title.textContent = W.noSubscription;
-      c.appendChild(num(s.free_plan_ended_at) !== null ? row(FREE.endedRow, dateOf(s.free_plan_ended_at)) : row(W.endedRow, dateOf(s.ended_at)));
+      c.appendChild(num(s.free_plan_ended_at) !== null ? row(FREE.endedRow, dateOf(lastFree(s.free_plan_ended_at))) : row(W.endedRow, dateOf(s.ended_at)));
       // Without the removal's dates (no clock: an allowance set by hand) the two rows are left out.
       if (num(s.links_until) !== null) c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
       if (num(s.removed_at) !== null) c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
