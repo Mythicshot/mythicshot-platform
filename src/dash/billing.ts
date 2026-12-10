@@ -43,7 +43,7 @@
 // state's `price`, migration 0045); before a read-back stored it, its plan and period. Every sentence beyond the mockup's and the plan's constants is
 // marked UNAPPROVED wording.
 import { PERSONAL_PLAN_NAME, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "../billing-rules.ts";
-import { PLAN_CHANGE_UNAPPROVED, PLAN_CHANGE_WORDS, TARGET_NAMES } from "../plan-change-rules.ts";
+import { PLAN_CHANGE_MORE_WORDS, PLAN_CHANGE_WORDS, TARGET_NAMES } from "../plan-change-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -278,17 +278,20 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
  */
 function changeBoxWords(offer: Offer) {
   const w = PLAN_CHANGE_WORDS;
-  const free = offer.monthsFree === undefined ? "" : offer.monthsFree === 2 ? w.twoMonthsFree : PLAN_CHANGE_UNAPPROVED.monthsFree(offer.monthsFree);
+  const free = offer.monthsFree === undefined ? "" : offer.monthsFree === 2 ? w.twoMonthsFree : PLAN_CHANGE_MORE_WORDS.monthsFree(offer.monthsFree);
   return {
     w,
     essentials: PLAN_NAME,
-    waiting: PLAN_CHANGE_UNAPPROVED.waiting,
-    amountChanged: PLAN_CHANGE_UNAPPROVED.amountChanged,
-    processing: PLAN_CHANGE_UNAPPROVED.processing,
-    blocked: PLAN_CHANGE_UNAPPROVED.blocked,
-    cardNeeded: PLAN_CHANGE_UNAPPROVED.cardNeeded,
-    failedOpen: PLAN_CHANGE_UNAPPROVED.failedOpen,
-    paidUnapplied: PLAN_CHANGE_UNAPPROVED.paidUnapplied,
+    waiting: PLAN_CHANGE_MORE_WORDS.waiting,
+    amountChanged: PLAN_CHANGE_MORE_WORDS.amountChanged,
+    processing: PLAN_CHANGE_MORE_WORDS.processing,
+    blocked: PLAN_CHANGE_MORE_WORDS.blocked,
+    cardNeeded: PLAN_CHANGE_MORE_WORDS.cardNeeded,
+    failedOpen: PLAN_CHANGE_MORE_WORDS.failedOpen,
+    paidUnapplied: PLAN_CHANGE_MORE_WORDS.paidUnapplied,
+    paidTitle: PLAN_CHANGE_MORE_WORDS.paidTitle,
+    stuck: PLAN_CHANGE_MORE_WORDS.stuck,
+    noAnswer: PLAN_CHANGE_MORE_WORDS.noAnswer,
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -494,7 +497,17 @@ const PLAN_CHANGE_PART = `
     var closeButton = button("btn quiet", CHANGE.w.close);
     closeButton.addEventListener("click", dismiss);
     failed.appendChild(two(closeButton));
-    var panes = [pick, conf, bank, failed];
+    // Money taken without the change (D1, D2): its own step and heading, never the failed payment's.
+    var paid = el("div");
+    paid.id = "pc-paid";
+    var ph = el("h2", "", CHANGE.paidTitle);
+    ph.tabIndex = -1;
+    paid.appendChild(ph);
+    paid.appendChild(el("p", "sub", CHANGE.paidUnapplied));
+    var paidClose = button("btn quiet", CHANGE.w.close);
+    paidClose.addEventListener("click", dismiss);
+    paid.appendChild(two(paidClose));
+    var panes = [pick, conf, bank, failed, paid];
     panes.forEach(function (x) { dlg.appendChild(x); });
     var said = message();
     said.id = "pc-message";
@@ -516,7 +529,7 @@ const PLAN_CHANGE_PART = `
     function fail(res) {
       var d = res !== null && typeof res === "object" ? res.data : null;
       var error = d !== null && typeof d === "object" ? d.error : null;
-      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "payment_processing" ? CHANGE.processing : error === "plan_change_card_needed" ? CHANGE.cardNeeded : Dash.failure(res);
+      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "payment_processing" ? CHANGE.processing : error === "plan_change_card_needed" ? CHANGE.cardNeeded : error === "plan_change_stuck" ? CHANGE.stuck : error === "plan_change_no_answer" ? CHANGE.noAnswer : Dash.failure(res);
       said.hidden = false;
     }
     function toBank(url) {
@@ -559,12 +572,14 @@ const PLAN_CHANGE_PART = `
         var d = res.data;
         if (res.status === 200 && screenOk(d)) { show(d, changed); return; }
         if (res.status === 409 && d !== null && typeof d === "object" && d.error === "payment_pending" && typeof d.url === "string") { toBank(d.url); return; }
-        go.disabled = false;
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_paid_unapplied") { pane(paid, ph); return; }
+        // A preview that failed leaves no figures to pay against (D8): the step's button stays off.
+        token = null;
         fail(res);
       }, function () {
         busy = false;
         next.disabled = false;
-        go.disabled = false;
+        token = null;
         fail(null);
       });
     }
@@ -582,8 +597,8 @@ const PLAN_CHANGE_PART = `
         var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
-        // Money taken without the change (P1): the failed step, never "Nothing was charged".
-        if (outcome === "paid_unapplied") { failedText.textContent = CHANGE.paidUnapplied; pane(failed, fh); return; }
+        // Money taken without the change (P1, D2): its own step, never "Nothing was charged".
+        if (outcome === "paid_unapplied") { pane(paid, ph); return; }
         if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
         // A refused card; while Stripe has not confirmed the attempt closed, never "Nothing was charged".
         if (outcome === "failed") { failedText.textContent = d.closed === false ? CHANGE.failedOpen : CHANGE.w.failedText; pane(failed, fh); return; }
@@ -591,6 +606,8 @@ const PLAN_CHANGE_PART = `
         if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(true); return; }
         // The request refused, or the payment service not answering: this preview is spent; back to the plans (P9).
         if (error === "stripe_unavailable") { token = null; pane(pick, h); fail(res); return; }
+        // Stripe's answer lost (D5): the token kept, the button on again, to send the same confirmation (never made twice).
+        if (error === "plan_change_no_answer" || error === "plan_change_busy") { go.disabled = false; backButton.disabled = false; said.textContent = CHANGE.noAnswer; said.hidden = false; return; }
         go.disabled = false;
         backButton.disabled = false;
         fail(res);

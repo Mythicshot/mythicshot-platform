@@ -332,7 +332,7 @@ const SAID = {
  * files-copy's line when its result row (`files_copied`) was written but the row before the copy (`action_started`)
  * could not be: the copy is in the record, only the proof that it began is not. Fixed text.
  */
-// UNAPPROVED wording
+// Approved wording (Alex, 10 Dec 2026)
 export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audit record, but the row saying it began could not be written: the site's database could not be written at the start.";
 
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */

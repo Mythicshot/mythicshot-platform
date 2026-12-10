@@ -52,49 +52,56 @@ export const PLAN_CHANGE_WORDS = {
 } as const;
 
 /**
- * The sentences the mockup does not have (UNAPPROVED wording, every one): while Stripe's notice of a change is still
- * to come; a preview that was out of date or whose amount changed, shown again with the new figures; and the note
- * beside the yearly plan for a number of free months other than two.
+ * The sentences beyond the mockup: all approved by Alex on 10 Dec 2026 (the list of rework round 2), but for the
+ * ones of rework round 3, each marked UNAPPROVED wording where it stands.
  */
-export const PLAN_CHANGE_UNAPPROVED = {
-  // UNAPPROVED wording
+export const PLAN_CHANGE_MORE_WORDS = {
+  // Approved wording (Alex, 10 Dec 2026)
   waiting: "Your plan changes as soon as Stripe confirms it.",
-  // UNAPPROVED wording
+  // Approved wording (Alex, 10 Dec 2026)
   amountChanged: "The amount changed since you opened this. Check it before you confirm.",
-  // UNAPPROVED wording (the note for 1, or 3 and more, free months: ", 1 month free", ", 3 months free")
+  // Approved wording (Alex, 10 Dec 2026) (the note for 1, or 3 and more, free months: ", 1 month free", ", 3 months free")
   monthsFree: (n: number) => (n === 1 ? ", 1 month free" : `, ${n} months free`),
-  // UNAPPROVED wording (a payment still in flight at Stripe)
+  // Approved wording (Alex, 10 Dec 2026) (a payment still in flight at Stripe)
   processing: "Your payment is being processed. Your plan changes when it goes through.",
-  // UNAPPROVED wording (Stripe still holds an earlier attempt: its pending update, about a day)
+  // Approved wording (Alex, 10 Dec 2026) (Stripe still holds an earlier attempt: its pending update, about a day)
   blocked: "Stripe is still holding your last attempt to change plan. You can try again once it has ended, within a day.",
-  // UNAPPROVED wording (the default payment method is not a card)
+  // Approved wording (Alex, 10 Dec 2026) (the default payment method is not a card)
   cardNeeded: "Changing plan here needs a card as your payment method. You can change it under Manage subscription.",
-  // UNAPPROVED wording (a refused card whose attempt Stripe has not confirmed closed: the failed step without "Nothing was charged")
+  // Approved wording (Alex, 10 Dec 2026) (a refused card whose attempt Stripe has not confirmed closed: the failed step without "Nothing was charged")
   failedOpen: "Your plan has not changed. You can change the card under Manage subscription and try again.",
-  // UNAPPROVED wording (the confirmation step's lines the mockup does not have)
+  // Approved wording (Alex, 10 Dec 2026) (the confirmation step's lines the mockup does not have)
   tax: "Tax",
   paidFromCredit: "Paid from your credit",
   balance: "Balance on your account",
-  // UNAPPROVED wording ("card", for a payment method Stripe gives no brand and last four of; only the words, the change needs a card)
+  // Approved wording (Alex, 10 Dec 2026) ("card", for a payment method Stripe gives no brand and last four of; only the words, the change needs a card)
   yourCard: "card",
-  // UNAPPROVED wording (the yearly sentence with tax on top, and when the figures do not add up: a discount)
+  // Approved wording (Alex, 10 Dec 2026) (the yearly sentence with tax on top, and when the figures do not add up: a discount)
   renewsPlusTax: (date: string, price: string) => `Your plan changes at once: 5 GB from today. It renews on ${date} for ${price} plus tax.`,
   renewsOnly: (date: string) => `Your plan changes at once: 5 GB from today. It renews on ${date}.`,
-  // UNAPPROVED wording (the monthly move paid from credit when the months cannot be worked out exactly: credit already there, tax, a discount)
+  // Approved wording (Alex, 10 Dec 2026) (the monthly move paid from credit when the months cannot be worked out exactly: credit already there, tax, a discount)
   creditFallback: (card: string, price: string) => `Your plan changes at once: 5 GB from today. Credit on your account pays for the coming months; after that, your ${card} is charged ${price} a month.`,
-  // UNAPPROVED wording (the same with tax on top, and with a discount: no amount)
+  // Approved wording (Alex, 10 Dec 2026) (the same with tax on top, and with a discount: no amount)
   creditFallbackPlusTax: (card: string, price: string) => `Your plan changes at once: 5 GB from today. Credit on your account pays for the coming months; after that, your ${card} is charged ${price} a month plus tax.`,
   creditFallbackNoAmount: (card: string) => `Your plan changes at once: 5 GB from today. Credit on your account pays for the coming months; after that, your ${card} is charged each month.`,
-  // UNAPPROVED wording (the monthly move charged now: less than a month of credit; with tax on top; with a discount)
+  // Approved wording (Alex, 10 Dec 2026) (the monthly move charged now: less than a month of credit; with tax on top; with a discount)
   chargedThenMonthly: (card: string, price: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged ${price} a month from ${date}.`,
   chargedThenMonthlyPlusTax: (card: string, price: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged ${price} a month plus tax from ${date}.`,
   chargedThenMonthlyNoAmount: (card: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged each month from ${date}.`,
-  // UNAPPROVED wording (in place of the approved "Your plan changes at once: 5 GB from today." for a workspace with an allowance of its own, P13)
+  // Approved wording (Alex, 10 Dec 2026) (in place of the approved "Your plan changes at once: 5 GB from today." for a workspace with an allowance of its own, P13)
   atOnceNoFigure: "Your plan changes at once.",
-  // UNAPPROVED wording (a payment found taken without the change: never "nothing was charged"; no refund promised)
+  // Approved wording (Alex, 10 Dec 2026) (a payment found taken without the change: never "nothing was charged"; no refund promised)
   paidUnapplied: "Your payment was taken but your plan has not changed yet. We are looking into it and will put it right.",
-  // UNAPPROVED wording (credit that pays whole months exactly; "the first month" for one)
+  // Approved wording (Alex, 10 Dec 2026) (credit that pays whole months exactly; "the first month" for one)
   wholeMonths: (months: string, card: string, amount: string, date: string, price: string) => `Your plan changes at once: 5 GB from today. The credit pays the first ${months}; your ${card} is charged ${amount} on ${date} and ${price} a month after that.`,
+  // UNAPPROVED wording (the heading of the step for money taken without the change, rework round 3 D2)
+  paidTitle: "Your payment went through, but your plan has not changed",
+  // UNAPPROVED wording (a change that could not be settled for a day, escalated to the operator, rework round 3 M3)
+  stuck: "Your last attempt to change plan is still being sorted out. We have been told and are looking into it.",
+  // UNAPPROVED wording (Stripe's answer to the confirmation was lost: the same confirmation may be sent again, D5)
+  noAnswer: "Stripe did not answer in time. Press the button again: you will not be charged twice.",
+  // UNAPPROVED wording (credit already there that pays less than the next month, D9)
+  creditPart: (card: string, price: string | null) => `Your plan changes at once: 5 GB from today. Credit on your account pays part of your next payment; after that, your ${card} is charged ${price === null ? "each month" : `${price} a month`}.`,
 } as const;
 
 /**
@@ -143,7 +150,8 @@ export type ChangeState = "previewed" | "confirming" | "unknown" | "changed" | "
 
 /**
  * The figures the confirmation step showed, from Stripe's preview: the second preview must give the same ones (B6). Of
- * the card only a digest (SHA-256 of its brand, last four and the preview's token): no card details are kept (P3).
+ * the card only the id of the payment method Stripe will charge (pm_…, a Stripe reference; rework round 3 D4): no card
+ * details are kept, and another card with the same last four is told apart.
  */
 export type Figures = { total: number; tax: number; left: number; plus: number; minus: number; card: string; start: string; end: string };
 
@@ -163,6 +171,9 @@ export type ChangeRecord = {
   customer: string;
   /** The monthly move's proration date (Stripe's seconds), pinned in its preview and its change; none for the yearly move. */
   pd?: number;
+  /** Stripe's own time at the preview (its `created`, else the server's), the subscription's period end then (Stripe's seconds). */
+  st?: number;
+  pe?: number;
   /** What Stripe's preview said is charged today, its currency, and the rest of what the step showed. */
   due: number;
   cur: string;
@@ -176,6 +187,13 @@ export type ChangeRecord = {
   /** The change's invoice, what Stripe invoiced for it (amount_due), Stripe's pending update's end (Stripe's seconds) and Stripe's page to finish the payment. */
   invoice?: string;
   charged?: number;
+  /** A yearly overcharge's credit (the owner's decision of 10 Dec 2026): given (cents), or still to give. */
+  credited?: number;
+  creditDue?: number;
+  /** How many clean-ups found no definite answer, whether the operator was told it is stuck, and when it was last looked at. */
+  tries?: number;
+  stuck?: 1;
+  checked?: number;
   expires?: number;
   url?: string;
 };
@@ -205,8 +223,9 @@ export function recordOf(text: string | null): ChangeRecord | null {
   if (!whole(r.due) || typeof r.cur !== "string" || !/^[a-z]{3}$/.test(r.cur) || !whole(r.at)) return null;
   const f = r.fig;
   if (typeof r.customer !== "string" || !/^cus_[A-Za-z0-9_]{1,250}$/.test(r.customer)) return null;
-  if (!isObj(f) || !int(f.total) || !int(f.tax) || !whole(f.left) || !whole(f.plus) || !whole(f.minus) || typeof f.card !== "string" || !/^[0-9a-f]{64}$/.test(f.card) || typeof f.start !== "string" || !DAY_WORDS.test(f.start) || typeof f.end !== "string" || !DAY_WORDS.test(f.end)) return null;
-  for (const k of ["first", "claimed", "expires", "pd", "charged"] as const) if (r[k] !== undefined && !whole(r[k])) return null;
+  if (!isObj(f) || !int(f.total) || !int(f.tax) || !whole(f.left) || !whole(f.plus) || !whole(f.minus) || typeof f.card !== "string" || !/^(?:pm|card|src)_[A-Za-z0-9_]{1,250}$/.test(f.card) || typeof f.start !== "string" || !DAY_WORDS.test(f.start) || typeof f.end !== "string" || !DAY_WORDS.test(f.end)) return null;
+  for (const k of ["first", "claimed", "expires", "pd", "charged", "st", "pe", "credited", "creditDue", "tries", "checked"] as const) if (r[k] !== undefined && !whole(r[k])) return null;
+  if (r.stuck !== undefined && r.stuck !== 1) return null;
   if (r.claim !== undefined && (typeof r.claim !== "string" || !TOKEN.test(r.claim))) return null;
   if (r.invoice !== undefined && (typeof r.invoice !== "string" || !INVOICE.test(r.invoice))) return null;
   if (r.url !== undefined && typeof r.url !== "string") return null;
@@ -265,56 +284,77 @@ export function outcomeRow(deps: Deps, workspaceId: string, by: Actor, rec: Chan
 /** Who settles a change: an account's id, null for Stripe's notice, or the billing sweep. */
 export type Actor = string | null | "sweep";
 
-/** A confirmation still being asked of Stripe after this long is taken as one whose answer was lost, and may be taken again. */
-export const CLAIM_STALE_MS = 2 * 60 * 1000;
+/**
+ * A confirmation still being asked of Stripe after this long is taken as one whose answer was lost, and may be taken
+ * again: its worst case is about 25 calls at Stripe's 10-second time-out, so a claim lives longer than that (round 3).
+ * A confirmation whose answer was lost is busy for UNKNOWN_BUSY_MS only (Stripe's own in-flight 409), then may be sent again.
+ */
+export const CLAIM_STALE_MS = 5 * 60 * 1000;
+export const UNKNOWN_BUSY_MS = 30 * 1000;
 
-/** True while a claim on the record is recent: a confirmation is (or was a moment ago) asking Stripe, and nothing may act under it. */
+/** True while a claim on the record is recent: a confirmation or a clean-up is asking Stripe, and nothing may act under it. */
 export function claimBusy(rec: ChangeRecord, now: number): boolean {
-  return (rec.state === "confirming" || rec.state === "unknown") && (rec.claimed ?? 0) > now - CLAIM_STALE_MS;
+  if (rec.state === "confirming") return (rec.claimed ?? 0) > now - CLAIM_STALE_MS;
+  if (rec.state === "unknown") return (rec.claimed ?? 0) > now - UNKNOWN_BUSY_MS;
+  return false;
 }
 
 /** The states in which Stripe may hold something of the change that is not settled: looked at (cleanUp) before anything else. */
 export const OPEN_STATES: readonly ChangeState[] = ["confirming", "unknown", "bank", "processing", "void_due"];
-/** The states of a change decided and settled: kept a week for the subscriber's own repeats, then cleared (P3). */
-export const DECIDED_STATES: readonly ChangeState[] = ["previewed", "changed", "failed", "refused", "stripe_refused", "expired", "paid_unapplied"];
+/** The states of a change decided and settled: kept a week for the subscriber's own repeats, then cleared (P3). Money taken without the change stays (D1). */
+export const DECIDED_STATES: readonly ChangeState[] = ["previewed", "changed", "failed", "refused", "stripe_refused", "expired"];
 export const DECIDED_KEEP_MS = 7 * 86_400_000;
+/** Whether a record needs looking at: an open change, money taken without it (until the price arrives: D1), or a credit still to give (B). */
 export function needsCleanUp(rec: ChangeRecord | null): rec is ChangeRecord {
-  return rec !== null && OPEN_STATES.includes(rec.state);
+  return rec !== null && (OPEN_STATES.includes(rec.state) || rec.state === "paid_unapplied" || (rec.state === "changed" && rec.creditDue !== undefined));
 }
 
 /** The most open invoices one clean-up voids, and the most pages of Stripe's list it reads. */
 export const VOIDS_AT_MOST = 3;
 export const LIST_PAGES_AT_MOST = 3;
-/** How long after the first claim an invoice may have been made by the change: the preview's life and a stale claim's (S3). */
-export const CHANGE_WINDOW_MS = 15 * 60 * 1000 + CLAIM_STALE_MS;
+/** The change's window around Stripe's own time at its preview: 10 minutes before, 30 after (M4). */
+export const WINDOW_BEFORE_S = 10 * 60;
+export const WINDOW_AFTER_S = 30 * 60;
+/** The largest overcharge credited by itself (the owner's decision of 10 Dec 2026): more is no rounding, and needs a person. */
+export const CREDIT_CAP = 100;
+/** After this many clean-ups without a definite answer, or this long after the first claim, the operator is told once (M3). */
+export const STUCK_TRIES = 6;
+export const STUCK_AFTER_MS = 24 * 3_600_000;
 /**
  * The most calls one clean-up makes (cleanUp): its claim (1), the subscription read again (1), the change's own invoice
- * (3: void, read, delete a draft), the list's pages (LIST_PAGES_AT_MOST), each void (3), the write (1). S6.
+ * (3: void, read, delete a draft), the list's pages (LIST_PAGES_AT_MOST), each void (3), a credit (2: the list of the
+ * customer's balance and the credit), the write (1), and the stuck row's (1). S6.
  */
-export const CLEANUP_CALLS = 1 + 1 + 3 + LIST_PAGES_AT_MOST + 3 * VOIDS_AT_MOST + 1;
+export const CLEANUP_CALLS = 1 + 1 + 3 + LIST_PAGES_AT_MOST + 3 * VOIDS_AT_MOST + 2 + 1 + 1;
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** A change's record once decided: Stripe's page for the payment is not kept (D4). */
+export function decidedAs(rec: ChangeRecord, state: ChangeState): ChangeRecord {
+  const { url: _url, ...rest } = rec;
+  return { ...rest, state };
+}
 
 /**
  * Makes one invoice unpayable at Stripe: void an open one (POST /v1/invoices/<id>/void), delete a draft (DELETE
  * /v1/invoices/<id>); on a refusal, GET /v1/invoices/<id> to see why. "void" (void now or before, or a draft deleted),
- * "gone" (Stripe has no such invoice: it cannot be paid), "paid", or null when Stripe gave no definite answer. At most
- * two calls.
+ * "gone" (Stripe has no such invoice: it cannot be paid), "paid" (with what was paid, when Stripe says it), or null when
+ * Stripe gave no definite answer. At most three calls.
  */
-export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<"void" | "gone" | "paid" | null> {
+export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ r: "void" | "gone" | "paid"; paid?: number } | null> {
   if (deps.stripe === undefined || !INVOICE.test(invoice)) return null;
   try {
     const v = await deps.stripe.call("POST", `/v1/invoices/${invoice}/void`);
-    if (v.status === 200 && isObj(v.body) && v.body.id === invoice && v.body.status === "void") return "void";
-    if (v.status === 404) return "gone";
+    if (v.status === 200 && isObj(v.body) && v.body.id === invoice && v.body.status === "void") return { r: "void" };
+    if (v.status === 404) return { r: "gone" };
     const g = await deps.stripe.call("GET", `/v1/invoices/${invoice}`);
-    if (g.status === 404) return "gone";
+    if (g.status === 404) return { r: "gone" };
     if (g.status !== 200 || !isObj(g.body) || g.body.id !== invoice) return null;
-    if (g.body.status === "void") return "void";
-    if (g.body.status === "paid") return "paid";
+    if (g.body.status === "void") return { r: "void" };
+    if (g.body.status === "paid") return { r: "paid", ...(typeof g.body.amount_paid === "number" && Number.isSafeInteger(g.body.amount_paid) ? { paid: g.body.amount_paid } : {}) };
     if (g.body.status === "draft") {
       const d = await deps.stripe.call("DELETE", `/v1/invoices/${invoice}`);
-      return d.status === 200 || d.status === 404 ? "void" : null;
+      return d.status === 200 || d.status === 404 ? { r: "void" } : null;
     }
     return null;
   } catch {
@@ -342,25 +382,30 @@ function invoiceSubscription(inv: Record<string, unknown>): unknown {
   return isObj(inv.subscription) ? inv.subscription.id : inv.subscription;
 }
 
+/** Where a change's window starts and ends (Stripe's seconds): around Stripe's own time at its preview, else the server's at its first claim. */
+export function windowOf(rec: ChangeRecord): { from: number; to: number } {
+  const at = rec.st ?? Math.floor((rec.first ?? rec.claimed ?? rec.at) / 1000);
+  return { from: Math.max(0, at - WINDOW_BEFORE_S), to: at + WINDOW_AFTER_S };
+}
+
 /**
- * Voids the open invoices a change of `sub` left (S3): Stripe's list asked for this customer and subscription, open,
- * made within the change's window (from a minute before the first claim to CHANGE_WINDOW_MS after it), newest first,
- * page by page (at most LIST_PAGES_AT_MOST); each invoice must itself name this customer and this subscription, or
- * nothing is voided at all (an answer not as asked is no definite answer). A renewal (subscription_cycle) is left.
- * True when none is left open, with how many were voided; false when Stripe gave no definite answer or more are left
- * than one clean-up voids (VOIDS_AT_MOST). At most LIST_PAGES_AT_MOST + 3 × VOIDS_AT_MOST calls.
+ * Voids the open or draft invoices a change of `sub` left (S3, M7): Stripe's list asked for this customer and
+ * subscription, made within the change's window (windowOf, on Stripe's own time: M4), newest first, page by page (at
+ * most LIST_PAGES_AT_MOST); each invoice must itself name this customer and this subscription, or nothing is voided at
+ * all. A renewal is left, but only a real one (M2): tagged subscription_cycle AND starting at the subscription's period
+ * end as it was at the preview (`pe`); a cycle-tagged invoice of any other period is the change's. True when none is
+ * left, with how many were voided; false when Stripe gave no definite answer or more are left than VOIDS_AT_MOST.
  */
-export async function voidLeftOpen(deps: Deps, sub: string, customer: string, firstClaimMs: number): Promise<{ ok: boolean; voided: number }> {
+export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "first" | "claimed" | "at">): Promise<{ ok: boolean; voided: number }> {
   if (deps.stripe === undefined) return { ok: false, voided: 0 };
-  const from = Math.max(0, Math.floor(firstClaimMs / 1000) - 60);
-  const to = Math.floor((firstClaimMs + CHANGE_WINDOW_MS) / 1000);
+  const { from, to } = windowOf(rec as ChangeRecord);
   const acting: string[] = [];
   let after: string | null = null;
   for (let page = 0; ; page++) {
     if (page === LIST_PAGES_AT_MOST) return { ok: false, voided: 0 };
     let list;
     try {
-      const form: [string, string][] = [["customer", customer], ["subscription", sub], ["status", "open"], ["created[gte]", String(from)], ["created[lte]", String(to)], ["limit", "10"]];
+      const form: [string, string][] = [["customer", rec.customer], ["subscription", rec.sub], ["created[gte]", String(from)], ["created[lte]", String(to)], ["limit", "10"]];
       if (after !== null) form.push(["starting_after", after]);
       list = await deps.stripe.call("GET", "/v1/invoices", form);
     } catch {
@@ -369,10 +414,11 @@ export async function voidLeftOpen(deps: Deps, sub: string, customer: string, fi
     if (list.status !== 200 || !isObj(list.body) || !Array.isArray(list.body.data)) return { ok: false, voided: 0 };
     for (const inv of list.body.data) {
       if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE.test(inv.id)) return { ok: false, voided: 0 };
-      // Not as asked: another customer's or subscription's invoice, or one that names neither. Nothing is voided.
-      if (inv.customer !== customer && !(isObj(inv.customer) && inv.customer.id === customer)) return { ok: false, voided: 0 };
-      if (invoiceSubscription(inv) !== sub) return { ok: false, voided: 0 };
-      if (inv.status !== "open" || inv.billing_reason === "subscription_cycle") continue;
+      if (inv.customer !== rec.customer && !(isObj(inv.customer) && inv.customer.id === rec.customer)) return { ok: false, voided: 0 };
+      if (invoiceSubscription(inv) !== rec.sub) return { ok: false, voided: 0 };
+      if (inv.status !== "open" && inv.status !== "draft") continue;
+      const renewal = inv.billing_reason === "subscription_cycle" && rec.pe !== undefined && inv.period_start === rec.pe;
+      if (renewal) continue;
       acting.push(inv.id);
     }
     if (acting.length > VOIDS_AT_MOST) return { ok: false, voided: 0 };
@@ -383,10 +429,47 @@ export async function voidLeftOpen(deps: Deps, sub: string, customer: string, fi
   let voided = 0;
   for (const id of acting) {
     const v = await voidChangeInvoice(deps, id);
-    if (v === null || v === "paid") return { ok: false, voided };
-    voided += 1;
+    if (v === null || v.r === "paid") return { ok: false, voided };
+    if (v.r === "void") voided += 1;
   }
   return { ok: true, voided };
+}
+
+/**
+ * The owner's decision of 10 Dec 2026: a YEARLY change paid at once for more than confirmed has the difference added to
+ * the customer's credit at Stripe (POST /v1/customers/<id>/balance_transactions, a negative amount), never more than the
+ * measured difference, never over CREDIT_CAP, never twice: the customer's recent balance transactions are looked at
+ * first for one of this change (metadata plan_change, the token), and the call carries an idempotency key of the
+ * change's token. "credited", "over_cap" (only recorded), "failed" (tried again at the next clean-up), or "none" (a
+ * monthly change, or no difference). At most two calls.
+ */
+export async function giveCredit(deps: Deps, workspaceId: string, rec: ChangeRecord, charged: number): Promise<"credited" | "over_cap" | "failed" | "none"> {
+  const diff = charged - rec.due;
+  if (diff <= 0 || rec.pd !== undefined || rec.credited !== undefined) return "none";
+  if (diff > CREDIT_CAP) return "over_cap";
+  if (deps.stripe === undefined) return "failed";
+  try {
+    const seen = await deps.stripe.call("GET", `/v1/customers/${rec.customer}/balance_transactions`, [["limit", "20"]]);
+    if (seen.status === 200 && isObj(seen.body) && Array.isArray(seen.body.data) && seen.body.data.some((t) => isObj(t) && isObj(t.metadata) && t.metadata.plan_change === rec.token)) return "credited";
+    if (seen.status !== 200) return "failed";
+    const a = await deps.stripe.call(
+      "POST",
+      `/v1/customers/${rec.customer}/balance_transactions`,
+      [["amount", String(-diff)], ["currency", rec.cur], ["metadata[plan_change]", rec.token]],
+      `plan_change_credit_${workspaceId}_${rec.token}`,
+    );
+    return a.status === 200 && isObj(a.body) && a.body.amount === -diff ? "credited" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/** The outcome words and the record's fields for a credit's result (B). */
+export function creditFields(result: "credited" | "over_cap" | "failed" | "none", diff: number): { more: Record<string, number>; rec: Partial<ChangeRecord> } {
+  if (result === "credited") return { more: { credited: diff }, rec: { credited: diff, creditDue: undefined } };
+  if (result === "over_cap") return { more: { credit_over_cap: 1 }, rec: {} };
+  if (result === "failed") return { more: { credit_failed: 1 }, rec: { creditDue: diff } };
+  return { more: {}, rec: {} };
 }
 
 /** What a clean-up needs to know of a subscription: its price and whether Stripe holds a pending update; null for no definite answer. */
@@ -403,47 +486,80 @@ function newNonce(): string {
  * with a claim of its own (compare-and-set on `text`, a fresh nonce; S1), so no confirmation sent again can run beside
  * it; then it reads the change's own subscription again (`readSub(rec.sub)`, never the row's: S4), and only on that
  * fresh read decides:
- * - the target's price: Stripe applied it (paid in time): "changed" (with differs when Stripe invoiced more than confirmed: S7);
- * - a pending update: Stripe still holds the change: nothing is voided under it: "pending";
- * - otherwise Stripe never applied it, or discarded it: the change's own invoice, and every open invoice of the
- *   change's customer and subscription made within its window, is voided (expired for the bank's approval or a payment
- *   in flight, cleaned_up for the rest). Found paid without the change: paid_unapplied, a billing problem (P1).
- * "clean" when the record no longer holds anything open, "pending", or "unknown" when Stripe gave no definite answer or
- * the record changed meanwhile (tried again at the next chance). `room` (the sweep's budget) is asked for CLEANUP_CALLS
- * first; "skipped" when it has none.
+ * - a credit still to give (B): given, once;
+ * - the target's price: Stripe applied it. The change's own invoice, if not known paid, is voided or found paid first
+ *   (M5); what was paid is known from the record or read from the invoice (M1); paid for more than confirmed is
+ *   `differs` (and a yearly one credited, B); a payment after a refused card is `late`;
+ * - money taken without the change (paid_unapplied): kept as it is until the price arrives (D1);
+ * - a pending update: Stripe still holds the change: nothing is voided under it; the claim is given back;
+ * - otherwise Stripe never applied it, or discarded it: the change's own invoice, and every open or draft invoice of
+ *   its customer and subscription in its window, is voided. Found paid without the change: paid_unapplied (P1).
+ * A clean-up with no definite answer counts a try; after STUCK_TRIES, or STUCK_AFTER_MS after the first claim, the
+ * operator is told once (an outcome row `stuck`, a billing problem: M3). `room` (the sweep's budget) is asked for
+ * CLEANUP_CALLS first; "skipped" when it has none.
  */
 export async function cleanUp(deps: Deps, workspaceId: string, text: string, rec: ChangeRecord, readSub: (id: string) => Promise<SubFacts>, by: Actor, room?: (cost: number) => boolean): Promise<{ result: "clean" | "pending" | "unknown" | "skipped"; text: string }> {
   if (room !== undefined && !room(CLEANUP_CALLS)) return { result: "skipped", text };
-  const held: ChangeRecord = { ...rec, claim: newNonce(), claimed: deps.now() };
+  const now = deps.now();
+  const held: ChangeRecord = { ...rec, claim: newNonce(), claimed: now, checked: now, tries: (rec.tries ?? 0) + 1 };
   if ((await writeChange(deps, workspaceId, text, held)) === "lost") return { result: "unknown", text };
   const heldText = JSON.stringify(held);
   const write = async (next: ChangeRecord, outcome: string, more: Record<string, number> = {}) => {
-    const done = await writeChange(deps, workspaceId, heldText, next, [outcomeRow(deps, workspaceId, by, rec, outcome, more)]);
-    return done === "ok" ? { result: "clean" as const, text: JSON.stringify(next) } : { result: "unknown" as const, text: heldText };
+    const { tries: _t, ...clean } = next;
+    const done = await writeChange(deps, workspaceId, heldText, clean, [outcomeRow(deps, workspaceId, by, rec, outcome, more)]);
+    return done === "ok" ? { result: "clean" as const, text: JSON.stringify(clean) } : { result: "unknown" as const, text: heldText };
   };
-  const facts = await readSub(rec.sub);
-  if (facts === null) return { result: "unknown", text: heldText };
-  const more: Record<string, number> = rec.charged !== undefined && rec.charged > rec.due ? { differs: 1 } : {};
-  if (facts.price !== null && facts.price === rec.price) {
-    return write({ ...rec, state: "changed" }, "changed", { ...(rec.state === "bank" ? { bank: 1 } : rec.state === "void_due" ? { late: 1 } : {}), ...more });
+  // No definite answer: a try counted (by the claim), and the operator told once when it has lasted (M3).
+  // The claim is given back (its first time and nonce as they were), keeping the try and when it was looked at.
+  const unknown = async () => {
+    const lasting = (held.tries ?? 0) >= STUCK_TRIES || now - (rec.first ?? rec.at) >= STUCK_AFTER_MS;
+    const escalate = lasting && rec.stuck === undefined;
+    const back: ChangeRecord = { ...rec, tries: held.tries, checked: now, ...(escalate || rec.stuck === 1 ? { stuck: 1 as const } : {}) };
+    const done = await writeChange(deps, workspaceId, heldText, back, escalate ? [outcomeRow(deps, workspaceId, by, rec, "stuck")] : []);
+    return { result: "unknown" as const, text: done === "ok" ? JSON.stringify(back) : heldText };
+  };
+  // A credit still to give, on a change already made (B).
+  if (rec.state === "changed" && rec.creditDue !== undefined) {
+    const charged = rec.due + rec.creditDue;
+    const c = await giveCredit(deps, workspaceId, { ...rec, credited: undefined }, charged);
+    if (c !== "credited") return unknown();
+    return write({ ...rec, credited: rec.creditDue, creditDue: undefined }, "credited", { credited: rec.creditDue });
   }
-  // Stripe still holds the change: nothing voided; the claim given back, so the record is as it was.
-  if (facts.pending) return (await writeChange(deps, workspaceId, heldText, rec)) === "ok" ? { result: "pending", text } : { result: "pending", text: heldText };
+  const facts = await readSub(rec.sub);
+  if (facts === null) return unknown();
+  if (facts.price !== null && facts.price === rec.price) {
+    let charged = rec.charged;
+    if (rec.invoice !== undefined && rec.state !== "changed") {
+      const v = await voidChangeInvoice(deps, rec.invoice);
+      if (v === null) return unknown();
+      if (v.r === "paid" && v.paid !== undefined) charged = v.paid;
+    }
+    const diff = charged !== undefined ? charged - rec.due : 0;
+    const credit = charged !== undefined ? await giveCredit(deps, workspaceId, rec, charged) : "none";
+    const cf = creditFields(credit, diff);
+    const flags = { ...(rec.state === "bank" ? { bank: 1 } : rec.state === "void_due" ? { late: 1 } : {}), ...(diff > 0 ? { differs: 1 } : {}), ...cf.more };
+    return write({ ...decidedAs(rec, "changed"), ...(charged === undefined ? {} : { charged }), ...cf.rec }, "changed", flags);
+  }
+  // Money taken without the change: kept until the price arrives (D1); the claim given back.
+  if (rec.state === "paid_unapplied" || facts.pending) {
+    const back: ChangeRecord = { ...rec, checked: now };
+    return (await writeChange(deps, workspaceId, heldText, back)) === "ok" ? { result: "pending", text: JSON.stringify(back) } : { result: "pending", text: heldText };
+  }
   let voided = 0;
   if (rec.invoice !== undefined) {
     const v = await voidChangeInvoice(deps, rec.invoice);
-    if (v === null) return { result: "unknown", text: heldText };
-    if (v === "paid") {
+    if (v === null) return unknown();
+    if (v.r === "paid") {
       console.error(PAID_UNAPPLIED);
-      return write({ ...rec, state: "paid_unapplied" }, "paid_unapplied", more);
+      return write({ ...decidedAs(rec, "paid_unapplied"), ...(v.paid === undefined ? {} : { charged: v.paid }) }, "paid_unapplied");
     }
-    if (v === "void") voided += 1;
+    if (v.r === "void") voided += 1;
   }
-  const left = await voidLeftOpen(deps, rec.sub, rec.customer, rec.first ?? rec.claimed ?? rec.at);
-  if (!left.ok) return { result: "unknown", text: heldText };
+  const left = await voidLeftOpen(deps, rec);
+  if (!left.ok) return unknown();
   voided += left.voided;
   const lapsed = rec.state === "bank" || rec.state === "processing";
-  return write({ ...rec, state: lapsed ? "expired" : "failed" }, lapsed ? "expired" : "cleaned_up", voided > 0 ? { voided } : {});
+  return write(decidedAs(rec, lapsed ? "expired" : "failed"), lapsed ? "expired" : "cleaned_up", voided > 0 ? { voided } : {});
 }
 
 /**
@@ -468,10 +584,14 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
   }
 }
 
-/** The SQL that finds workspaces whose change is open (oldest first), and clears a decided one after DECIDED_KEEP_MS (P3). Fixed text. */
-export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${OPEN_STATES.map((s) => `'${s}'`).join(", ")}) ORDER BY coalesce(json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
-export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${DECIDED_STATES.map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.at') < ?`;
+/**
+ * The SQL that finds workspaces whose change needs looking at (open, money taken without the change, a credit to give),
+ * the one looked at longest ago first (`checked`: M6), and the one that clears a decided change after DECIDED_KEEP_MS (P3).
+ * Fixed text.
+ */
+export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied"].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.creditDue') IS NOT NULL) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
+export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${DECIDED_STATES.map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.at') < ?`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */
-// UNAPPROVED wording
+// Approved wording (Alex, 10 Dec 2026)
 export const PAID_UNAPPLIED = "billing: a plan change's invoice was paid while the subscription's price did not change. Look at the workspace's subscription in Stripe and put it right by hand.";

@@ -171,6 +171,16 @@ export class FakeStripe implements Stripe {
   voidClearsPending = false;
   /** The change request itself is refused (400), nothing done, as Stripe refuses a request it will not make. */
   refuseChange = false;
+  /** Payment intents, by id, as GET /v1/payment_intents/<id> answers them (sandbox, 2026-12-10: the change's invoice names only their ids). */
+  paymentIntents = new Map<string, Json>();
+  /** Customers' own default payment method (invoice_settings.default_payment_method), as GET /v1/customers/<id> expands it. */
+  customerCards = new Map<string, Json>();
+  /** GET /v1/customers/<id> answers 403, as for a key that may not read customers. */
+  customersForbidden = false;
+  /** Customer balance transactions made (POST /v1/customers/<id>/balance_transactions), and the switch that makes the call fail. */
+  balanceTransactions: Json[] = [];
+  balanceDown = false;
+  private balanceByKey = new Map<string, StripeAnswer>();
   /** The invoice list ignores its filters (subscription, customer), to check that the code reads each invoice's own. */
   invoiceListIgnoresFilters = false;
   /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
@@ -247,7 +257,7 @@ export class FakeStripe implements Stripe {
       const f = Object.fromEntries(form ?? []);
       if (f["subscription_details[billing_cycle_anchor]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "Invalid object", param: "subscription_details[billing_cycle_anchor]" } } };
       if (f["subscription_details[billing_cycle_anchor][type]"] !== undefined && f["subscription_details[proration_date]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "You cannot specify `proration_date` when `billing_cycle_anchor=now`", param: "subscription_details[proration_date]" } } };
-      return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: JSON.parse(JSON.stringify(this.preview)) };
+      return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: { created: Math.floor((this.clock() + this.skewMs) / 1000), ...JSON.parse(JSON.stringify(this.preview)) } };
     }
     if (method === "POST" && parts[2] === "invoices" && parts.length === 4) {
       // An invoice's settings (auto_advance) changed.
@@ -265,6 +275,28 @@ export class FakeStripe implements Stripe {
       return { status: 200, body: { id: parts[3], object: "invoice", deleted: true } };
     }
     if (method === "POST" && parts[2] === "subscriptions" && parts.length === 4) return this.changeSubscription(parts[3], form ?? [], key);
+    if (method === "GET" && parts[2] === "payment_intents" && parts.length === 4) {
+      const pi = this.paymentIntents.get(parts[3]);
+      return pi === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: { ...pi } };
+    }
+    if (method === "GET" && parts[2] === "customers" && parts.length === 4) {
+      if (this.customersForbidden) return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
+      return { status: 200, body: { id: parts[3], object: "customer", invoice_settings: { default_payment_method: this.customerCards.get(parts[3]) ?? null } } };
+    }
+    if (method === "POST" && parts[2] === "customers" && parts[4] === "balance_transactions") {
+      if (key !== undefined && this.balanceByKey.has(key)) return this.balanceByKey.get(key)!;
+      if (this.balanceDown) return { status: 500, body: { error: { type: "api_error" } } };
+      const f = Object.fromEntries(form ?? []);
+      const t: Json = { id: `cbtxn_${this.balanceTransactions.length + 1}fake`, object: "customer_balance_transaction", customer: parts[3], amount: Number(f.amount), currency: f.currency, metadata: { plan_change: f["metadata[plan_change]"] ?? null }, created: Math.floor((this.clock() + this.skewMs) / 1000) };
+      this.balanceTransactions.push(t);
+      const answer = { status: 200, body: t };
+      if (key !== undefined) this.balanceByKey.set(key, answer);
+      return answer;
+    }
+    if (method === "GET" && parts[2] === "customers" && parts[4] === "balance_transactions") {
+      const data = this.balanceTransactions.filter((t) => t.customer === parts[3]).slice().reverse().slice(0, Number(Object.fromEntries(form ?? []).limit ?? 10));
+      return { status: 200, body: { object: "list", data, has_more: false } };
+    }
     if (method === "GET" && parts[2] === "invoices" && parts.length === 4) {
       const i = this.invoices.get(parts[3]);
       return i === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: i };
@@ -318,6 +350,10 @@ export class FakeStripe implements Stripe {
     if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
     const f = Object.fromEntries(form);
     const target = f["items[0][price]"];
+    // As the sandbox answered the change (2026-12-10): the anchor as a plain string is refused (an object with a `type`
+    // field is expected), and an expand deeper than four levels is refused.
+    if (f.billing_cycle_anchor !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "expected an object with a `type` field", param: "billing_cycle_anchor" } } };
+    if (form.some(([k, v]) => k === "expand[]" && v.split(".").filter((p) => p !== "data").length > 3)) return { status: 400, body: { error: { type: "invalid_request_error", message: "You cannot expand more than 4 levels of a property" } } };
     // The anchor reset and a proration date together are refused on the preview (sandbox, 2026-12-10); taken to be so here too.
     if (f.proration_date !== undefined && Object.keys(f).some((k) => k.startsWith("billing_cycle_anchor"))) return { status: 400, body: { error: { type: "invalid_request_error", param: "proration_date" } } };
     if (f["items[0][id]"] !== s.items.data[0].id || target === undefined) return { status: 400, body: { error: { type: "invalid_request_error", param: "items" } } };
@@ -325,7 +361,7 @@ export class FakeStripe implements Stripe {
     this.n += 1;
     const invoiceId = `in_1Change${this.n}aaaaaaaaaaaaaaaaaa`;
     const due = Number(this.preview?.amount_due ?? 0) + (this.change === "more" || this.change === "more_bank" ? 100 : 0);
-    const now = Math.floor(this.clock() / 1000);
+    const now = Math.floor((this.clock() + this.skewMs) / 1000);
     const invoice: Json = { id: invoiceId, object: "invoice", customer: s.customer, parent: { type: "subscription_details", subscription_details: { subscription: id } }, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", created: now, hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
     let answer: StripeAnswer;
     if (this.change === "paid" || this.change === "credit" || this.change === "more") {
@@ -334,7 +370,8 @@ export class FakeStripe implements Stripe {
       s.pending_update = null;
       s.latest_invoice = invoiceId;
       this.invoices.set(invoiceId, invoice);
-      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: { id: "pi_1Fake", status: "succeeded" } } }] } } } };
+      this.paymentIntents.set(`pi_1Fake${this.n}`, { id: `pi_1Fake${this.n}`, object: "payment_intent", status: "succeeded" });
+      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ status: "paid", payment: { type: "payment_intent", payment_intent: `pi_1Fake${this.n}` } }] } } } };
     } else if (this.change === "card_error") {
       s.pending_update = { expires_at: now + 23 * 3600, subscription_items: [{ id: s.items.data[0].id, price: target }] };
       s.pendingPrice = target;
@@ -345,7 +382,8 @@ export class FakeStripe implements Stripe {
       s.pendingPrice = target;
       this.invoices.set(invoiceId, invoice);
       const status = this.change === "bank" || this.change === "more_bank" ? "requires_action" : this.change === "processing" ? "processing" : "requires_payment_method";
-      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: { id: "pi_1Fake", status } } }] } } } };
+      this.paymentIntents.set(`pi_1Fake${this.n}`, { id: `pi_1Fake${this.n}`, object: "payment_intent", status });
+      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ status: "open", payment: { type: "payment_intent", payment_intent: `pi_1Fake${this.n}` } }] } } } };
     }
     if (key !== undefined) this.changeByKey.set(key, answer);
     return answer;
@@ -381,7 +419,8 @@ export class FakeStripe implements Stripe {
 
   /** Plan 14: the subscription's default payment method, a card, expanded as Stripe gives it. */
   card(sub: string, brand: string, last4: string): void {
-    this.subscriptions.get(sub)!.default_payment_method = { id: REAL.paymentMethod, object: "payment_method", type: "card", card: { brand, display_brand: brand, last4, exp_month: 12, exp_year: 2030 } };
+    // Another card is another payment method: its own id.
+    this.subscriptions.get(sub)!.default_payment_method = { id: last4 === "4242" ? REAL.paymentMethod : `pm_1Card${last4}aaaaaaaaaaaaaaa`, object: "payment_method", type: "card", card: { brand, display_brand: brand, last4, exp_month: 12, exp_year: 2030 } };
   }
 
   /** Puts a subscription as Stripe would answer it. Times in seconds, as Stripe gives them. */

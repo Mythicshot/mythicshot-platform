@@ -7,7 +7,7 @@ import { billingSweep } from "../src/billing-sweep.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { billingScript } from "../src/dash/billing.ts";
 import { CLAIM_STALE_MS, PLAN_CHANGE_PATHS, previewOf as parsePreview, screenOf, dayWords, monthsAfter } from "../src/plan-change.ts";
-import { PLAN_CHANGE_UNAPPROVED } from "../src/plan-change-rules.ts";
+import { PLAN_CHANGE_MORE_WORDS } from "../src/plan-change-rules.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
 import { BILLING_ALL, OFFER_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, previewOf } from "./fake-stripe.ts";
 import { A, DAY, MONTHLY_PRICE, S0, T0, audits, changes, confirm, personal, planOf, previewFor, record, site, updated, yearly, type Site } from "./plan-change-world.ts";
@@ -269,7 +269,7 @@ describe("B7: the exact sentences only where their arithmetic holds", () => {
   });
   it("credit already on the account: no months worked out, and the unused part is not said to be kept as credit unless it is", () => {
     const sc = screenOf("monthly", parse({ price: MONTHLY_PRICE, from: PERSONAL_PRICE, plus: 700, minus: 1800, due: 0, start: S0, end: S0 + 31 * 86_400, startingBalance: -500 }), card);
-    expect(sc.foot).toBe(PLAN_CHANGE_UNAPPROVED.creditFallback("Visa ending 4242", "$7"));
+    expect(sc.foot).toBe(PLAN_CHANGE_MORE_WORDS.creditFallback("Visa ending 4242", "$7"));
     const used = screenOf("yearly", parse({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 0, start: S0, end: S0 + 365 * 86_400, startingBalance: -6000 }), card);
     expect(used.lines.map((l) => l[0])).toContain("Paid from your credit");
   });
@@ -281,16 +281,16 @@ describe("B7: the exact sentences only where their arithmetic holds", () => {
   });
   it("tax on top: never a sentence that leaves it out", () => {
     const y = screenOf("yearly", parse({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 5900, tax: 700, start: S0, end: S0 + 365 * 86_400 }), card);
-    expect(y.foot).toBe(PLAN_CHANGE_UNAPPROVED.renewsPlusTax(dayWords(T0 + 365 * DAY), "$70"));
+    expect(y.foot).toBe(PLAN_CHANGE_MORE_WORDS.renewsPlusTax(dayWords(T0 + 365 * DAY), "$70"));
     const m = screenOf("monthly", parse({ price: MONTHLY_PRICE, from: PERSONAL_PRICE, plus: 700, minus: 1800, due: 0, tax: 70, total: -1030, start: S0, end: S0 + 31 * 86_400 }), card);
     // Rework round 2, P10: with tax on top it says so.
-    expect(m.foot).toBe(PLAN_CHANGE_UNAPPROVED.creditFallbackPlusTax("Visa ending 4242", "$7"));
+    expect(m.foot).toBe(PLAN_CHANGE_MORE_WORDS.creditFallbackPlusTax("Visa ending 4242", "$7"));
   });
   it("a discount: the figures do not add up, so no amount is worked out", () => {
     const b = previewOf({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 4200, total: 4200, start: S0, end: S0 + 365 * 86_400 });
     b.total_discount_amounts = [{ amount: 1000, discount: "di_1" }];
     const y = screenOf("yearly", parsePreview(b, YEARLY_PRICE, PERSONAL_PRICE)!, card);
-    expect(y.foot).toBe(PLAN_CHANGE_UNAPPROVED.renewsOnly(dayWords(T0 + 365 * DAY)));
+    expect(y.foot).toBe(PLAN_CHANGE_MORE_WORDS.renewsOnly(dayWords(T0 + 365 * DAY)));
   });
 });
 

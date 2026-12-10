@@ -26,7 +26,7 @@ import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { JOBS, type Job } from "./job-runs.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
-import { priceMismatches } from "./monitor-digest.ts";
+import { priceAndPlanProblems } from "./monitor-digest.ts";
 import {
   BILLING_PRICE_LINES,
   priceMismatchLine,
@@ -698,8 +698,15 @@ export const billingPricesCheck: Check = {
   intervalMs: HOUR,
   async run(ctx): Promise<Report> {
     if (!ctx.billing) return { result: "ok", text: BILLING_PRICE_LINES.off };
-    const found = await priceMismatches(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
-    if (found.length === 0) return { result: "ok", text: BILLING_PRICE_LINES.ok };
+    // One read for both (Plan 14 adds no call): the price differences, and a plan change's money problem (paid without
+    // the change, a paid overcharge not credited, paid after a refused card, or stuck at Stripe), which mails the operator
+    // on the same urgent check, one fixed line with the workspace (D3).
+    const both = await priceAndPlanProblems(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
+    const found = both.prices;
+    if (found.length === 0) {
+      if (both.plan.length > 0) return { result: "failed", text: BILLING_PRICE_LINES.planChange(both.plan.length, both.plan[0]!), key: `plan_change:${both.plan.join(",")}` };
+      return { result: "ok", text: BILLING_PRICE_LINES.ok };
+    }
     return { result: "failed", text: BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0])), key: found.map((f) => f.workspace).join(",") };
   },
 };

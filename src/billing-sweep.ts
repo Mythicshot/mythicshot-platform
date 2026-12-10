@@ -438,7 +438,8 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
     // The removals and the mails leave PRICE_STEP_RESERVE calls; the price comparison runs after them whatever they did.
     await sweepUnderLock(deps, opts, s, (cost) => room(cost + PRICE_STEP_RESERVE), calls, () => lastDate, keepLock);
     // Plan 14 (S2): the open plan changes, each settled from Stripe's facts, before the price comparison; not in a dry run.
-    if (!s.dryRun && (await settlePlanChanges(deps, room)) === "stopped") stop(s);
+    // Its own share: it never takes what the price comparison is left (M6).
+    if (!s.dryRun && (await settlePlanChanges(deps, (cost) => room(cost + PRICE_STEP_RESERVE))) === "stopped") stop(s);
     await comparePrices(deps, s, room);
   } finally {
     if (held !== 0) await deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [LOCK_BUCKET, LOCK_KEY, held]);

@@ -700,6 +700,8 @@ export async function settlePlanChanges(deps: Deps, room: (cost: number) => bool
   if (!room(2)) return "stopped";
   let ids: { id: string }[];
   try {
+    // The weekly clearing first, one call, so it never waits on the open changes (M6).
+    await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS]);
     ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [PLAN_CHANGES_PER_RUN]);
   } catch (err) {
     if (isBeforePlanChange(err)) return "done";
@@ -709,7 +711,6 @@ export async function settlePlanChanges(deps: Deps, room: (cost: number) => bool
     const r = await settleAfterNotice(deps, id, (sub) => subscriptionFacts(deps, sub), "sweep", room);
     if (r === "skipped") return "stopped";
   }
-  await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS]);
   return "done";
 }
 
@@ -2007,8 +2008,9 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
  */
 const PROBLEM =
   "(event IN ('billing_checkout_unmatched', 'billing_second_subscription', 'billing_answer_refused', 'billing_removal_stopped', 'billing_checkout_paid_unlinked', 'billing_price_mismatch') OR (event = 'billing_checkout_mismatch' AND json_extract(detail, '$.paid') = 1)" +
-  // Plan 14: a plan change's invoice paid without Stripe changing the price, or for more than was confirmed.
-  " OR (event = 'plan_change_outcome' AND (json_extract(detail, '$.outcome') = 'paid_unapplied' OR json_extract(detail, '$.differs') = 1)))";
+  // Plan 14: a plan change's invoice paid without Stripe changing the price, for more than was confirmed, paid after a
+  // refused card (late), or a change stuck at Stripe.
+  " OR (event = 'plan_change_outcome' AND (json_extract(detail, '$.outcome') IN ('paid_unapplied', 'stuck') OR json_extract(detail, '$.differs') = 1 OR json_extract(detail, '$.late') = 1)))";
 
 /** The billing problems the site's admin should look at: the count, and the newest rows (event, workspace, time). */
 export async function billingProblems(deps: Deps): Promise<{ count: number; recent: { event: string; workspace_id: string | null; at: number }[] }> {

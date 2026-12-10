@@ -9,7 +9,7 @@ import { billingSweep } from "../src/billing-sweep.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { billingScript } from "../src/dash/billing.ts";
 import { CLAIM_STALE_MS, PLAN_CHANGE_PATHS, UNCONFIRMED, previewOf as parsePreview, screenOf } from "../src/plan-change.ts";
-import { CLEANUP_CALLS, PLAN_CHANGE_UNAPPROVED } from "../src/plan-change-rules.ts";
+import { CLEANUP_CALLS, PLAN_CHANGE_MORE_WORDS } from "../src/plan-change-rules.ts";
 import { budgetSeen, type Json } from "./bundle.ts";
 import { OFFER_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, previewOf } from "./fake-stripe.ts";
 import { A, DAY, MONTHLY_PRICE, S0, T0, audits, changes, confirm, monthly, personal, planOf, previewFor, record, site, updated, yearly, type Site } from "./plan-change-world.ts";
@@ -109,7 +109,8 @@ describe("S3: only the change's own invoices are voided", () => {
     expect((await record(s, s.a.workspaceId))!.state).toBe("unknown");
     // The list sent names the customer and a window both ways.
     const q = Object.fromEntries(s.stripe.calls.filter((c) => c.method === "GET" && c.path === "/v1/invoices").at(-1)!.form!);
-    expect(q).toMatchObject({ customer: A.customer, subscription: A.subscription, status: "open" });
+    // Every status (open and draft are acted on: rework round 3, M7).
+    expect(q).toMatchObject({ customer: A.customer, subscription: A.subscription });
     expect(Number(q["created[lte]"])).toBeGreaterThan(Number(q["created[gte]"]));
   });
 
@@ -122,7 +123,8 @@ describe("S3: only the change's own invoices are voided", () => {
     lose(s);
     await confirm(s, p.json.token);
     s.stripe.invoices.set("in_1Lateraaaaaaaaaaaaaaaaa", invoice("in_1Lateraaaaaaaaaaaaaaaaa", A.subscription, A.customer, S0 + 7 * 86_400, { billing_reason: "manual" }));
-    for (const n of [1, 2, 3, 4]) s.stripe.invoices.set(`in_1Renew${n}aaaaaaaaaaaaaaaa`, invoice(`in_1Renew${n}aaaaaaaaaaaaaaaa`, A.subscription, A.customer, S0 + 60 + n, { billing_reason: "subscription_cycle" }));
+    // Real renewals: tagged so, and starting at the subscription's period end (rework round 3, M2).
+    for (const n of [1, 2, 3, 4]) s.stripe.invoices.set(`in_1Renew${n}aaaaaaaaaaaaaaaa`, invoice(`in_1Renew${n}aaaaaaaaaaaaaaaa`, A.subscription, A.customer, S0 + 60 + n, { billing_reason: "subscription_cycle", period_start: S0 + 180 * 86_400 }));
     s.tick(CLAIM_STALE_MS + 1000);
     s.stripe.lapsePending(A.subscription);
     await updated(s);
@@ -263,7 +265,7 @@ describe("P2 and P3", () => {
     expect(await s.deps.db.all("SELECT detail FROM audit WHERE event = 'billing_answer_refused'")).toEqual([{ detail: '{"call":"plan_change_read","field":"payment_method"}' }]);
   });
 
-  it("no card details are kept: of the card only a digest, compared at the confirmation", async () => {
+  it("no card details are kept: of the card only its payment method's id (round 3, D4), compared at the confirmation", async () => {
     const s = await site();
     await personal(s);
     yearly(s);
@@ -315,7 +317,7 @@ describe("P10 and P13: the sentences", () => {
   it("a workspace with an allowance of its own is not promised 5 GB", () => {
     const sc = screenOf("yearly", parse({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 5200, start: S0, end: S0 + 365 * 86_400 }), card, { ownAllowance: true });
     expect(sc.foot).not.toContain("5 GB");
-    expect(sc.foot.startsWith(PLAN_CHANGE_UNAPPROVED.atOnceNoFigure)).toBe(true);
+    expect(sc.foot.startsWith(PLAN_CHANGE_MORE_WORDS.atOnceNoFigure)).toBe(true);
   });
 });
 

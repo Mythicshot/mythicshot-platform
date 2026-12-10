@@ -12,8 +12,8 @@ import { clearPriceCache } from "../src/billing-prices.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { CREDIT_LINE_PATH } from "../src/credit.ts";
 import { billingScript } from "../src/dash/billing.ts";
-import { CHARGED_MORE, CLAIM_STALE_MS, PLAN_CHANGE_PATHS, UNCONFIRMED, dayWords, monthsAfter } from "../src/plan-change.ts";
-import { PLAN_CHANGE_UNAPPROVED, PLAN_CHANGE_WORDS } from "../src/plan-change-rules.ts";
+import { CHARGED_MORE, CLAIM_STALE_MS, CONFIRMED, PLAN_CHANGE_PATHS, UNCONFIRMED, dayWords, monthsAfter } from "../src/plan-change.ts";
+import { PLAN_CHANGE_MORE_WORDS, PLAN_CHANGE_WORDS } from "../src/plan-change-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
@@ -133,9 +133,9 @@ describe("confirming", () => {
       "items[0][id]": "si_TfftB3cKAPe0Zr",
       "items[0][price]": YEARLY_PRICE,
       proration_behavior: "always_invoice",
-      [UNCONFIRMED.updateAnchor[0]]: UNCONFIRMED.updateAnchor[1],
+      [CONFIRMED.updateAnchor[0]]: CONFIRMED.updateAnchor[1],
       payment_behavior: "pending_if_incomplete",
-      "expand[]": UNCONFIRMED.updateExpand,
+      "expand[]": CONFIRMED.updateExpand,
     });
     expect(s.stripe.calls.filter((c) => c.method === "DELETE" || c.path === "/v1/checkout/sessions")).toHaveLength(1); // the Personal checkout only
     // Before Stripe's notice, nothing here changed: still Personal, 1 GB, the switch locked.
@@ -153,8 +153,8 @@ describe("confirming", () => {
       ["plan_change_requested", { plan: "yearly", plan_was: "personal", amount: 5200, currency: "usd" }],
       ["plan_change_outcome", { outcome: "changed", plan: "yearly", plan_was: "personal" }],
     ]);
-    // The record holds no address; of the card only its brand and last four, to compare the second preview's with (B6).
-    expect(JSON.stringify(await record(s, s.a.workspaceId))).not.toMatch(/@|exp_|pm_/);
+    // The record holds no address and no card detail; of the card only its payment method's id (rework round 3, D4).
+    expect(JSON.stringify(await record(s, s.a.workspaceId))).not.toMatch(/@|exp_|4242|visa/);
   });
 
   it("monthly, paid from credit: nothing charged now, the change made, and Essentials monthly on the notice", async () => {
@@ -323,7 +323,8 @@ describe("never more than confirmed", () => {
       console.error = real;
     }
     expect(errors).toContain(CHARGED_MORE);
-    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", { outcome: "changed", plan: "yearly", plan_was: "personal", differs: 1 }]);
+    // And, a yearly change within the cap, the difference credited (the owner's decision, rework round 3 B).
+    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", { outcome: "changed", plan: "yearly", plan_was: "personal", differs: 1, credited: 100 }]);
     expect((await billingProblems(s.deps)).recent.map((x) => x.event)).toContain("plan_change_outcome");
   });
 
@@ -581,6 +582,6 @@ describe("the call budget", () => {
 
 describe("the sentences the mockup does not have are marked", () => {
   it("are kept apart, as UNAPPROVED wording", () => {
-    expect(PLAN_CHANGE_UNAPPROVED.waiting).toBe("Your plan changes as soon as Stripe confirms it.");
+    expect(PLAN_CHANGE_MORE_WORDS.waiting).toBe("Your plan changes as soon as Stripe confirms it.");
   });
 });

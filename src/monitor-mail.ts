@@ -337,6 +337,8 @@ export const BILLING_PRICE_LINES = {
   off: "billing is off",
   ok: "every price charged is the one shown or stored",
   failed: (n: number, first: string) => `${n === 1 ? "A price differs" : `${n} prices differ`} from what was shown or stored in the last 20 hours. ${first}`,
+  // UNAPPROVED wording (Plan 14, D3: a plan change's money problem; ids only)
+  planChange: (n: number, workspace: string) => `A plan change needs a person (${n === 1 ? "1 workspace" : `${n} workspaces`} in the last 20 hours): paid without the change, an overcharge not credited, paid after a refused card, or stuck at Stripe. Workspace ${workspace}: look at the audit record and at the subscription in Stripe.`,
 } as const;
 
 /** the digest's subject on a day with no new sign-up but other lines. */

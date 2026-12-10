@@ -116,6 +116,36 @@ export async function priceMismatches(deps: Deps, since: number, until: number):
   });
 }
 
+/**
+ * The billing-prices check's one read (Plan 14 kept it at one call): the price differences of [since, until) as
+ * priceMismatches gives them, and the workspaces of the plan changes that need a person in that time (paid without the
+ * change, a paid overcharge not credited, paid after a refused card, or stuck at Stripe). Ids and amounts only.
+ */
+export async function priceAndPlanProblems(deps: Deps, since: number, until: number): Promise<{ prices: DigestLines["prices"]; plan: string[] }> {
+  const rows = await deps.db.all<{ kind: string; workspace_id: string | null; detail: string | null; subscription: string | null }>(
+    "SELECT kind, workspace_id, detail, subscription FROM (" +
+      "SELECT 'price' AS kind, a.workspace_id AS workspace_id, a.detail AS detail, (SELECT w.stripe_subscription_id FROM workspace w WHERE w.id = a.workspace_id) AS subscription, a.at AS at, a.id AS id" +
+      " FROM audit a WHERE a.event = 'billing_price_mismatch' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL" +
+      " UNION ALL SELECT 'plan' AS kind, a.workspace_id AS workspace_id, NULL AS detail, NULL AS subscription, a.at AS at, a.id AS id" +
+      " FROM audit a WHERE a.event = 'plan_change_outcome' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL" +
+      " AND (json_extract(a.detail, '$.outcome') IN ('paid_unapplied', 'stuck') OR json_extract(a.detail, '$.late') = 1 OR (json_extract(a.detail, '$.differs') = 1 AND json_extract(a.detail, '$.credited') IS NULL))" +
+      `) ORDER BY at, id LIMIT ${ROWS_AT_MOST}`,
+    [since, until, since, until],
+  );
+  const prices = rows.filter((r) => r.kind === "price").map((r) => {
+    const d = detailOf(r.detail) as PriceDetail;
+    return {
+      workspace: r.workspace_id as string,
+      subscription: r.subscription ?? "none",
+      kind: d.kind === "checkout" ? ("checkout" as const) : ("changed" as const),
+      now: paidWords(num(d.amount), str(d.currency), str(d.interval)) ?? "an amount not known",
+      was: paidWords(num(d.amount_was), str(d.currency_was), str(d.interval_was)) ?? "an amount not known",
+    };
+  });
+  const plan = [...new Set(rows.filter((r) => r.kind === "plan").map((r) => r.workspace_id as string))].sort();
+  return { prices, plan };
+}
+
 /** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */
 function lineAddress(email: string): string {
   return email.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/gu, "�");
