@@ -1,4 +1,5 @@
-// Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2, round 5 J3, round 7 P2).
+// The order walk's shared code (0.1.119: split into test/billing-order-walk-1.test.ts to -8.test.ts, each walking the
+// states STATE_GROUPS gives it, so together the same paths as the one file before). Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2, round 5 J3, round 7 P2).
 // Nineteen starting states, each held by many workspaces of one site, one workspace per sequence of one, two
 // or three edits from ten (the admin's edits and two of the customer's: a payment and a cancel, a payment
 // that failed), each sequence twice: its edits a week apart, and with long gaps (60 and 120 days). After
@@ -53,19 +54,19 @@ import { send } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
 import { T0, site, type Site } from "./removal-world.ts";
 
-const EDITS = ["grant_end", "grant_forever", "take_back", "trial_end", "allowance_set", "allowance_clear", "disable", "enable", "subscribe_lapse", "payment_failed"] as const;
+export const EDITS = ["grant_end", "grant_forever", "take_back", "trial_end", "allowance_set", "allowance_clear", "disable", "enable", "subscribe_lapse", "payment_failed"] as const;
 type Edit = (typeof EDITS)[number];
-const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "dormant_due_soon", "incomplete_expired", "incomplete_allowance", "paused_allowance", "content_removing"] as const;
-type State = (typeof STATES)[number];
+export const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "dormant_due_soon", "incomplete_expired", "incomplete_allowance", "paused_allowance", "content_removing"] as const;
+export type State = (typeof STATES)[number];
 
 // Sequences of up to two edits in the regular run on both targets; all three with WALK_DEPTH=3 (Node).
-const DEPTH = Number((typeof process !== "undefined" && process.env?.WALK_DEPTH) || 2);
+export const DEPTH = Number((typeof process !== "undefined" && process.env?.WALK_DEPTH) || 2);
 /** The days after the start the first, second and third edit land on: a week apart, or with long gaps. */
-const SCHEDULES = { week: [1, 8, 15], long: [1, 61, 181] } as const;
+export const SCHEDULES = { week: [1, 8, 15], long: [1, 61, 181] } as const;
 type Schedule = keyof typeof SCHEDULES;
 const HEX = "a".repeat(64);
 
-function sequences(depth: number): Edit[][] {
+export function sequences(depth: number): Edit[][] {
   const out: Edit[][] = [];
   const walk = (prefix: Edit[]) => {
     if (prefix.length > 0) out.push(prefix);
@@ -672,25 +673,66 @@ const NEVER_ACCEPTED: Partial<Record<State, Partial<Record<Edit, string>>>> = {
     : {}),
 };
 
-describe("every order of the admin's edits keeps the removal clocks' promises (rework round 3 E5, round 4 G2, round 5 J3)", () => {
-  for (const state of STATES) {
-    it(`${state}: sequences of 1 to ${DEPTH} edits`, { timeout: 3_600_000 }, async () => {
-      const r = await walkState(state, DEPTH);
-      console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}, never accepted ${JSON.stringify(EDITS.filter((e) => !r.acceptedEdits.has(e)))}`);
-      for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
-      expect(r.problems.slice(0, 40)).toEqual([]);
-      const never = EDITS.filter((e) => !r.acceptedEdits.has(e));
-      expect(never, `never accepted from ${state}`).toEqual(Object.keys(NEVER_ACCEPTED[state] ?? {}));
-      // dormant_started walks the edits that land while its removal is under way, each refused (invariant 7).
-      if (state === "dormant_started") expect(r.whileRemoving).toBeGreaterThan(0);
-    });
-    for (const gap of [13, 14, 15]) {
-      it(`${state}: sequences of 1 to 2 edits, sweeps ${gap} days apart`, { timeout: 3_600_000 }, async () => {
-        const r = await walkState(state, 2, gap);
-        console.log(`walk ${state} gap ${gap}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}`);
+/**
+ * The states each of the eight files walks: every state exactly once (test/billing-order-walk-groups.test.ts checks it),
+ * grouped so the files take about the same time.
+ */
+export const STATE_GROUPS: readonly (readonly State[])[] = [
+  ["on_trial", "trial_30_sent", "trial_30_7_sent"],
+  ["trial_over_links_up", "links_down"],
+  ["warned_held", "removed_1d"],
+  ["removed_729d", "ended_present"],
+  ["ended_30_7_sent", "ended_removed"],
+  ["grant_ended_30_7_sent", "exempt_allowance", "dormant_due_soon"],
+  ["dormant_started", "incomplete_expired", "incomplete_allowance"],
+  ["paused_allowance", "content_removing"],
+];
+
+/** The gaps between sweeps each state is walked with again, at depth 2 (round 5, J3e). */
+export const GAPS = [13, 14, 15] as const;
+
+/**
+ * The paths one state's tests walk at `depth` with the gaps: a lane per sequence and schedule (a single edit walks once),
+ * at `depth` and again at depth 2 for each gap. Counted from sequences(), as walkState makes its lanes.
+ */
+export function pathsOfState(depth: number): number {
+  const lanes = (d: number) => {
+    const seqs = sequences(d);
+    return seqs.length + seqs.filter((s) => s.length > 1).length;
+  };
+  return lanes(depth) + GAPS.length * lanes(2);
+}
+
+/** The walk's tests for these states, as the one file had them: the paths each walked are counted and checked. */
+export function describeWalk(part: number, states: readonly State[]): void {
+  let walked = 0;
+  describe(`every order of the admin's edits keeps the removal clocks' promises, part ${part} of ${STATE_GROUPS.length} (rework round 3 E5, round 4 G2, round 5 J3)`, () => {
+    for (const state of states) {
+      it(`${state}: sequences of 1 to ${DEPTH} edits`, { timeout: 3_600_000 }, async () => {
+        const r = await walkState(state, DEPTH);
+        walked += r.paths;
+        console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}, never accepted ${JSON.stringify(EDITS.filter((e) => !r.acceptedEdits.has(e)))}`);
         for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
         expect(r.problems.slice(0, 40)).toEqual([]);
+        const never = EDITS.filter((e) => !r.acceptedEdits.has(e));
+        expect(never, `never accepted from ${state}`).toEqual(Object.keys(NEVER_ACCEPTED[state] ?? {}));
+        // dormant_started walks the edits that land while its removal is under way, each refused (invariant 7).
+        if (state === "dormant_started") expect(r.whileRemoving).toBeGreaterThan(0);
       });
+      for (const gap of GAPS) {
+        it(`${state}: sequences of 1 to 2 edits, sweeps ${gap} days apart`, { timeout: 3_600_000 }, async () => {
+          const r = await walkState(state, 2, gap);
+          walked += r.paths;
+          console.log(`walk ${state} gap ${gap}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}`);
+          for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
+          expect(r.problems.slice(0, 40)).toEqual([]);
+        });
+      }
     }
-  }
-});
+    // Last: the paths this file walked are the ones its states should give, with none dropped (0.1.119).
+    it("walked every path of its states", () => {
+      console.log(`walk part ${part}: ${walked} paths`);
+      expect(walked).toBe(states.length * pathsOfState(DEPTH));
+    });
+  });
+}

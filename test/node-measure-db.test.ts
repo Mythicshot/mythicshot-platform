@@ -312,7 +312,8 @@ describe("the fill", () => {
     // 91 (rework round 7, Q1 and Q3): no new event. A checkout's settling writes what it did and what it read in two
     // statements (one more call), and a cancel whose stored state changed meanwhile is recorded on its own with
     // record_changed (one more): both as rare as a delete, so the profiles need no rate and scripts/measure-db.ts writes neither.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(91); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    // 92 (0.1.119): action_started (src/billing.ts, startedRow), the "about to do this" row before a delete asks Stripe to cancel, expire or void, one per such step, as rare as a delete of a paying account; the command line's files-copy writes it through its shared statement (recordServerRow), no call more. No profile rate, and scripts/measure-db.ts writes none.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(92); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

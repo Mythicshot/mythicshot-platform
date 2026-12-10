@@ -94,6 +94,7 @@ export const ACTOR_OF_EVENT: Readonly<Record<AuditEvent, "server" | "mail" | "vi
   billing_cancelled_for_deletion: "account",
   billing_invoices_voided: "account",
   billing_checkout_expired: "account",
+  action_started: "account",
   billing_stale_confirmed: "server",
   billing_answer_refused: "server",
   data_exported: "account",

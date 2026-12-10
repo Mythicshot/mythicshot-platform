@@ -1689,6 +1689,10 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
     }
   }
   out((parsed.dryRun ? FILES_SAID.dryRun : "") + (parsed.to === "r2" ? FILES_SAID.toR2 : FILES_SAID.toDisk));
+  // The started row before the first file is copied or removed (0.1.119): a copy cut short leaves proof it began. Its
+  // failure is kept and said once at the end, with the result row's (0.1.119 rework): never two lines for one copy.
+  let unrecorded: string | null = null;
+  if (!parsed.dryRun) await recordServerRow(env, null, { event: "action_started", detail: { action: "files_copy", by: "cli", from: parsed.from, to: parsed.to, remove_extra: parsed.removeExtra ? 1 : 0 } }, (line) => void (unrecorded ??= line));
   let failed = 0;
   let bad = 0;
   const totals = { copied: 0, replaced: 0, removed: 0 };
@@ -1723,7 +1727,11 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
   if (parsed.dryRun) out(FILES_SAID.extraTotal(totalExtra));
   // A copy that wrote (and with --remove-extra deleted) files: recorded with its counts and whether it removed.
   if (!parsed.dryRun) {
-    await recordServerRow(env, null, { event: "files_copied", detail: { by: "cli", from: parsed.from, to: parsed.to, copied: totals.copied + totals.replaced, removed: totals.removed, failed, remove_extra: parsed.removeExtra ? 1 : 0 } }, out);
+    let resultUnrecorded: string | null = null;
+    await recordServerRow(env, null, { event: "files_copied", detail: { by: "cli", from: parsed.from, to: parsed.to, copied: totals.copied + totals.replaced, removed: totals.removed, failed, remove_extra: parsed.removeExtra ? 1 : 0 } }, (line) => void (resultUnrecorded ??= line));
+    // Said once, where the result row's line has always been, before the verdict.
+    const said = resultUnrecorded ?? unrecorded;
+    if (said !== null) out(said);
   }
   // A missing folder on the disk side is never a finished copy: DATA_DIR may name the wrong folder.
   const missingFolders = parsed.from === "disk" ? pairs.filter((_, i) => listed[i].source.missing).map((p) => p.folder) : [];

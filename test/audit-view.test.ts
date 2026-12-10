@@ -684,7 +684,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
       // An account acting: signed in. No admin action; whether it was an admin the row does not say.
       ...each(["signin", "signout", "signout_everywhere", "session_revoked", "email_change_requested", "email_changed", "connection_confirmed", "connection_refused", "connection_collected", "token_renamed", "token_revoked", "invite_accepted", "tour_access_changed", "media_access_changed", "terms_agreed", "billing_checkout_started", "data_exported", "credit_line_changed", "brand_changed", "brand_logo_set", "brand_logo_removed", "brand_stamp_changed", "signup_completed"], "account", null, "account", null, false, null),
       // An admin acting on the Admin page: an admin action, by an admin.
-      ...each(["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired"], "account", null, "account", null, true, true),
+      ...each(["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired", "action_started"], "account", null, "account", null, true, true),
       // An admin's undo of the sweep's removal says by billing_sweep but is the admin's.
       ["account_removal_undone", "account", "billing_sweep", "account", null, true, true],
       // A connected app acting for its account.
@@ -701,7 +701,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
       ["account_disabled", "none", "billing_sweep", "server", null, false, null],
       ["account_enabled", "server", "billing_sweep", "server", null, false, null],
       ["account_deleted", "server", "billing_sweep", "server", null, false, null],
-      ...each(["billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired"], "server", "billing_sweep", "server", null, false, null),
+      ...each(["billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired", "action_started"], "server", "billing_sweep", "server", null, false, null),
       ["connection_refused", "none", null, "server", null, false, null],
       // A mail the site could not send, under the account it was for.
       ...each(["mail_not_sent", "deletion_notice_not_sent", "connection_mail_not_sent"], "account", null, "server", "account", false, null),

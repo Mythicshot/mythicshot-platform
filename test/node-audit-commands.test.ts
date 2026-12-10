@@ -249,6 +249,31 @@ describe("r2-check and files-copy", () => {
     st.buckets.get(`audit-private-${n}`)!.set("u/up9/step-001.png", { body: Buffer.from("extra"), contentType: "image/png", cacheControl: null, etag: "\"e1\"" });
     expect((await run(env, ["files-copy", "--from", "disk", "--to", "r2", "--app-is-stopped", "--remove-extra", "--expect-extra", "1"], opts)).code).toBe(0);
     expect(JSON.parse((await rowsOf(s.dir, "files_copied"))[1]!.detail!)).toMatchObject({ removed: 1, remove_extra: 1 });
+    // Each real copy wrote its started row first (0.1.119), the dry run none: two started rows, each before its result.
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      const both = await db.all<{ event: string; detail: string }>("SELECT event, detail FROM audit WHERE event IN ('action_started', 'files_copied') ORDER BY seq");
+      expect(both.map((r) => [r.event, r.event === "action_started" ? JSON.parse(r.detail) : null])).toEqual([
+        ["action_started", { action: "files_copy", by: "cli", from: "disk", to: "r2", remove_extra: 0 }],
+        ["files_copied", null],
+        ["action_started", { action: "files_copy", by: "cli", from: "disk", to: "r2", remove_extra: 1 }],
+        ["files_copied", null],
+      ]);
+    } finally {
+      db.close();
+    }
+    // The started row cannot be written (a trigger refuses it here), the result row can: the one line, once, after the copy.
+    const db2 = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db2.run("CREATE TRIGGER test_refuse_started BEFORE INSERT ON audit WHEN NEW.event = 'action_started' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    } finally {
+      db2.close();
+    }
+    const refused = await run(env, ["files-copy", "--from", "disk", "--to", "r2", "--app-is-stopped"], opts);
+    expect(refused.code).toBe(0);
+    expect(refused.lines.filter((l) => l.startsWith("This was not written to the audit record"))).toEqual(["This was not written to the audit record: the site's database could not be written."]);
+    // Said where the result row's line goes, after the copy and before the verdict.
+    expect(refused.lines.findIndex((l) => l.startsWith("This was not written"))).toBe(refused.lines.length - 2);
   });
 });
 

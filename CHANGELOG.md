@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.119 (2026-12-10)
+
+- Deleting an account always finishes its clean-up at Stripe before anything is deleted: a cancel that was already recorded no longer skips voiding open invoices and closing open checkouts
+- The audit record gets an entry (`action_started`) before the site cancels a subscription, closes a checkout, voids invoices or copies files, so a step that was started and never answered leaves a trace; if that entry cannot be written, Stripe is asked to change nothing
+- A delete reserves every database and Stripe call it makes, so a request stays inside its limit on Cloudflare
+- Only a duplicate of an entry's own id counts as "already written" in the audit record
+- `files-copy` says once, at the end, when it could not write to the audit record
+- Tests: the order walk is split into eight files that walk the same 15,960 paths in less than half the time
+
 ## 0.1.118 (2026-12-09)
 
 - Admin page: "Edit workspace" (More, on a workspace). An admin can give a plan for free, with or without an end date, and take it back; move a trial's end; rename a workspace; change an account's username, reserved names included; and set the storage allowance. Each change asks first and shows the value before and after.
