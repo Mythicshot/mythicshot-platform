@@ -756,8 +756,9 @@ describe("the call budget, route by route", () => {
     stripe.charges.set("ch_B", { id: "ch_B", customer: "cus_B" });
     const dispute = noted(await notify(deps, eventOf("charge.dispute.created", { id: "dp_B", charge: "ch_B" })), "POST /api/v1/billing/webhook");
     expect(dispute.status).toBe(200);
-    // Six calls at most for the heaviest notice: seen?, the workspace, the charge, the subscription, the batch, and (Plan 14)
-    // the read of a plan change in hand (src/plan-change-rules.ts, settleAfterNotice).
+    // A dispute's notice: seen?, the workspace, the charge, the subscription, the batch, and (Plan 14) the read of a plan
+    // change in hand (settleAfterNotice), six with no change to settle. A notice that settles one (its clean-up, at most
+    // CLEANUP_CALLS more) is metered in test/billing-plan-change.test.ts.
     expect(dispute.calls).toBeLessThanOrEqual(6);
     expect((await call(deps, "POST", "/api/v1/billing/portal", { headers: session.headers })).status).toBe(200);
     // A read-only workspace's refusal costs its one read.

@@ -340,11 +340,14 @@ export async function subscriptionBeforeRemoval(deps: Deps, row: BillingRow, rep
  * same plan's price once (billing_price_mismatch), so the next pass finds none. "checked", or
  * "unknown" when Stripe gave no definite answer or the record changed meanwhile.
  */
-export async function recheckPrice(deps: Deps, row: BillingRow): Promise<"checked" | "unknown"> {
+export async function recheckPrice(deps: Deps, row: BillingRow, room?: (cost: number) => boolean): Promise<"checked" | "unknown"> {
   if (row.subscription === null) return "unknown";
   const read = await readSubscription(deps, row.subscription);
   if (read === null || read === "missing" || (row.customer !== null && read.customer !== row.customer)) return "unknown";
   const stored = await storeSubscription(deps, null, row, read, null);
+  // Plan 14: a plan change in hand is settled from this daily read too, so an abandoned one is voided even when no
+  // notice ever comes; within the sweep's room (its read, and the clean-up's calls only when one is needed).
+  if (room !== undefined && (stored === "stored" || stored === "unchanged")) await settleAfterNotice(deps, row.id, read.price, read.pending, room);
   return stored === "stored" || stored === "unchanged" ? "checked" : "unknown";
 }
 
@@ -384,6 +387,8 @@ export type Subscription = {
   product: string | null;
   amount: number | null;
   currency: string | null;
+  /** Whether Stripe holds a pending update of it (pending_update, Plan 14): a change waiting for its payment. */
+  pending: boolean;
 };
 
 /**
@@ -434,6 +439,7 @@ export function subscriptionOf(b: Obj, id: string): Subscription | null {
     product: productOf(first?.price),
     amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) && (first.price.unit_amount as number) >= 0 ? (first.price.unit_amount as number) : null,
     currency: isObj(first?.price) && typeof first.price.currency === "string" && /^[a-z]{3}$/.test(first.price.currency) ? first.price.currency : null,
+    pending: b.pending_update !== null && b.pending_update !== undefined,
   };
 }
 
@@ -448,7 +454,7 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
@@ -1668,7 +1674,7 @@ async function readBackOwn(deps: Deps, eventId: string, row: BillingRow, audit: 
   const stored = await storeSubscription(deps, eventId, row, sub, null, audit);
   // Plan 14: a plan change in hand is settled with what Stripe now says (the bank approved it, or its pending update
   // lapsed and its invoice is voided). Never throws and never changes this answer.
-  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, sub.price);
+  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, sub.price, sub.pending);
   return answerFor(deps, eventId, row, stored);
 }
 
@@ -1746,7 +1752,9 @@ async function handleNotice(deps: Deps, eventId: string, type: string, obj: Obj)
     if (customer === null) return recordOnly(deps, eventId, null);
     const row = await workspaceBy(deps, "stripe_customer_id", customer);
     if (row === null) return recordOnly(deps, eventId, null);
-    const audit = type === "invoice.payment_failed" ? auditStatement(deps, { event: "billing_payment_failed", workspaceId: row.id, detail: { stage: "renewal" } }) : null;
+    // A plan change's payment (Plan 14) has its own stage: it is no renewal.
+    const stage = obj.billing_reason === "subscription_update" ? "plan_change" : "renewal";
+    const audit = type === "invoice.payment_failed" ? auditStatement(deps, { event: "billing_payment_failed", workspaceId: row.id, detail: { stage } }) : null;
     return readBackOwn(deps, eventId, row, audit);
   }
 

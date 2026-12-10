@@ -284,6 +284,10 @@ function changeBoxWords(offer: Offer) {
     essentials: PLAN_NAME,
     waiting: PLAN_CHANGE_UNAPPROVED.waiting,
     amountChanged: PLAN_CHANGE_UNAPPROVED.amountChanged,
+    processing: PLAN_CHANGE_UNAPPROVED.processing,
+    blocked: PLAN_CHANGE_UNAPPROVED.blocked,
+    cardNeeded: PLAN_CHANGE_UNAPPROVED.cardNeeded,
+    failedOpen: PLAN_CHANGE_UNAPPROVED.failedOpen,
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -303,8 +307,10 @@ const PLAN_CHANGE_PART = `
   // ---- Change plan (Plan 14) ----
   var ORDER = ["personal", "monthly", "yearly"];
   // The moves this page offers: the server's that the box can state, for a subscriber to Mythicshot Personal.
+  // Set once a change was made on this page: the card is never offered it again before the page is loaded anew.
+  var changeDone = false;
   function changeMoves(s) {
-    if (CHANGE === null || !Array.isArray(s.change_plan) || s.plan !== W.personalName) return [];
+    if (changeDone || CHANGE === null || !Array.isArray(s.change_plan) || s.plan !== W.personalName) return [];
     return s.change_plan.filter(function (p) { return (p === "monthly" || p === "yearly") && typeof CHANGE.notes[p] === "string"; });
   }
   function two() {
@@ -324,12 +330,28 @@ const PLAN_CHANGE_PART = `
     return d.lines.every(function (l) { return Array.isArray(l) && typeof l[0] === "string" && typeof l[1] === "string"; });
   }
   var box = null;
+  // The dashboard's modal rules, as Dash.question keeps them: the page behind is inert and hidden from assistive
+  // technology while the box is open, Tab and Shift+Tab go round the box's own enabled controls, and Escape closes it.
+  function setBehind(on, keep) {
+    Array.prototype.forEach.call(document.body.children, function (e) {
+      if (e === keep) return;
+      if (on) {
+        e.setAttribute("inert", "");
+        e.setAttribute("aria-hidden", "true");
+      } else {
+        e.removeAttribute("inert");
+        e.removeAttribute("aria-hidden");
+      }
+    });
+  }
   function closeBox() {
     if (box === null) return;
     var b = box;
     box = null;
+    document.removeEventListener("keydown", b.keys, true);
+    setBehind(false, b.el);
     if (b.el.parentNode !== null) b.el.parentNode.removeChild(b.el);
-    if (b.opener !== null && typeof b.opener.focus === "function") b.opener.focus();
+    if (b.opener !== null && b.opener.isConnected && typeof b.opener.focus === "function") b.opener.focus();
   }
   function changeButton(moves, line) {
     var b = button("btn", CHANGE.w.change, "bc-change");
@@ -337,24 +359,32 @@ const PLAN_CHANGE_PART = `
     return b;
   }
   // After Stripe changed the price: the plan moves when its notice comes; the card is drawn again then.
-  function waitForPlan(plan, line) {
+  function waitForPlan(plan, line, first) {
+    changeDone = true;
     var interval = plan === "yearly" ? "year" : "month";
     var tries = 0;
+    var waiting = first || CHANGE.waiting;
+    // The message, focused, so the focus never falls to the page's body when the card is drawn again.
     function say(l, t) {
       if (l === null || l === undefined) return;
       l.textContent = t;
       l.hidden = false;
+      l.tabIndex = -1;
+      l.focus();
     }
-    say(line, CHANGE.waiting);
+    say(line, waiting);
     function look() {
       tries += 1;
       Dash.api("GET", "/api/v1/billing").then(function (res) {
         var s = res.data;
-        if (res.status === 200 && s !== null && typeof s === "object" && s.plan === CHANGE.essentials && s.interval === interval && (s.state === "subscribed" || s.state === "past_due")) {
+        var ok = res.status === 200 && s !== null && typeof s === "object" && typeof s.state === "string";
+        if (ok && s.plan === CHANGE.essentials && s.interval === interval && (s.state === "subscribed" || s.state === "past_due")) {
           say(card(s), CHANGE.w.nowIs + CHANGE.names[plan] + CHANGE.w.stop);
           return;
         }
         if (tries < 15) setTimeout(look, 2000);
+        // Stripe's notice not here yet: the card drawn again without Change plan, still saying it is on its way.
+        else if (ok) say(card(s), waiting);
       }, function () {
         if (tries < 15) setTimeout(look, 2000);
       });
@@ -413,7 +443,7 @@ const PLAN_CHANGE_PART = `
     pick.appendChild(fs);
     pick.appendChild(el("p", "hint", CHANGE.w.hint));
     var cancel = button("btn quiet", CHANGE.w.cancel);
-    cancel.addEventListener("click", closeBox);
+    cancel.addEventListener("click", dismiss);
     pick.appendChild(two(cancel, next));
     // The confirmation step: Stripe's figures, as the server words them.
     var conf = el("div");
@@ -443,7 +473,7 @@ const PLAN_CHANGE_PART = `
     bank.appendChild(bh);
     bank.appendChild(el("p", "sub", CHANGE.w.bankText));
     var notNow = button("btn quiet", CHANGE.w.notNow);
-    notNow.addEventListener("click", closeBox);
+    notNow.addEventListener("click", dismiss);
     var toStripe = button("btn", CHANGE.w.goToStripe, "pc-stripe");
     toStripe.addEventListener("click", function () {
       if (typeof bankUrl === "string" && bankUrl.indexOf("https://invoice.stripe.com/") === 0) location.assign(bankUrl);
@@ -455,22 +485,34 @@ const PLAN_CHANGE_PART = `
     var fh = el("h2", "", CHANGE.w.failedTitle);
     fh.tabIndex = -1;
     failed.appendChild(fh);
-    failed.appendChild(el("p", "sub", CHANGE.w.failedText));
+    var failedText = el("p", "sub", CHANGE.w.failedText);
+    failed.appendChild(failedText);
     var closeButton = button("btn quiet", CHANGE.w.close);
-    closeButton.addEventListener("click", closeBox);
+    closeButton.addEventListener("click", dismiss);
     failed.appendChild(two(closeButton));
     var panes = [pick, conf, bank, failed];
     panes.forEach(function (x) { dlg.appendChild(x); });
     var said = message();
     said.id = "pc-message";
     dlg.appendChild(said);
+    var shown = pick;
+    var heading = h;
     function pane(p, focus) {
       panes.forEach(function (x) { x.hidden = x !== p; });
       said.hidden = true;
+      shown = p;
+      heading = focus;
       focus.focus();
     }
+    // Escape, Cancel, Not now and Close: nothing while a request runs, so its outcome is never lost.
+    function dismiss() {
+      if (busy) return;
+      closeBox();
+    }
     function fail(res) {
-      said.textContent = Dash.failure(res);
+      var d = res !== null && typeof res === "object" ? res.data : null;
+      var error = d !== null && typeof d === "object" ? d.error : null;
+      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "plan_change_card_needed" ? CHANGE.cardNeeded : Dash.failure(res);
       said.hidden = false;
     }
     function toBank(url) {
@@ -527,11 +569,12 @@ const PLAN_CHANGE_PART = `
         var d = res.data;
         var error = d !== null && typeof d === "object" ? d.error : null;
         var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
-        if (outcome === "changed" && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line); return; }
+        if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
         if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
-        if (outcome === "failed") { pane(failed, fh); return; }
-        // Out of date, or the amount changed: the new figures, with the note.
-        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(true); return; }
+        // A refused card; while Stripe has not confirmed the attempt closed, never "Nothing was charged".
+        if (outcome === "failed") { failedText.textContent = d.closed === false ? CHANGE.failedOpen : CHANGE.w.failedText; pane(failed, fh); return; }
+        // Out of date, or the amount changed: the new figures; the note only when the amount changed.
+        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(error === "plan_change_changed"); return; }
         go.disabled = false;
         backButton.disabled = false;
         fail(res);
@@ -542,10 +585,27 @@ const PLAN_CHANGE_PART = `
         fail(null);
       });
     });
-    back.addEventListener("keydown", function (e) { if (e.key === "Escape") closeBox(); });
-    box = { el: back, opener: opener };
+    function keys(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismiss();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        // While a request runs the focus stays on the step's heading; otherwise it goes round the step's enabled controls.
+        var all = busy ? [] : Array.prototype.filter.call(shown.querySelectorAll("button, input"), function (x) { return !x.disabled; });
+        if (all.length === 0) { heading.focus(); return; }
+        var at = all.indexOf(document.activeElement);
+        var to = e.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at < 0 || at === all.length - 1 ? 0 : at + 1);
+        all[to].focus();
+      }
+    }
+    box = { el: back, opener: opener, keys: keys };
     pane(pick, h);
     document.body.appendChild(back);
+    setBehind(true, back);
+    document.addEventListener("keydown", keys, true);
     h.focus();
   }
 `;

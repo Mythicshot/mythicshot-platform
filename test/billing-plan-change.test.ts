@@ -12,68 +12,14 @@ import { clearPriceCache } from "../src/billing-prices.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { CREDIT_LINE_PATH } from "../src/credit.ts";
 import { billingScript } from "../src/dash/billing.ts";
-import { CHARGED_MORE, PLAN_CHANGE_PATHS, dayWords, monthsAfter } from "../src/plan-change.ts";
-import { EXPIRY_GRACE_MS, PLAN_CHANGE_UNAPPROVED, PLAN_CHANGE_WORDS } from "../src/plan-change-rules.ts";
+import { CHARGED_MORE, CLAIM_STALE_MS, PLAN_CHANGE_PATHS, UNCONFIRMED, dayWords, monthsAfter } from "../src/plan-change.ts";
+import { PLAN_CHANGE_UNAPPROVED, PLAN_CHANGE_WORDS } from "../src/plan-change-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
 import { BILLING, BILLING_ALL, OFFER_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, previewOf, sessionOf, withBilling, withShownPrice, type FakeStripe } from "./fake-stripe.ts";
 
-const T0 = 1_800_000_000_000;
-const S0 = T0 / 1000;
-const DAY = 86_400_000;
-const MONTHLY_PRICE = BILLING.priceId!;
-const A = { customer: "cus_A", subscription: "sub_A" };
-
-async function site(billing: BillingSettings = BILLING_ALL) {
-  const ctx = await makeDeps({ siteHost: "tours.example.com" });
-  let now = T0;
-  ctx.deps.now = () => now;
-  const stripe = withBilling(ctx.deps, billing);
-  await seedAccount(ctx.deps, { username: "siteadmin", admin: true });
-  const a = await seedAccount(ctx.deps, { username: "alpha" });
-  const b = await seedAccount(ctx.deps, { username: "bravo" });
-  const sa = await sessionOf(ctx.deps, a.userId);
-  const sb = await sessionOf(ctx.deps, b.userId);
-  return { ...ctx, stripe: stripe as FakeStripe, a, b, sa, sb, tick: (ms: number) => void (now += ms) };
-}
-type Site = Awaited<ReturnType<typeof site>>;
-type Who = { headers: Record<string, string> };
-
-const post = (s: Site, path: string, body: unknown, who: Who = s.sa) => send(s.deps, "POST", path, { headers: { ...who.headers, "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
-const previewFor = (s: Site, plan: string, who: Who = s.sa) => post(s, PLAN_CHANGE_PATHS.preview, { plan }, who);
-const confirm = (s: Site, token: string, who: Who = s.sa) => post(s, PLAN_CHANGE_PATHS.confirm, { token }, who);
-const state = (s: Site, who: Who = s.sa) => send(s.deps, "GET", BILLING_PATHS.state, { headers: who.headers });
-const planOf = async (deps: Deps, ws: string) => (await deps.db.first<{ plan: string | null; mark: number | null }>("SELECT subscription_plan AS plan, subscription_plan_personal AS mark FROM workspace WHERE id = ?", [ws]))!;
-const changes = (s: Site) => s.stripe.calls.filter((c) => c.method === "POST" && /^\/v1\/subscriptions\/sub_/.test(c.path));
-const audits = async (s: Site, ws: string) => (await s.deps.db.all<{ event: string; detail: string | null; user_id: string | null }>("SELECT event, detail, user_id FROM audit WHERE workspace_id = ? AND event IN ('plan_change_requested', 'plan_change_outcome') ORDER BY seq", [ws])).map((r) => [r.event, JSON.parse(r.detail ?? "null")]);
-const record = async (s: Site, ws: string) => {
-  const r = await s.deps.db.first<{ plan_change: string | null }>("SELECT plan_change FROM workspace WHERE id = ?", [ws]);
-  return r?.plan_change === null || r === null ? null : (JSON.parse(r.plan_change) as Json);
-};
-
-/** A's Personal subscription, through a checkout and Stripe's notice, with a card on it. */
-async function personal(s: Site, ws = s.a.workspaceId, who: Who = s.sa, ids = A) {
-  const r = await post(s, BILLING_PATHS.checkout, withShownPrice('{"plan":"personal"}'), who);
-  expect(r.status, r.text).toBe(200);
-  const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [ws]))!.checkout_session_id as string;
-  s.stripe.subscription(ids.subscription, ids.customer, "active", { price: PERSONAL_PRICE, periodEnd: S0 + 180 * 86_400 });
-  s.stripe.card(ids.subscription, "visa", "4242");
-  const n = await notify(s.deps, eventOf("checkout.session.completed", { id: cs, object: "checkout.session", client_reference_id: ws, customer: ids.customer, subscription: ids.subscription, payment_status: "paid" }));
-  expect(n.status, n.text).toBe(200);
-  expect(await planOf(s.deps, ws)).toEqual({ plan: null, mark: 1 });
-}
-
-/** The mockup's yearly figures: $70 for the year, $18 unused, $52 today; a new year from now. */
-function yearly(s: Site, more: Partial<Parameters<typeof previewOf>[0]> = {}) {
-  s.stripe.preview = previewOf({ price: YEARLY_PRICE, from: PERSONAL_PRICE, plus: 7000, minus: 1800, due: 5200, start: S0, end: S0 + 365 * 86_400, ...more });
-}
-/** The mockup's monthly figures: $7 a month, $18 unused kept as credit, nothing today, $11 credit left. */
-function monthly(s: Site) {
-  s.stripe.preview = previewOf({ price: MONTHLY_PRICE, from: PERSONAL_PRICE, plus: 700, minus: 1800, due: 0, start: S0, end: S0 + 31 * 86_400 });
-}
-/** Stripe's notice that the subscription changed (it is read back, as every notice is). */
-const updated = (s: Site, sub = A.subscription, customer = A.customer) => notify(s.deps, eventOf("customer.subscription.updated", { id: sub, customer }));
+import { A, DAY, MONTHLY_PRICE, S0, T0, audits, changes, confirm, monthly, personal, planOf, post, previewFor, record, site, state, updated, yearly } from "./plan-change-world.ts";
 
 describe("the Billing card offers Change plan only to a live Personal subscription on a site that sells both prices", () => {
   it("the state answers change_plan for Personal, and no such key for a trial, an Essentials subscriber or a site without the yearly price", async () => {
@@ -119,8 +65,8 @@ describe("the preview is Stripe's, passed through", () => {
       "subscription_details[items][0][id]": "si_TfftB3cKAPe0Zr",
       "subscription_details[items][0][price]": YEARLY_PRICE,
       "subscription_details[proration_behavior]": "always_invoice",
-      "subscription_details[proration_date]": String(S0),
-      "subscription_details[billing_cycle_anchor]": "now",
+      // The sandbox (2026-12-10): the anchor as an object, and no proration date beside it.
+      "subscription_details[billing_cycle_anchor][type]": "now",
     });
     // The card, read with the subscription.
     expect(s.stripe.to(`/v1/subscriptions/${A.subscription}`).filter((c) => c.method === "GET" && c.form !== null).map((c) => c.form)).toEqual([[["expand[]", "default_payment_method"]]]);
@@ -155,7 +101,7 @@ describe("the preview is Stripe's, passed through", () => {
       go: "Change plan",
     });
     expect(r.json.figures).toMatchObject({ charged_now: 0, credit_left: 1100 });
-    expect(Object.fromEntries(s.stripe.to("/v1/invoices/create_preview")[0]!.form!)["subscription_details[billing_cycle_anchor]"]).toBe("now");
+    expect(Object.fromEntries(s.stripe.to("/v1/invoices/create_preview")[0]!.form!)["subscription_details[billing_cycle_anchor][type]"]).toBe("now");
   });
 
   it("an answer of a shape not taken (a line of another price) is refused, recorded, and nothing is pinned", async () => {
@@ -186,10 +132,9 @@ describe("confirming", () => {
       "items[0][id]": "si_TfftB3cKAPe0Zr",
       "items[0][price]": YEARLY_PRICE,
       proration_behavior: "always_invoice",
-      proration_date: String(S0),
-      billing_cycle_anchor: "now",
+      [UNCONFIRMED.updateAnchor[0]]: UNCONFIRMED.updateAnchor[1],
       payment_behavior: "pending_if_incomplete",
-      "expand[]": "latest_invoice.payments.data.payment.payment_intent",
+      "expand[]": UNCONFIRMED.updateExpand,
     });
     expect(s.stripe.calls.filter((c) => c.method === "DELETE" || c.path === "/v1/checkout/sessions")).toHaveLength(1); // the Personal checkout only
     // Before Stripe's notice, nothing here changed: still Personal, 1 GB, the switch locked.
@@ -207,8 +152,8 @@ describe("confirming", () => {
       ["plan_change_requested", { plan: "yearly", plan_was: "personal", amount: 5200, currency: "usd" }],
       ["plan_change_outcome", { outcome: "changed", plan: "yearly", plan_was: "personal" }],
     ]);
-    // The record holds no card and no address.
-    expect(JSON.stringify(await record(s, s.a.workspaceId))).not.toMatch(/4242|visa|@/);
+    // The record holds no address; of the card only its brand and last four, to compare the second preview's with (B6).
+    expect(JSON.stringify(await record(s, s.a.workspaceId))).not.toMatch(/@|exp_|pm_/);
   });
 
   it("monthly, paid from credit: nothing charged now, the change made, and Essentials monthly on the notice", async () => {
@@ -219,7 +164,8 @@ describe("confirming", () => {
     const p = await previewFor(s, "monthly");
     const r = await confirm(s, p.json.token);
     expect(r.json).toMatchObject({ outcome: "changed", plan: "monthly" });
-    expect(Object.fromEntries(changes(s)[0]!.form!)).toMatchObject({ "items[0][price]": MONTHLY_PRICE, billing_cycle_anchor: "now", proration_date: String(S0) });
+    expect(Object.fromEntries(changes(s)[0]!.form!)).toMatchObject({ "items[0][price]": MONTHLY_PRICE, [UNCONFIRMED.updateAnchor[0]]: UNCONFIRMED.updateAnchor[1] });
+    expect(Object.fromEntries(changes(s)[0]!.form!)).not.toHaveProperty("proration_date");
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: null, mark: 1 });
     await updated(s);
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: "monthly", mark: null });
@@ -276,9 +222,13 @@ describe("confirming", () => {
     s.stripe.change = "fails";
     const p = await previewFor(s, "yearly");
     s.stripe.voidDown = true;
-    expect((await confirm(s, p.json.token)).json).toEqual({ outcome: "failed" });
+    // Rework B10: not "nothing was charged" while Stripe has not confirmed the attempt closed.
+    expect((await confirm(s, p.json.token)).json).toEqual({ outcome: "failed", closed: false });
     expect((await record(s, s.a.workspaceId))!.state).toBe("void_due");
     s.stripe.voidDown = false;
+    // While Stripe still holds its pending update nothing is voided under it; once it lapses, the next notice does.
+    await notify(s.deps, eventOf("invoice.payment_failed", { id: "in_x", customer: A.customer }));
+    s.stripe.lapsePending(A.subscription);
     await notify(s.deps, eventOf("invoice.payment_failed", { id: "in_x", customer: A.customer }));
     expect([...s.stripe.invoices.values()].filter((i) => i.status === "open")).toEqual([]);
     expect((await record(s, s.a.workspaceId))!.state).toBe("failed");
@@ -314,7 +264,7 @@ describe("confirming", () => {
     ]);
   });
 
-  it("the bank's approval never comes: once Stripe's pending update lapsed, the next notice voids its invoice, so it can never be paid later", async () => {
+  it("the bank's approval never comes: once Stripe's pending update is gone, the next notice voids its invoice at once, so it can never be paid later", async () => {
     const s = await site();
     await personal(s);
     yearly(s);
@@ -322,12 +272,11 @@ describe("confirming", () => {
     const p = await previewFor(s, "yearly");
     expect((await confirm(s, p.json.token)).json.outcome).toBe("bank");
     const inv = [...s.stripe.invoices.values()].find((i) => i.status === "open")!;
-    s.stripe.lapsePending(A.subscription);
-    // Not before Stripe's end with its grace: a payment at the last moment is never voided under it.
-    s.tick(23 * 3_600_000);
+    // While Stripe holds its pending update, a notice voids nothing under it.
     await updated(s);
     expect(s.stripe.invoices.get(inv.id)!.status).toBe("open");
-    s.tick(EXPIRY_GRACE_MS + 60_000);
+    // Rework B2: Stripe's own lapse (no pending update, the old price) is enough: no clock.
+    s.stripe.lapsePending(A.subscription);
     await updated(s);
     expect(s.stripe.invoices.get(inv.id)!.status).toBe("void");
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: null, mark: 1 });
@@ -387,6 +336,9 @@ describe("never more than confirmed", () => {
     expect((await confirm(s, p.json.token)).status).toBe(502);
     expect((await record(s, s.a.workspaceId))!.state).toBe("unknown");
     s.stripe.failing.clear();
+    // Rework B9: busy a moment after, sent again once the claim is stale.
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_busy");
+    s.tick(CLAIM_STALE_MS + 1000);
     expect((await confirm(s, p.json.token)).json.outcome).toBe("changed");
   });
 });
@@ -434,6 +386,7 @@ describe("one change at Stripe at most", () => {
     };
     expect((await confirm(s, p.json.token)).status).toBe(502);
     expect((await record(s, s.a.workspaceId))!.state).toBe("unknown");
+    s.tick(CLAIM_STALE_MS + 1000);
     const again = await confirm(s, p.json.token);
     expect(again.json.outcome).toBe("changed");
     expect(s.stripe.changesMade).toBe(1);

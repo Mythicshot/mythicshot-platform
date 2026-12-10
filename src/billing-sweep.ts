@@ -667,7 +667,8 @@ async function comparePrices(deps: Deps, s: SweepSummary, room: (cost: number) =
   }
   for (const row of due) {
     if (!room(6)) return void stop(s);
-    await recheckPrice(deps, row);
+    // Plan 14: recheckPrice also settles a plan change in hand, asking this room for its read and its clean-up.
+    await recheckPrice(deps, row, room);
     await deps.db.run("UPDATE workspace SET subscription_price_checked_at = ? WHERE id = ?", [deps.now(), row.id]);
     s.pricesChecked += 1;
   }

@@ -163,7 +163,14 @@ export class FakeStripe implements Stripe {
    * the invoice open, the payment intent requiring another payment method), "card_error" (402, with an open invoice of
    * the change left behind, the worst Stripe could do), "more" (paid, for more than the preview said).
    */
-  change: "paid" | "credit" | "bank" | "fails" | "card_error" | "more" = "paid";
+  change: "paid" | "credit" | "bank" | "fails" | "card_error" | "more" | "more_bank" | "processing" = "paid";
+  /**
+   * Whether voiding a change's invoice also discards Stripe's pending update (UNCONFIRMED in the sandbox: the code must
+   * be right either way). False: the pending update stays until it lapses (lapsePending).
+   */
+  voidClearsPending = false;
+  /** The change request itself is refused (400), nothing done, as Stripe refuses a request it will not make. */
+  refuseChange = false;
   /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
   voidDown = false;
   /** Changes made (a replayed idempotency key is no change). */
@@ -232,7 +239,27 @@ export class FakeStripe implements Stripe {
       return s === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: s };
     }
     if (method === "POST" && path === "/v1/invoices/create_preview") {
+      // As the sandbox answered on 2026-12-10 (API 2026-11-18.endive): the anchor as a plain string is "Invalid object",
+      // and a proration date beside the anchor is refused.
+      const f = Object.fromEntries(form ?? []);
+      if (f["subscription_details[billing_cycle_anchor]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "Invalid object", param: "subscription_details[billing_cycle_anchor]" } } };
+      if (f["subscription_details[billing_cycle_anchor][type]"] !== undefined && f["subscription_details[proration_date]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "You cannot specify `proration_date` when `billing_cycle_anchor=now`", param: "subscription_details[proration_date]" } } };
       return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: JSON.parse(JSON.stringify(this.preview)) };
+    }
+    if (method === "POST" && parts[2] === "invoices" && parts.length === 4) {
+      // An invoice's settings (auto_advance) changed.
+      const i = this.invoices.get(parts[3]);
+      if (i === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
+      const f = Object.fromEntries(form ?? []);
+      if (f.auto_advance !== undefined) i.auto_advance = f.auto_advance === "true";
+      return { status: 200, body: i };
+    }
+    if (method === "DELETE" && parts[2] === "invoices" && parts.length === 4) {
+      const i = this.invoices.get(parts[3]);
+      if (i === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
+      if (i.status !== "draft") return { status: 400, body: { error: { type: "invalid_request_error" } } };
+      this.invoices.delete(parts[3]);
+      return { status: 200, body: { id: parts[3], object: "invoice", deleted: true } };
     }
     if (method === "POST" && parts[2] === "subscriptions" && parts.length === 4) return this.changeSubscription(parts[3], form ?? [], key);
     if (method === "GET" && parts[2] === "invoices" && parts.length === 4) {
@@ -248,7 +275,8 @@ export class FakeStripe implements Stripe {
     }
     if (method === "GET" && path === "/v1/invoices") {
       const q = Object.fromEntries(form ?? []);
-      const data = [...this.invoices.values()].filter((i) => (q.subscription === undefined || i.subscription === q.subscription) && (q.status === undefined || i.status === q.status));
+      const after = q["created[gte]"] === undefined ? null : Number(q["created[gte]"]);
+      const data = [...this.invoices.values()].filter((i) => (q.subscription === undefined || i.subscription === q.subscription) && (q.status === undefined || i.status === q.status) && (after === null || Number(i.created ?? 0) >= after));
       return { status: 200, body: { object: "list", data, has_more: false, url: "/v1/invoices" } };
     }
     if (method === "POST" && parts[2] === "invoices" && parts[4] === "void") {
@@ -257,6 +285,11 @@ export class FakeStripe implements Stripe {
       if (i === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
       if (i.status !== "open" || this.voidRefused.has(i.id)) return { status: 400, body: { error: { type: "invalid_request_error" } } };
       i.status = "void";
+      const owner = this.subscriptions.get(i.subscription);
+      if (this.voidClearsPending && owner !== undefined && i.billing_reason === "subscription_update") {
+        owner.pending_update = null;
+        delete owner.pendingPrice;
+      }
       return { status: 200, body: i };
     }
     if (method === "GET" && parts[2] === "charges") {
@@ -269,17 +302,20 @@ export class FakeStripe implements Stripe {
   /** Plan 14: a change of a subscription's price, as Stripe makes it with pending_if_incomplete (see `change`). */
   private changeSubscription(id: string, form: StripeForm, key?: string): StripeAnswer {
     if (key !== undefined && this.changeByKey.has(key)) return this.changeByKey.get(key)!;
+    if (this.refuseChange) return { status: 400, body: { error: { type: "invalid_request_error", code: "parameter_invalid" } } };
     const s = this.subscriptions.get(id);
     if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
     const f = Object.fromEntries(form);
     const target = f["items[0][price]"];
+    // The anchor reset and a proration date together are refused on the preview (sandbox, 2026-12-10); taken to be so here too.
+    if (f.proration_date !== undefined && Object.keys(f).some((k) => k.startsWith("billing_cycle_anchor"))) return { status: 400, body: { error: { type: "invalid_request_error", param: "proration_date" } } };
     if (f["items[0][id]"] !== s.items.data[0].id || target === undefined) return { status: 400, body: { error: { type: "invalid_request_error", param: "items" } } };
     this.changesMade += 1;
     this.n += 1;
     const invoiceId = `in_1Change${this.n}aaaaaaaaaaaaaaaaaa`;
-    const due = Number(this.preview?.amount_due ?? 0) + (this.change === "more" ? 100 : 0);
+    const due = Number(this.preview?.amount_due ?? 0) + (this.change === "more" || this.change === "more_bank" ? 100 : 0);
     const now = Math.floor(this.clock() / 1000);
-    const invoice: Json = { id: invoiceId, object: "invoice", subscription: id, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
+    const invoice: Json = { id: invoiceId, object: "invoice", subscription: id, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", created: now, hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
     let answer: StripeAnswer;
     if (this.change === "paid" || this.change === "credit" || this.change === "more") {
       Object.assign(invoice, { status: "paid", amount_paid: due });
@@ -297,7 +333,7 @@ export class FakeStripe implements Stripe {
       s.pending_update = { expires_at: now + 23 * 3600, subscription_items: [{ id: s.items.data[0].id, price: target }] };
       s.pendingPrice = target;
       this.invoices.set(invoiceId, invoice);
-      const status = this.change === "bank" ? "requires_action" : "requires_payment_method";
+      const status = this.change === "bank" || this.change === "more_bank" ? "requires_action" : this.change === "processing" ? "processing" : "requires_payment_method";
       answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: { id: "pi_1Fake", status } } }] } } } };
     }
     if (key !== undefined) this.changeByKey.set(key, answer);

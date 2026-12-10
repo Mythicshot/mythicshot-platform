@@ -857,7 +857,7 @@ The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
 ### Changing plan: what the key needs
 
-A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the Account page (see [Changing plan](../README.md#changing-plan) in the README). For that the restricted key `STRIPE_API_KEY` also needs Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding the invoice of a change that was not paid; write includes read) and PaymentMethods: read (the card the confirmation step names; without it the step names no card). Without Invoices the preview fails and nothing is changed (`502 stripe_unavailable`). Set them in Stripe's dashboard, under Developers, API keys, on the restricted key, before the update.
+A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the Account page (see [Changing plan](../README.md#changing-plan) in the README). For that the restricted key `STRIPE_API_KEY` also needs Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding, deleting a draft of, or stopping the collection of the invoice of a change that was not paid; write includes read) and PaymentMethods: read (the card the change needs; without it no change is offered). PaymentIntents: read is likely needed too (the change reads its payment's status through an expanded payment intent): give it unless the sandbox trial shows it is not. Without Invoices the preview fails and nothing is changed (`502 stripe_unavailable`). Set them in Stripe's dashboard, under Developers, API keys, on the restricted key, before the update.
 
 **How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card.
 
