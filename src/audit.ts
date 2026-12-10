@@ -166,6 +166,13 @@ export const AUDIT_EVENTS = [
   // started. The detail names the action (`action`: subscription_cancel, checkout_expire, invoices_void, files_copy)
   // and who (`actor`, or `by`); its result row follows when the act's answer came.
   "action_started",
+  // Plan 14, changing plan (src/plan-change.ts): a subscriber confirmed a change, written with its taking in hand and
+  // before Stripe is asked to change anything (`plan`, `plan_was`, the amount due today and its currency, `again` for
+  // a confirmation sent again after a lost answer); and its outcome (`outcome`: changed, bank_approval, card_failed,
+  // refused, stripe_refused, no_answer, expired, paid_unapplied; with `plan`, `plan_was`, and `voided`, `void_due`,
+  // `bank` or `differs` where they apply), by the account, or by Stripe's notice under no account. Never a Stripe id.
+  "plan_change_requested",
+  "plan_change_outcome",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

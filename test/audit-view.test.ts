@@ -640,7 +640,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
     // Each event recorded under no account, as written down here by hand, apart from the table (rework round 7, Q8): a
     // signed-out person's three, the payment provider's eight, and the site for every other one; never one that names nobody.
     const VISITOR = ["viewer_link_sent", "viewer_signin", "signin_link_sent"];
-    const PROVIDER = ["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"];
+    const PROVIDER = ["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk", "plan_change_outcome"];
     const expected = (e: string) => (VISITOR.includes(e) ? "visitor" : PROVIDER.includes(e) ? "provider" : "server");
     let i = 0;
     for (const event of AUDIT_EVENTS) {
@@ -709,6 +709,9 @@ describe("rework round 1: the edits' rows and refusals", () => {
       ["viewer_link_sent", "none", null, "visitor", null, false, null],
       ["viewer_signin", "none", null, "visitor", null, false, null],
       ["signin_link_sent", "account", null, "visitor", "account", false, null],
+      // Changing plan (Plan 14): the account that confirmed it, and the outcome under it; an outcome from Stripe's notice under no account.
+      ...each(["plan_change_requested", "plan_change_outcome"], "account", null, "account", null, false, null),
+      ["plan_change_outcome", "none", null, "provider", null, false, null],
       // A notice from the payment provider.
       ...each(["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"], "none", null, "provider", null, false, null),
     ];

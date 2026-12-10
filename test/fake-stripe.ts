@@ -65,6 +65,8 @@ export const BILLING_ROUTE_KEYS = [
   "GET /billing/return",
   "GET /dash/billing-return.js",
   "GET /dash/billing.js",
+  "POST /api/v1/billing/plan-change/preview",
+  "POST /api/v1/billing/plan-change",
 ] as const;
 
 /** The Admin page's two routes that exist only with billing (src/admin-edit.ts): a plan given for free, and the trial's end. Admin routes: the one 404 for anyone else. */
@@ -148,6 +150,25 @@ export class FakeStripe implements Stripe {
   skewMs = 0;
   private byKey = new Map<string, StripeAnswer>();
   private n = 0;
+  /**
+   * Plan 14: Stripe's preview of a change (POST /v1/invoices/create_preview), as a test sets it (previewOf below); null
+   * answers 400, as Stripe refuses a preview it cannot make. Its answer is the object as set, so a test sees its own
+   * figures passed through.
+   */
+  preview: Json | null = null;
+  /**
+   * How a change of a subscription's price goes (POST /v1/subscriptions/<id>, payment_behavior=pending_if_incomplete):
+   * "paid" (the invoice paid at once, the price changed), "credit" (nothing due, the price changed), "bank" (a pending
+   * update, the invoice open, its payment intent requiring an action, Stripe's page for it), "fails" (a pending update,
+   * the invoice open, the payment intent requiring another payment method), "card_error" (402, with an open invoice of
+   * the change left behind, the worst Stripe could do), "more" (paid, for more than the preview said).
+   */
+  change: "paid" | "credit" | "bank" | "fails" | "card_error" | "more" = "paid";
+  /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
+  voidDown = false;
+  /** Changes made (a replayed idempotency key is no change). */
+  changesMade = 0;
+  private changeByKey = new Map<string, StripeAnswer>();
 
   async call(method: "GET" | "POST" | "DELETE", path: string, form?: StripeForm, key?: string): Promise<StripeAnswer> {
     const call: StripeCall = { method, path, form: form === undefined ? null : form.map(([k, v]) => [k, v] as [string, string]), key };
@@ -210,6 +231,14 @@ export class FakeStripe implements Stripe {
       const s = this.subscriptions.get(parts[3]);
       return s === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: s };
     }
+    if (method === "POST" && path === "/v1/invoices/create_preview") {
+      return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: JSON.parse(JSON.stringify(this.preview)) };
+    }
+    if (method === "POST" && parts[2] === "subscriptions" && parts.length === 4) return this.changeSubscription(parts[3], form ?? [], key);
+    if (method === "GET" && parts[2] === "invoices" && parts.length === 4) {
+      const i = this.invoices.get(parts[3]);
+      return i === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: i };
+    }
     if (method === "DELETE" && parts[2] === "subscriptions") {
       const s = this.subscriptions.get(parts[3]);
       if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
@@ -223,6 +252,7 @@ export class FakeStripe implements Stripe {
       return { status: 200, body: { object: "list", data, has_more: false, url: "/v1/invoices" } };
     }
     if (method === "POST" && parts[2] === "invoices" && parts[4] === "void") {
+      if (this.voidDown) return { status: 500, body: { error: { type: "api_error" } } };
       const i = this.invoices.get(parts[3]);
       if (i === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
       if (i.status !== "open" || this.voidRefused.has(i.id)) return { status: 400, body: { error: { type: "invalid_request_error" } } };
@@ -234,6 +264,75 @@ export class FakeStripe implements Stripe {
       return c === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: c };
     }
     return { status: 404, body: { error: { code: "resource_missing" } } };
+  }
+
+  /** Plan 14: a change of a subscription's price, as Stripe makes it with pending_if_incomplete (see `change`). */
+  private changeSubscription(id: string, form: StripeForm, key?: string): StripeAnswer {
+    if (key !== undefined && this.changeByKey.has(key)) return this.changeByKey.get(key)!;
+    const s = this.subscriptions.get(id);
+    if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
+    const f = Object.fromEntries(form);
+    const target = f["items[0][price]"];
+    if (f["items[0][id]"] !== s.items.data[0].id || target === undefined) return { status: 400, body: { error: { type: "invalid_request_error", param: "items" } } };
+    this.changesMade += 1;
+    this.n += 1;
+    const invoiceId = `in_1Change${this.n}aaaaaaaaaaaaaaaaaa`;
+    const due = Number(this.preview?.amount_due ?? 0) + (this.change === "more" ? 100 : 0);
+    const now = Math.floor(this.clock() / 1000);
+    const invoice: Json = { id: invoiceId, object: "invoice", subscription: id, billing_reason: "subscription_update", amount_due: due, amount_paid: 0, currency: "usd", status: "open", hosted_invoice_url: `https://invoice.stripe.com/i/acct_1Fake/test_${invoiceId}`, auto_advance: true };
+    let answer: StripeAnswer;
+    if (this.change === "paid" || this.change === "credit" || this.change === "more") {
+      Object.assign(invoice, { status: "paid", amount_paid: due });
+      this.applyPrice(s, target);
+      s.pending_update = null;
+      s.latest_invoice = invoiceId;
+      this.invoices.set(invoiceId, invoice);
+      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: { id: "pi_1Fake", status: "succeeded" } } }] } } } };
+    } else if (this.change === "card_error") {
+      s.pending_update = { expires_at: now + 23 * 3600, subscription_items: [{ id: s.items.data[0].id, price: target }] };
+      s.pendingPrice = target;
+      this.invoices.set(invoiceId, invoice);
+      answer = { status: 402, body: { error: { type: "card_error", code: "card_declined" } } };
+    } else {
+      s.pending_update = { expires_at: now + 23 * 3600, subscription_items: [{ id: s.items.data[0].id, price: target }] };
+      s.pendingPrice = target;
+      this.invoices.set(invoiceId, invoice);
+      const status = this.change === "bank" ? "requires_action" : "requires_payment_method";
+      answer = { status: 200, body: { ...JSON.parse(JSON.stringify(s)), latest_invoice: { ...invoice, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: { id: "pi_1Fake", status } } }] } } } };
+    }
+    if (key !== undefined) this.changeByKey.set(key, answer);
+    return answer;
+  }
+
+  private applyPrice(s: Json, price: string): void {
+    const yearly = price === YEARLY_PRICE || price === PERSONAL_PRICE;
+    s.items.data[0].price = priceObject(price);
+    s.items.data[0].current_period_end = Math.floor(this.clock() / 1000) + (yearly ? 365 : 31) * 86_400;
+  }
+
+  /** Plan 14: the bank approved and the subscriber paid the change's invoice on Stripe's page: Stripe applies the pending update. */
+  payInvoice(id: string): void {
+    const i = this.invoices.get(id)!;
+    i.status = "paid";
+    i.amount_paid = i.amount_due;
+    const s = this.subscriptions.get(i.subscription);
+    if (s !== undefined && s.pending_update !== null && s.pending_update !== undefined) {
+      this.applyPrice(s, s.pendingPrice);
+      s.pending_update = null;
+      delete s.pendingPrice;
+    }
+  }
+
+  /** Plan 14: Stripe's pending update lapsed (about 23 hours): discarded, the subscription as it was; its invoice left open (the worst case). */
+  lapsePending(sub: string): void {
+    const s = this.subscriptions.get(sub)!;
+    s.pending_update = null;
+    delete s.pendingPrice;
+  }
+
+  /** Plan 14: the subscription's default payment method, a card, expanded as Stripe gives it. */
+  card(sub: string, brand: string, last4: string): void {
+    this.subscriptions.get(sub)!.default_payment_method = { id: REAL.paymentMethod, object: "payment_method", type: "card", card: { brand, display_brand: brand, last4, exp_month: 12, exp_year: 2030 } };
   }
 
   /** Puts a subscription as Stripe would answer it. Times in seconds, as Stripe gives them. */
@@ -252,6 +351,8 @@ export class FakeStripe implements Stripe {
       automatic_tax: { enabled: true, liability: { type: "stripe" } },
       billing_mode: { type: "flexible" },
       latest_invoice: REAL.invoice,
+      pending_update: null,
+      default_payment_method: null,
       // With `price` (0.1.76) the item names its price, as Stripe's does: an object (or its id, to check both are read).
       items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: priceObject(more.price) }) }] },
     });
@@ -298,6 +399,31 @@ function priceObject(price: string | { id: string } | { id: string; interval: "m
   }
   const amount = price === BILLING.priceId ? 700 : price === YEARLY_PRICE ? 7000 : price === PERSONAL_PRICE ? 3600 : undefined;
   return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount, product: price === PERSONAL_PRICE ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
+}
+
+/**
+ * Plan 14: a preview of a change as Stripe's create_preview answers it (API 2026-04-22.dahlia): the new plan's line
+ * for `price` over its period, a credit line for the unused part of `from`, the amount due, the total, the starting
+ * balance and, when given, tax. Times in seconds.
+ */
+export function previewOf(o: { price: string; from: string; plus: number; minus: number; due: number; total?: number; start: number; end: number; startingBalance?: number; tax?: number; extraLine?: Json }): Json {
+  const total = o.total ?? o.plus - o.minus + (o.tax ?? 0);
+  const lines: Json[] = [
+    { id: "il_tmp_unused", object: "line_item", amount: -o.minus, currency: "usd", description: "Unused time", period: { start: o.start, end: o.start + 100 }, parent: { type: "subscription_item_details", subscription_item_details: { proration: true, subscription_item: "si_TfftB3cKAPe0Zr" } }, pricing: { type: "price_details", price_details: { price: o.from, product: PERSONAL_PRODUCT } } },
+    { id: "il_tmp_new", object: "line_item", amount: o.plus, currency: "usd", description: "New plan", period: { start: o.start, end: o.end }, parent: { type: "subscription_item_details", subscription_item_details: { proration: false, subscription_item: "si_TfftB3cKAPe0Zr" } }, pricing: { type: "price_details", price_details: { price: o.price, product: ESSENTIALS_PRODUCT } } },
+  ];
+  if (o.extraLine !== undefined) lines.push(o.extraLine);
+  return {
+    object: "invoice",
+    currency: "usd",
+    amount_due: o.due,
+    total,
+    subtotal: o.plus - o.minus,
+    starting_balance: o.startingBalance ?? 0,
+    ending_balance: null,
+    total_taxes: o.tax === undefined ? [] : [{ amount: o.tax, tax_behavior: "exclusive" }],
+    lines: { object: "list", data: lines, has_more: false },
+  };
 }
 
 /** Deps with billing on and a fresh fake Stripe. */

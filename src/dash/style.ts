@@ -506,6 +506,18 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .billing-strip-text { flex: 1 1 300px; min-width: 0; }
 .billing-strip .btn { flex: 0 0 auto; }
 .billing-strip .message { flex: 1 1 100%; margin: 0; }
+/* Change plan (Plan 14, the approved mockup): the box of plans, its confirmation step's lines (the total last, larger) and its note. */
+.pc-box { max-width: 520px; max-height: 100%; overflow-y: auto; }
+.pc-opts .tag { margin-left: 6px; }
+.pc-lines { margin: 4px 0 10px; }
+.pc-lines div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--border); font-size: 15px; }
+.pc-lines div:first-child { border-top: 0; }
+.pc-lines dt { color: var(--text-muted); }
+.pc-lines dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.pc-lines .total { border-top: 2px solid var(--border-strong); }
+.pc-lines .total dt { color: var(--text); font-weight: 700; }
+.pc-lines .total dd { font-size: 18px; font-weight: 800; }
+.pc-note { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--caution-border); border-radius: var(--radius-md); background: var(--caution-tint); color: var(--caution-text); font-size: 14px; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
 /* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
 .checkout.mounted { width: 100%; max-width: 480px; margin-block: 16px; margin-inline: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }

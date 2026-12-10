@@ -855,6 +855,12 @@ The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 > [!WARNING]
 > Upgrading to this version: give `STRIPE_API_KEY` Prices: read first, or nothing is sold after the update (the log says `billing: STRIPE_API_KEY may not read prices`).
 
+### Changing plan: what the key needs
+
+A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the Account page (see [Changing plan](../README.md#changing-plan) in the README). For that the restricted key `STRIPE_API_KEY` also needs Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding the invoice of a change that was not paid; write includes read) and PaymentMethods: read (the card the confirmation step names; without it the step names no card). Without Invoices the preview fails and nothing is changed (`502 stripe_unavailable`). Set them in Stripe's dashboard, under Developers, API keys, on the restricted key, before the update.
+
+**How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card.
+
 ### Give a price its lookup key
 
 1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.

@@ -161,6 +161,8 @@ export const LIMITS_BILLING = {
   portal: { bucket: "billing_portal", windowMs: 3_600_000, most: 30 },
   checkoutState: { bucket: "billing_checkout_state", windowMs: 3_600_000, most: 60 },
   state: { bucket: "billing_state", windowMs: 3_600_000, most: 600 },
+  // Plan 14: a plan change's preview and its confirmation (src/plan-change.ts), each counted, each asking Stripe a few times.
+  planChange: { bucket: "billing_plan_change", windowMs: 3_600_000, most: 30 },
 } as const satisfies Record<string, Limit>;
 
 /**

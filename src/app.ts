@@ -34,6 +34,7 @@ import { sharePageRoutes } from "./media-page.ts";
 import type { Deps } from "./ports.ts";
 import { pageRoutes } from "./page.ts";
 import { pageRoutesForAccounts } from "./pages.ts";
+import { planChangeRoutes } from "./plan-change.ts";
 import { publishRoutes } from "./publish.ts";
 import { restrictedAnswer, restrictedRoutes } from "./restricted.ts";
 import { setupRoutes } from "./setup.ts";
@@ -104,6 +105,8 @@ export function createApp(deps: Deps): Hono {
   termsRoutes(app, deps);
   // Only with the three Stripe settings: without them no billing route exists.
   billingRoutes(app, deps);
+  // Changing plan (Plan 14, src/plan-change.ts): with the Stripe settings only, as billing's own routes.
+  planChangeRoutes(app, deps);
   pageRoutesForAccounts(app, deps);
   dashRoutes(app, deps);
   // The clip editor's page, files and worker (src/dash/clip-routes.ts).

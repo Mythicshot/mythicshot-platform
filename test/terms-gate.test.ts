@@ -252,6 +252,8 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/billing": held("GET", "/api/v1/billing"),
   "POST /api/v1/billing/checkout": held("POST", "/api/v1/billing/checkout"),
   "POST /api/v1/billing/portal": held("POST", "/api/v1/billing/portal"),
+  "POST /api/v1/billing/plan-change/preview": held("POST", "/api/v1/billing/plan-change/preview", { plan: "yearly" }),
+  "POST /api/v1/billing/plan-change": held("POST", "/api/v1/billing/plan-change", { token: "0".repeat(32) }),
   "POST /api/v1/billing/webhook": none("POST", "/api/v1/billing/webhook", { id: "evt_x" }),
   "GET /billing/subscribe": page("/billing/subscribe"),
   "GET /dash/billing-subscribe.js": page("/dash/billing-subscribe.js"),
@@ -442,7 +444,8 @@ describe("before the account agrees to the site's terms", () => {
     // 86: a clip's own file for the clip editor (src/media-file.ts).
     // 91: one workspace on the Admin page (src/admin-edit.ts): its read, its rename, its account's username, and with billing its plan and trial end.
     // 93: the audit record's read and its CSV file (src/audit-view.ts).
-    expect(heldKeys.length).toBe(93);
+    // 95: changing plan's preview and confirmation (src/plan-change.ts, Plan 14), with billing.
+    expect(heldKeys.length).toBe(95);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

@@ -43,6 +43,7 @@
 // state's `price`, migration 0045); before a read-back stored it, its plan and period. Every sentence beyond the mockup's and the plan's constants is
 // marked UNAPPROVED wording.
 import { PERSONAL_PLAN_NAME, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "../billing-rules.ts";
+import { PLAN_CHANGE_UNAPPROVED, PLAN_CHANGE_WORDS, TARGET_NAMES } from "../plan-change-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -272,6 +273,284 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }`;
 
 /**
+ * The box of plans' words for the plans on sale (Plan 14): each plan's name, and its note with the price Stripe gives
+ * ("$36 a year. 1 GB."); the yearly plan's note says its free months (the approved ", two months free" for two).
+ */
+function changeBoxWords(offer: Offer) {
+  const w = PLAN_CHANGE_WORDS;
+  const free = offer.monthsFree === undefined ? "" : offer.monthsFree === 2 ? w.twoMonthsFree : PLAN_CHANGE_UNAPPROVED.monthsFree(offer.monthsFree);
+  return {
+    w,
+    essentials: PLAN_NAME,
+    waiting: PLAN_CHANGE_UNAPPROVED.waiting,
+    amountChanged: PLAN_CHANGE_UNAPPROVED.amountChanged,
+    names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
+    notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
+  };
+}
+
+/**
+ * Change plan (Plan 14, the approved mockup): the Billing card's button for the moves the state answer offers
+ * (`change_plan`), and its box, made with createElement and textContent only. The box of plans with the current one
+ * marked; Continue asks POST /api/v1/billing/plan-change/preview and shows Stripe's figures in the confirmation step;
+ * its button asks POST /api/v1/billing/plan-change with the preview's token. Changed: the card says so once Stripe's
+ * notice moved the plan (GET /api/v1/billing, a few times); the bank: the step for finishing the payment on Stripe's
+ * page (only an https://invoice.stripe.com/ address); the card refused: the failed payment. A preview out of date or
+ * whose amount changed is asked again and shown with a note. Only the moves of this build exist: the scheduled change
+ * and its undo are later steps (the mockup's #bc-sched), added beside these.
+ */
+const PLAN_CHANGE_PART = `
+  // ---- Change plan (Plan 14) ----
+  var ORDER = ["personal", "monthly", "yearly"];
+  // The moves this page offers: the server's that the box can state, for a subscriber to Mythicshot Personal.
+  function changeMoves(s) {
+    if (CHANGE === null || !Array.isArray(s.change_plan) || s.plan !== W.personalName) return [];
+    return s.change_plan.filter(function (p) { return (p === "monthly" || p === "yearly") && typeof CHANGE.notes[p] === "string"; });
+  }
+  function two() {
+    var d = el("div", "two");
+    for (var i = 0; i < arguments.length; i++) d.appendChild(arguments[i]);
+    return d;
+  }
+  function button(cls, text, id) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    if (id) b.id = id;
+    return b;
+  }
+  function screenOk(d) {
+    if (d === null || typeof d !== "object" || typeof d.token !== "string" || typeof d.title !== "string" || typeof d.foot !== "string" || typeof d.go !== "string") return false;
+    if (!Array.isArray(d.lines) || !Array.isArray(d.total) || typeof d.total[0] !== "string" || typeof d.total[1] !== "string") return false;
+    return d.lines.every(function (l) { return Array.isArray(l) && typeof l[0] === "string" && typeof l[1] === "string"; });
+  }
+  var box = null;
+  function closeBox() {
+    if (box === null) return;
+    var b = box;
+    box = null;
+    if (b.el.parentNode !== null) b.el.parentNode.removeChild(b.el);
+    if (b.opener !== null && typeof b.opener.focus === "function") b.opener.focus();
+  }
+  function changeButton(moves, line) {
+    var b = button("btn", CHANGE.w.change, "bc-change");
+    b.addEventListener("click", function () { openBox(moves, line, b); });
+    return b;
+  }
+  // After Stripe changed the price: the plan moves when its notice comes; the card is drawn again then.
+  function waitForPlan(plan, line) {
+    var interval = plan === "yearly" ? "year" : "month";
+    var tries = 0;
+    function say(l, t) {
+      if (l === null || l === undefined) return;
+      l.textContent = t;
+      l.hidden = false;
+    }
+    say(line, CHANGE.waiting);
+    function look() {
+      tries += 1;
+      Dash.api("GET", "/api/v1/billing").then(function (res) {
+        var s = res.data;
+        if (res.status === 200 && s !== null && typeof s === "object" && s.plan === CHANGE.essentials && s.interval === interval && (s.state === "subscribed" || s.state === "past_due")) {
+          say(card(s), CHANGE.w.nowIs + CHANGE.names[plan] + CHANGE.w.stop);
+          return;
+        }
+        if (tries < 15) setTimeout(look, 2000);
+      }, function () {
+        if (tries < 15) setTimeout(look, 2000);
+      });
+    }
+    setTimeout(look, 1000);
+  }
+  function openBox(moves, line, opener) {
+    closeBox();
+    var current = "personal";
+    var chosen = null;
+    var token = null;
+    var busy = false;
+    var bankUrl = null;
+    var back = el("div", "backdrop");
+    back.id = "pc-dialog";
+    var dlg = el("div", "dialog pc-box");
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+    dlg.setAttribute("aria-labelledby", "pc-title");
+    back.appendChild(dlg);
+    // The box of plans, the current one marked.
+    var pick = el("div");
+    pick.id = "pc-pick";
+    var h = el("h2", "", CHANGE.w.title);
+    h.id = "pc-title";
+    h.tabIndex = -1;
+    pick.appendChild(h);
+    var fs = el("fieldset", "opts pc-opts");
+    fs.appendChild(el("legend", "field-label", CHANGE.w.legend));
+    var next = button("btn", CHANGE.w.next, "pc-next");
+    next.disabled = true;
+    ORDER.forEach(function (p) {
+      if (p !== current && moves.indexOf(p) < 0) return;
+      var label = el("label", "opt");
+      var input = el("input");
+      input.type = "radio";
+      input.name = "plan";
+      input.value = p;
+      input.checked = p === current;
+      input.addEventListener("change", function () {
+        chosen = p;
+        next.disabled = p === current;
+      });
+      var text = el("span", "opt-text");
+      var name = el("span", "opt-name", CHANGE.names[p]);
+      if (p === current) {
+        name.appendChild(document.createTextNode(" "));
+        name.appendChild(el("span", "tag", CHANGE.w.current));
+      }
+      text.appendChild(name);
+      text.appendChild(el("span", "opt-d", CHANGE.notes[p]));
+      label.appendChild(input);
+      label.appendChild(text);
+      fs.appendChild(label);
+    });
+    pick.appendChild(fs);
+    pick.appendChild(el("p", "hint", CHANGE.w.hint));
+    var cancel = button("btn quiet", CHANGE.w.cancel);
+    cancel.addEventListener("click", closeBox);
+    pick.appendChild(two(cancel, next));
+    // The confirmation step: Stripe's figures, as the server words them.
+    var conf = el("div");
+    conf.id = "pc-confirm";
+    var ct = el("h2");
+    ct.id = "pc-c-title";
+    ct.tabIndex = -1;
+    var dl = el("dl", "pc-lines");
+    dl.id = "pc-lines";
+    var warn = el("p", "pc-note");
+    warn.id = "pc-warn";
+    warn.hidden = true;
+    var foot = el("p", "hint");
+    foot.id = "pc-foot";
+    var backButton = button("btn quiet", CHANGE.w.back, "pc-back");
+    var go = button("btn", "", "pc-go");
+    conf.appendChild(ct);
+    conf.appendChild(dl);
+    conf.appendChild(warn);
+    conf.appendChild(foot);
+    conf.appendChild(two(backButton, go));
+    // Finishing the payment at Stripe.
+    var bank = el("div");
+    bank.id = "pc-bank";
+    var bh = el("h2", "", CHANGE.w.bankTitle);
+    bh.tabIndex = -1;
+    bank.appendChild(bh);
+    bank.appendChild(el("p", "sub", CHANGE.w.bankText));
+    var notNow = button("btn quiet", CHANGE.w.notNow);
+    notNow.addEventListener("click", closeBox);
+    var toStripe = button("btn", CHANGE.w.goToStripe, "pc-stripe");
+    toStripe.addEventListener("click", function () {
+      if (typeof bankUrl === "string" && bankUrl.indexOf("https://invoice.stripe.com/") === 0) location.assign(bankUrl);
+    });
+    bank.appendChild(two(notNow, toStripe));
+    // The failed payment.
+    var failed = el("div");
+    failed.id = "pc-failed";
+    var fh = el("h2", "", CHANGE.w.failedTitle);
+    fh.tabIndex = -1;
+    failed.appendChild(fh);
+    failed.appendChild(el("p", "sub", CHANGE.w.failedText));
+    var closeButton = button("btn quiet", CHANGE.w.close);
+    closeButton.addEventListener("click", closeBox);
+    failed.appendChild(two(closeButton));
+    var panes = [pick, conf, bank, failed];
+    panes.forEach(function (x) { dlg.appendChild(x); });
+    var said = message();
+    said.id = "pc-message";
+    dlg.appendChild(said);
+    function pane(p, focus) {
+      panes.forEach(function (x) { x.hidden = x !== p; });
+      said.hidden = true;
+      focus.focus();
+    }
+    function fail(res) {
+      said.textContent = Dash.failure(res);
+      said.hidden = false;
+    }
+    function toBank(url) {
+      bankUrl = url;
+      pane(bank, bh);
+    }
+    function show(d, changed) {
+      token = d.token;
+      ct.textContent = d.title;
+      dl.textContent = "";
+      d.lines.concat([d.total]).forEach(function (l, i, all) {
+        var div = el("div", i === all.length - 1 ? "total" : "");
+        div.appendChild(el("dt", "", l[0]));
+        div.appendChild(el("dd", "", l[1]));
+        dl.appendChild(div);
+      });
+      warn.textContent = changed ? CHANGE.amountChanged : "";
+      warn.hidden = !changed;
+      foot.textContent = d.foot;
+      go.textContent = d.go;
+      go.disabled = false;
+      backButton.disabled = false;
+      pane(conf, ct);
+    }
+    function preview(changed) {
+      if (busy || chosen === null) return;
+      busy = true;
+      next.disabled = true;
+      go.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change/preview", { plan: chosen }).then(function (res) {
+        busy = false;
+        next.disabled = chosen === null || chosen === current;
+        var d = res.data;
+        if (res.status === 200 && screenOk(d)) { show(d, changed); return; }
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "payment_pending" && typeof d.url === "string") { toBank(d.url); return; }
+        go.disabled = false;
+        fail(res);
+      }, function () {
+        busy = false;
+        next.disabled = false;
+        go.disabled = false;
+        fail(null);
+      });
+    }
+    next.addEventListener("click", function () { if (chosen !== current) preview(false); });
+    backButton.addEventListener("click", function () { pane(pick, h); });
+    go.addEventListener("click", function () {
+      if (busy || token === null) return;
+      busy = true;
+      go.disabled = true;
+      backButton.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change", { token: token }).then(function (res) {
+        busy = false;
+        var d = res.data;
+        var error = d !== null && typeof d === "object" ? d.error : null;
+        var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
+        if (outcome === "changed" && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line); return; }
+        if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
+        if (outcome === "failed") { pane(failed, fh); return; }
+        // Out of date, or the amount changed: the new figures, with the note.
+        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(true); return; }
+        go.disabled = false;
+        backButton.disabled = false;
+        fail(res);
+      }, function () {
+        busy = false;
+        go.disabled = false;
+        backButton.disabled = false;
+        fail(null);
+      });
+    });
+    back.addEventListener("keydown", function (e) { if (e.key === "Escape") closeBox(); });
+    box = { el: back, opener: opener };
+    pane(pick, h);
+    document.body.appendChild(back);
+    h.focus();
+  }
+`;
+
+/**
  * The billing script, made per request from the plans on sale (`offer`, null when the prices are
  * not known right now): the trial's sentence names their prices (trialTextOf). The plan's title
  * follows the answer's `plan` and `interval` on every site, so a Personal or yearly subscription
@@ -279,6 +558,8 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
  */
 export function billingScript(offer: Offer | null): string {
   const words = { ...WORDS, trialText: trialTextOf(offer), personalName: PERSONAL_PLAN_NAME };
+  // Plan 14: the box of plans, with each plan's price as Stripe gives it (none while the prices are not known: no box).
+  const change = offer === null || offer.personal === undefined ? null : changeBoxWords(offer);
   // A subscription's title names its plan and what it pays (the state's `price`, from Stripe's read-back: "Mythicshot Essentials, $70 a year"); before a read-back stored it, its plan and period.
   const planTitle = 'typeof s.price === "string" && typeof s.plan === "string" ? s.plan + ", " + s.price : s.plan === W.personalName ? W.planTitlePersonal : s.interval === "year" ? W.planTitleYearly : W.planTitle';
   return `(function () {
@@ -289,6 +570,7 @@ export function billingScript(offer: Offer | null): string {
   var GONE = ${JSON.stringify(CONTENT_REMOVED_WORDS)};
   var FREE = ${JSON.stringify(FREE_PLAN_WORDS)};
   var FREE_NOTICE_DAYS = ${FREE_PLAN_NOTICE_DAYS};
+  var CHANGE = ${JSON.stringify(change)};
   // A free plan's last free day from its stored end, the one convention the card uses while it runs and once it
   // ended, as the warning mail does (Alex's approved wording): the day of the moment just before the end.
   function lastFree(end) { return end - 1; }
@@ -438,6 +720,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     var details = $("h-details");
     var after = details !== null ? details.parentNode : null;
     if (after === null || after.parentNode === null) return;
+    // Drawn again after a plan change: the card of before goes.
+    var was = $("billing-card");
+    if (was !== null && was.parentNode !== null) was.parentNode.removeChild(was);
     var c = el("div", "card billing-card");
     c.id = "billing-card";
     var line = message();
@@ -464,6 +749,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(row(W.nextPayment, dateOf(s.next_payment_at)));
       c.appendChild(row(W.soldBy, W.link));
       c.appendChild(el("p", "hint", W.subscribedText));
+      // Plan 14: Change plan, only for the moves the server offers this workspace now and the box can state.
+      var moves = changeMoves(s);
+      if (moves.length > 0) acts.appendChild(changeButton(moves, line));
       if (s.manage === true) acts.appendChild(manageButton(line));
     } else if (s.state === "granted") {
       // A plan given for free: nothing to pay, never who gave it; Subscribe only from 14 days before its end.
@@ -500,8 +788,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     c.appendChild(line);
     c.appendChild(acts);
     after.parentNode.insertBefore(c, after.nextSibling);
+    return line;
   }
-
+${PLAN_CHANGE_PART}
   // The two billing pages draw their own content.
   if (location.pathname === "${SUBSCRIBE_PATH}" || location.pathname === "${RETURN_PATH}") return;
   Dash.api("GET", "/api/v1/billing").then(function (res) {

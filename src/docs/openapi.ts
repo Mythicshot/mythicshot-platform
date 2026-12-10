@@ -147,6 +147,8 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "POST /api/v1/billing/checkout": "billing's own request from the dashboard's Subscribe page; a session alone, and it exists only on a site with the Stripe settings",
   "POST /api/v1/billing/portal": "billing's own request from the dashboard's Manage subscription button; a session alone, and it exists only on a site with the Stripe settings",
   "POST /api/v1/billing/webhook": "the address Stripe sends its signed notices to; nothing else may call it, and it exists only on a site with the Stripe settings",
+  "POST /api/v1/billing/plan-change/preview": "billing's own request from the Billing card's Change plan box: Stripe's preview of moving a Mythicshot Personal subscription to Mythicshot Essentials, yearly or monthly, with the amount charged today; a session alone, and it exists only on a site with the Stripe settings",
+  "POST /api/v1/billing/plan-change": "billing's own request confirming that preview, by the token it answered: the price changes on the existing subscription at Stripe, and the plan follows Stripe's signed notice; a session alone, and it exists only on a site with the Stripe settings",
   "GET /billing/subscribe": "the dashboard's Subscribe page, for people in a browser, only on a site with the Stripe settings",
   "GET /dash/billing-subscribe.js": "the Subscribe page's own script",
   "GET /billing/return": "the page Stripe sends a person back to after the checkout, only on a site with the Stripe settings",

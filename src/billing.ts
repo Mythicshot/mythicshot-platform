@@ -82,7 +82,8 @@ import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
-import { isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { movesOffered, settleAfterNotice } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -133,12 +134,12 @@ export const SUBSCRIPTION_ENDED = {
 } as const;
 
 /** What a dashboard route answers when Stripe did not answer as it should. Nothing was changed. */
-function stripeUnavailable(): Response {
+export function stripeUnavailable(): Response {
   return apiError(502, "stripe_unavailable", "the payment service did not answer; nothing was changed, try again in a moment");
 }
 
 /** The 429 of the routes that ask Stripe, with the time until the count starts again. */
-function tooMany(retryAfterSeconds: number): Response {
+export function tooMany(retryAfterSeconds: number): Response {
   const r = apiError(429, "rate_limited", "too many requests to the payment service from this workspace; try again later");
   r.headers.set("retry-after", String(retryAfterSeconds));
   return r;
@@ -172,6 +173,11 @@ function paidIn(row: BillingRow): PaidRow | null {
   return "price_id" in row ? (row as unknown as PaidRow) : null;
 }
 
+/** What a billing row read by billingRowOf says its subscriber pays (NO_PAID on a database before migration 0045): for src/plan-change.ts. */
+export function paidOfRow(row: BillingRow): PaidRow {
+  return paidIn(row) ?? NO_PAID;
+}
+
 /**
  * The price the Subscribe page showed for a checkout of this workspace, and the plan it was made for
  * (one call); null for none, and on a database migration 0045 has not reached (nothing shown was kept).
@@ -201,7 +207,7 @@ async function paidRowOf(deps: Deps, workspaceId: string): Promise<PaidRow> {
 }
 
 /** The billing row of one workspace, with what its subscriber pays, in one call. */
-async function billingRowOf(deps: Deps, workspaceId: string): Promise<BillingRow | null> {
+export async function billingRowOf(deps: Deps, workspaceId: string): Promise<BillingRow | null> {
   return firstBilled<BillingRow>(deps, (c) => `SELECT ${c} FROM workspace WHERE workspace.id = ?`, [workspaceId]);
 }
 
@@ -408,7 +414,7 @@ function fieldRefused(b: Obj, id: string): string {
   return "status";
 }
 
-function subscriptionOf(b: Obj, id: string): Subscription | null {
+export function subscriptionOf(b: Obj, id: string): Subscription | null {
   const customer = idOf(b.customer, "customer");
   const status = b.status;
   if (b.id !== id || customer === null || typeof status !== "string" || !(STRIPE_STATUSES as readonly string[]).includes(status)) return null;
@@ -730,7 +736,7 @@ async function heal(deps: Deps, row: BillingRow): Promise<BillingRow | null> {
  * HEAL_EVERY_MS per workspace. In between, the last try's outcome stands: unconfirmed is
  * read-only for writes, confirmed is trusted.
  */
-async function trusted(deps: Deps, row: BillingRow, onHeal?: () => void): Promise<{ row: BillingRow; standing: Standing }> {
+export async function trusted(deps: Deps, row: BillingRow, onHeal?: () => void): Promise<{ row: BillingRow; standing: Standing }> {
   const now = deps.now();
   const standing = standingOf(row, now);
   if (standing.kind !== "subscribed" || !standing.stale) return { row, standing };
@@ -1022,7 +1028,7 @@ export function billingAddressProblem(config: Parameters<typeof linkOrigin>[0] &
 }
 
 /** True for an https address on exactly this host: what Stripe answers as a page to send a person to. */
-function stripePage(url: unknown, host: string): url is string {
+export function stripePage(url: unknown, host: string): url is string {
   if (typeof url !== "string" || url.length > 2048) return false;
   try {
     const u = new URL(url);
@@ -1059,7 +1065,7 @@ function clientSecret(v: unknown): v is string {
  * the value. One audit row, a billing problem for the admin, so a refused real answer is never
  * only "the payment service did not answer". A failure to record changes nothing.
  */
-async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null): Promise<void> {
+export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null): Promise<void> {
   try {
     await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field } })]);
   } catch {
@@ -1336,7 +1342,10 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     // Stripe (the dashboard asks it on every page); stale or none kept, they are read after it.
     const several = plansKnown(deps.config.billing!).length > 1;
     refreshSoon(deps);
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), checkout });
+    // Plan 14: the plans the Billing card's "Change plan" may move to now, from the prices kept (never waiting on
+    // Stripe); the key only when there is one, so every other answer is the one of before, key for key.
+    const moves = movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!));
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), checkout });
   });
 
   /**
@@ -1656,7 +1665,11 @@ async function readBackOwn(deps: Deps, eventId: string, row: BillingRow, audit: 
   if (sub === null) return recordOnly(deps, eventId, audit);
   // The customer Stripe names must be the one on record: anything else changes nothing.
   if (row.customer !== null && sub.customer !== row.customer) return recordOnly(deps, eventId, mismatch(deps, row.id, "customer_differs"));
-  return answerFor(deps, eventId, row, await storeSubscription(deps, eventId, row, sub, null, audit));
+  const stored = await storeSubscription(deps, eventId, row, sub, null, audit);
+  // Plan 14: a plan change in hand is settled with what Stripe now says (the bank approved it, or its pending update
+  // lapsed and its invoice is voided). Never throws and never changes this answer.
+  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, sub.price);
+  return answerFor(deps, eventId, row, stored);
 }
 
 const ACTED = [
@@ -1946,10 +1959,14 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
 /**
  * The audit rows that are billing problems: a paid checkout no workspace stored, a second paid
  * subscription of one workspace, and a paid checkout that named a workspace's checkout but not
- * its reference or its customer (customer_taken, customer_differs, reference_differs). Each is
+ * its reference or its customer (customer_taken, customer_differs, reference_differs); and (Plan 14) a
+ * plan change's invoice paid without the change, or for more than was confirmed. Each is
  * money taken without access, for the admin to look at in Stripe.
  */
-const PROBLEM = "(event IN ('billing_checkout_unmatched', 'billing_second_subscription', 'billing_answer_refused', 'billing_removal_stopped', 'billing_checkout_paid_unlinked', 'billing_price_mismatch') OR (event = 'billing_checkout_mismatch' AND json_extract(detail, '$.paid') = 1))";
+const PROBLEM =
+  "(event IN ('billing_checkout_unmatched', 'billing_second_subscription', 'billing_answer_refused', 'billing_removal_stopped', 'billing_checkout_paid_unlinked', 'billing_price_mismatch') OR (event = 'billing_checkout_mismatch' AND json_extract(detail, '$.paid') = 1)" +
+  // Plan 14: a plan change's invoice paid without Stripe changing the price, or for more than was confirmed.
+  " OR (event = 'plan_change_outcome' AND (json_extract(detail, '$.outcome') = 'paid_unapplied' OR json_extract(detail, '$.differs') = 1)))";
 
 /** The billing problems the site's admin should look at: the count, and the newest rows (event, workspace, time). */
 export async function billingProblems(deps: Deps): Promise<{ count: number; recent: { event: string; workspace_id: string | null; at: number }[] }> {
