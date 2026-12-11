@@ -720,15 +720,15 @@ export const PLAN_CHANGES_UNREAD = "billing: the billing sweep could not read th
 /** How many open plan changes one sweep settles at most. */
 export const PLAN_CHANGES_PER_RUN = 10;
 
-/**
- * The billing sweep's own step for plan changes (Plan 14, S2): every workspace whose change is open (oldest first),
- * whatever its subscription's state and whenever its price was last compared, is settled from Stripe's facts
- * (settleAfterNotice, which reads the change's own subscription), each only within `room`; then decided changes older
- * than DECIDED_KEEP_MS are cleared (P3). Each act is on the row it read alone. "stopped" when the room ran out. Nothing
- * on a database before migration 0051. Not in a dry run (the caller's).
- */
 /** The most move-down claims one monitor run settles (sandbox fixes rework 5). */
 export const DOWN_CLAIMS_PER_RUN = 5;
+
+/** A stuck claim (for a person already) is looked at again by the monitor no more often than this (rework 6 item 7); the sweep keeps its own cadence. */
+export const DOWN_STUCK_LOOK_MS = 6 * 60 * 60 * 1000;
+
+/** The monitor's line when the move-down claims could not be read or settled this run. Fixed text, operator log. */
+// Approved wording (Ember for Alex, 11 Dec 2026)
+export const DOWN_CLAIMS_UNREAD = "monitor: the move-down claims could not be read, so none was settled this run.";
 
 /**
  * The move down's stale claims (down_scheduling, down_releasing: a confirmation or an undo whose answer was lost, or a
@@ -736,14 +736,17 @@ export const DOWN_CLAIMS_PER_RUN = 5;
  * on both targets where the billing sweep runs at most every 6 hours. Only those records, whose claim is stale, the
  * oldest looked at first, DOWN_CLAIMS_PER_RUN at most, each within `room` (DOWN_SETTLE_CALLS), through the same
  * settling as the sweep (settleAfterNotice, by the sweep: the server's id, `by` billing_sweep). Nothing with billing
- * off or no Stripe client; one query and no Stripe call when there is none. Never throws (one fixed line). How many it
- * settled or looked at.
+ * off, billing's address problem (the sweep left out on the Worker) or no Stripe client; one query and no Stripe call
+ * when there is none. A stuck claim only once DOWN_STUCK_LOOK_MS after its last look. The caller runs it last, after
+ * its own work, and only while the billing sweep is not paused (rework 6). Never throws (one fixed line of its own).
+ * How many it settled or looked at.
  */
 export async function settleDownClaims(deps: Deps, room: (cost: number) => boolean): Promise<number> {
-  if (!billingConfigured(deps.config) || deps.stripe === undefined) return 0;
+  if (!billingConfigured(deps.config) || billingAddressProblem(deps.config) !== null || deps.stripe === undefined) return 0;
   try {
     if (!room(1)) return 0;
-    const ids = await deps.db.all<{ id: string }>(DOWN_CLAIMS_SQL, [deps.now() - DOWN_CLAIM_STALE_MS, DOWN_CLAIMS_PER_RUN]);
+    const now = deps.now();
+    const ids = await deps.db.all<{ id: string }>(DOWN_CLAIMS_SQL, [now - DOWN_CLAIM_STALE_MS, now - DOWN_STUCK_LOOK_MS, DOWN_CLAIMS_PER_RUN]);
     let n = 0;
     for (const { id } of ids) {
       const r = await settleAfterNotice(deps, id, (sub, d) => subscriptionFacts(d, sub), "sweep", room);
@@ -753,11 +756,18 @@ export async function settleDownClaims(deps: Deps, room: (cost: number) => boole
     return n;
   } catch (err) {
     if (isBeforePlanChange(err)) return 0;
-    console.error(PLAN_CHANGES_UNREAD);
+    console.error(DOWN_CLAIMS_UNREAD);
     return 0;
   }
 }
 
+/**
+ * The billing sweep's own step for plan changes (Plan 14, S2): every workspace whose change is open (oldest first),
+ * whatever its subscription's state and whenever its price was last compared, is settled from Stripe's facts
+ * (settleAfterNotice, which reads the change's own subscription), each only within `room`; then decided changes older
+ * than DECIDED_KEEP_MS are cleared (P3). Each act is on the row it read alone. "stopped" when the room ran out. Nothing
+ * on a database before migration 0051. Not in a dry run (the caller's).
+ */
 export async function settlePlanChanges(deps: Deps, room: (cost: number) => boolean): Promise<"done" | "stopped"> {
   if (!room(2)) return "stopped";
   let ids: { id: string }[];

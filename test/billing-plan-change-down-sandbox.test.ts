@@ -509,7 +509,7 @@ describe("sandbox fixes rework 3", () => {
     expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
     expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_not_offered");
     expect(subOf(s).schedule).toBeNull();
-    // An unchecked claim made earlier: released from an hour before the day, the hour since its claim not passed.
+    // An unchecked claim made earlier: released from 2 hours before the day, the hour since its claim not passed.
     const t = await site();
     const end2 = Math.floor(t.deps.now() / 1000) + 3 * 3600 + 60;
     await essentials(t, { end: end2, plan: "monthly" });

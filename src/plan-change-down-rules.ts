@@ -202,8 +202,8 @@ export function releaseKey(workspaceId: string, rec: Pick<DownRecord, "token" | 
 export const DOWN_CLOSE_MS = 3 * 60 * 60 * 1000;
 export const DOWN_RELEASE_BEFORE_MS = 2 * 60 * 60 * 1000;
 
-/** The monitor's selection of the move down's stale claims (settleDownClaims): only claim states, the oldest looked at first. */
-export const DOWN_CLAIMS_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.kind') = 'down' AND json_extract(plan_change, '$.state') IN ('down_scheduling', 'down_releasing') AND coalesce(json_extract(plan_change, '$.claimed'), 0) <= ? ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
+/** The monitor's selection of the move down's stale claims (settleDownClaims): only claim states, a stuck one only once its last look is old enough (rework 6), the oldest looked at first. */
+export const DOWN_CLAIMS_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.kind') = 'down' AND json_extract(plan_change, '$.state') IN ('down_scheduling', 'down_releasing') AND coalesce(json_extract(plan_change, '$.claimed'), 0) <= ? AND NOT (coalesce(json_extract(plan_change, '$.stuck'), 0) = 1 AND coalesce(json_extract(plan_change, '$.checked'), 0) > ?) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
 
 /** How long a dropped move is said on the card (rework 17). */
 export const DROPPED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -527,7 +527,7 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       const day = await checkDay(deps, rec);
       if (day === "match") return decide("down_scheduled", "scheduled", { dayChecked: 1 });
       // Still no answer an hour after the claim went stale: released, never left to act on the day (rework 2 m-B 2).
-      // Or from an hour before the day, whichever comes first (sandbox fixes rework 3 item 1).
+      // Or from 2 hours before the day (DOWN_RELEASE_BEFORE_MS), whichever comes first (sandbox fixes rework 3 item 1, rework 5).
       const tooLong = day === null && (now >= (rec.first ?? rec.claimed ?? now) + DOWN_CLAIM_STALE_MS + 60 * 60 * 1000 || now >= rec.ends - DOWN_RELEASE_BEFORE_MS);
       // Never at or after the day: the day ends it as changed_unchecked, for a person (rework 4 item 3).
       if (day === null && (!tooLong || now >= rec.ends)) return unsure();

@@ -289,8 +289,9 @@ function restatedOf(phase: unknown): [string, string][] {
 export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: string, row: BillingRow, text: string, rec: DownRecord): Promise<Response> {
   const now = deps.now();
   const scheduledAnswer = () => kit.json(200, { outcome: "scheduled", plan: "personal", at: rec.ends });
-  // Decided already: the same answer to a repeat while the card shows the move (rework 4 item 1); held, past its moment,
-  // undone, done or gone since, a token of the past.
+  // Scheduled: the same answer to a repeat whenever the card shows the scheduled line (rework 4 item 1), held from an undo
+  // included (it shows the date); a token of the past only when the card shows no date (edited in Stripe, being checked,
+  // or past its moment). Undone, done or gone since: below, a token of the past.
   if (rec.state === "down_scheduled") return scheduledOf(text, now) !== null ? scheduledAnswer() : kit.staleToken();
   // An undo in hand (rework 4 item 9); once its claim is stale, a token of the past (round 5, money 7).
   if (rec.state === "down_releasing") return downBusy(rec, now) ? kit.busy() : kit.staleToken();
