@@ -54,10 +54,12 @@ describe("plan-change", () => {
       expect(shown.code).toBe(0);
       expect(shown.lines).toEqual(PLAN_CHANGE_SAID.show(s.ws, JSON.parse(record("paid_unapplied", { invoice: "in_1Changeaaaaaaaaaaaaaaa", charged: 5200 }))));
       expect(shown.lines.join("\n")).not.toMatch(/rk_|whsec_|@/);
-      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 0, lines: [PLAN_CHANGE_SAID.cleared(s.ws, "paid_unapplied")] });
+      // Money taken without the change: cleared only with --paid-handled (rework 4 item 7).
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.paidTaken] });
+      expect(await run(s, ["plan-change", "clear", s.ws, "--paid-handled"])).toEqual({ code: 0, lines: [PLAN_CHANGE_SAID.cleared(s.ws, "paid_unapplied")] });
       expect(await s.db.first("SELECT plan_change FROM workspace WHERE id = ?", [s.ws])).toEqual({ plan_change: null });
       const rows = await s.db.all<{ user_id: string; detail: string }>("SELECT user_id, detail FROM audit WHERE event = 'plan_change_cleared'");
-      expect(rows.map((r) => [r.user_id, JSON.parse(r.detail)])).toEqual([[OPERATOR_ACTOR, { state: "paid_unapplied", by: "cli" }]]);
+      expect(rows.map((r) => [r.user_id, JSON.parse(r.detail)])).toEqual([[OPERATOR_ACTOR, { state: "paid_unapplied", by: "cli", paid_handled: 1 }]]);
       expect(await run(s, ["plan-change", "show", s.ws])).toEqual({ code: 0, lines: [PLAN_CHANGE_SAID.none] });
     } finally {
       s.db.close();
@@ -184,9 +186,24 @@ describe("plan-change", () => {
     try {
       await att.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(done), att.ws]);
       att.stripe.subscriptions.get("sub_A")!.schedule = done.schedule;
-      expect(await run(att, ["plan-change", "clear", att.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.scheduleHeld] });
+      expect(await run(att, ["plan-change", "clear", att.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.attachedHeld] });
     } finally {
       att.db.close();
+    }
+  });
+
+  it("rework 4: --paid-handled where nothing paid is involved is refused with the usage; clear on a done move still attached has its own words; show names where a stuck mark came from", async () => {
+    const down = { v: 1, kind: "down", token: "b".repeat(32), state: "down_done", plan_was: "yearly", sub: "sub_A", customer: "cus_A", from: "price_FAKE_YEARLY", to: "price_FAKE_PERSONAL", ends: NOW - 86_400_000, amount: 3600, cur: "usd", at: NOW - 200 * 86_400_000, schedule: "sub_sched_1Aaaaaaaaaaaaaaa", attached: 1, stuck: 1, stuckFrom: "release" };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
+      s.stripe.subscriptions.get("sub_A")!.schedule = down.schedule;
+      expect((await run(s, ["plan-change", "clear", s.ws, "--paid-handled"])).code).toBe(2);
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.attachedHeld] });
+      expect(PLAN_CHANGE_SAID.attachedHeld).toBe("Stripe still holds the site's schedule on this subscription after the move, so nothing was cleared. Release it in Stripe first (the plan stays Mythicshot Personal), then run this again.");
+      expect((await run(s, ["plan-change", "show", s.ws])).lines.at(-1)).toContain("stuck (the operator was told; from a release that keeps failing)");
+    } finally {
+      s.db.close();
     }
   });
 

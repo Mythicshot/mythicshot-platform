@@ -350,8 +350,8 @@ export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audi
 /** What plan-change says (Plan 14, rework round 4 F2). Ids, states and amounts only; never a secret or an address. */
 export const PLAN_CHANGE_SAID = {
   // Approved wording (Ember for Alex, 11 Dec 2026) (every line of plan-change, the over-cap sentence in `show`,
-  // invoiceOpen, creditOwed, showDown, scheduleHeld, paidTaken and the downFlags texts included; UNAPPROVED wording:
-  // " Credit used: {n} {currency}." in show, rework 3 item 4)
+  // invoiceOpen, creditOwed, showDown, scheduleHeld, paidTaken, the downFlags texts and " Credit used: {n} {currency}."
+  // in show included)
   none: "This workspace has no plan change on record.",
   show: (ws: string, r: ChangeRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
@@ -372,9 +372,13 @@ export const PLAN_CHANGE_SAID = {
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
   ],
   scheduleHeld: "Stripe still holds a schedule on this subscription, so nothing was cleared. Release it in Stripe first (the move then does not happen), then run this again.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 4: after the move)
+  attachedHeld: "Stripe still holds the site's schedule on this subscription after the move, so nothing was cleared. Release it in Stripe first (the plan stays Mythicshot Personal), then run this again.",
   paidTaken: "A payment was taken for this change, so nothing was cleared. Refund or credit it in Stripe, then run this again with --paid-handled.",
   downFlags: (r: DownRecord): string => {
-    const f = [r.stuck === 1 ? "stuck (the operator was told)" : null, r.foreign === 1 ? "foreign (a schedule made in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
+    // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 10: where a stuck mark came from)
+    const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
+    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
     return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
   },
 } as const;
@@ -1874,7 +1878,7 @@ async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "e
  * change's subscription at Stripe (one call) when it may still hold the change, refusing while it holds a pending update
  * or a confirmation is being sent; one plan_change_cleared row under the operator's fixed id, by "cli", with the state.
  */
-async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+export async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   if (!billingConfigured(deps.config)) {
     out(PLAN_SAID.noBilling);
     return 0;
@@ -1898,6 +1902,14 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
   }
   const now = (opts.now ?? Date.now)();
   let paidSeen = false;
+  // Money taken without the change: cleared only with --paid-handled, after it was refunded or credited (rework 4 item 7).
+  if (rec.state === "paid_unapplied") {
+    if (parsed.paidHandled !== true) {
+      out(PLAN_CHANGE_SAID.paidTaken);
+      return 1;
+    }
+    paidSeen = true;
+  }
   if (claimBusy(rec, now)) {
     out(PLAN_CHANGE_SAID.busy);
     return 1;
@@ -1997,6 +2009,11 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
       }
     }
   }
+  // --paid-handled where no payment is involved: refused with the usage, never taken silently (rework 4 item 7).
+  if (parsed.paidHandled === true && !paidSeen) {
+    for (const line of usage(usageName(process.env))) out(line);
+    return 2;
+  }
   const at = { ...deps, now: () => now };
   try {
     await deps.db.batch([
@@ -2017,11 +2034,16 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
  * while a confirmation or an undo is being sent, and, for a move that may be scheduled, while Stripe's subscription still
  * names a schedule (one call): clearing then would leave a move the site no longer shows or can undo.
  */
-async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions, text: string, rec: DownRecord): Promise<number> {
+async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions, text: string, rec: DownRecord): Promise<number> {
   if (parsed.action === "show") {
     for (const line of PLAN_CHANGE_SAID.showDown(parsed.workspaceId, rec)) out(line);
     out(PLAN_CHANGE_SAID.downFlags(rec));
     return 0;
+  }
+  // A move down takes no payment: --paid-handled is refused with the usage (rework 4 item 7).
+  if (parsed.paidHandled === true) {
+    for (const line of usage(usageName(process.env))) out(line);
+    return 2;
   }
   const now = (opts.now ?? Date.now)();
   if (downBusy(rec, now)) {
@@ -2045,7 +2067,7 @@ async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId
       }
       const sch = (a.body as Record<string, unknown>).schedule;
       if (sch !== null && sch !== undefined) {
-        out(PLAN_CHANGE_SAID.scheduleHeld);
+        out(rec.state === "down_done" ? PLAN_CHANGE_SAID.attachedHeld : PLAN_CHANGE_SAID.scheduleHeld);
         return 1;
       }
     }

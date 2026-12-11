@@ -1348,6 +1348,8 @@ async function voidPlanChangeInvoice(deps: Deps, workspaceId: string, adminId: s
   if (v === null) return "failed";
   // Found paid: money was taken for the change. Recorded as a billing problem (the amount only, never a Stripe id), so a
   // person sees it; the delete goes on (rework 8).
+  // Nothing taken (a zero invoice): no row (rework 4 item 6).
+  if (v.r === "paid" && v.taken !== true) return "ok";
   if (v.r === "paid") {
     const paid = v.paid ?? rec.charged ?? null;
     const written = await recordTwice(deps, [auditStatement(deps, { event: "plan_change_outcome", userId: adminId, workspaceId, detail: { outcome: "paid_unapplied", plan: rec.target, plan_was: "personal", at_deletion: 1, ...(paid === null ? {} : { amount: paid }), ...(v.credit === undefined ? {} : { credit_used: v.credit }), currency: rec.cur } })]);
@@ -1369,14 +1371,16 @@ async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, admin
   const read = await readChange(deps, workspaceId);
   if (read === "before") return "ok";
   const rec = downOf(read.text);
-  if (rec === null || rec.schedule === undefined || !DOWN_OPEN_STATES.includes(rec.state)) return "ok";
+  // Open, or done with our schedule still attached after the move (rework 4 item 3).
+  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1))) return "ok";
   if (!room(7)) return "more";
   const by = await cancelledBy(deps, adminId);
   if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
   // A key of its own for this attempt (rework M3): a 500 Stripe saved for an earlier key never blocks the delete.
   const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, { token: rec.token, claim: downNonce() }));
   if (r === null) return "failed";
-  await writeDown(deps, workspaceId, read.text, downNext(rec, { state: "down_gone" }), [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
+  const after = rec.state === "down_done" ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
+  await writeDown(deps, workspaceId, read.text, after, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
   return "ok";
 }
 
@@ -1485,8 +1489,9 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       if (change !== "before") {
         scheduled = scheduledOf(change.text, now);
         held = heldOf(change.text);
-        blocked = blocksMoves(change.text, row.plan);
-        dropped = standing.kind === "subscribed" && standing.endsAt === null && droppedOf(change.text, now);
+        blocked = blocksMoves(change.text, row.plan, now);
+        // Said under a free plan given meanwhile too (rework 4 item 17).
+        dropped = ((standing.kind === "subscribed" && standing.endsAt === null) || standing.kind === "granted") && droppedOf(change.text, now);
       }
     }
     if (row.subscription !== null && row.plan === "personal") {

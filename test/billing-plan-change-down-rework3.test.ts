@@ -225,14 +225,18 @@ describe("page facts", () => {
 });
 
 describe("21: the documented outcomes are the ones the code writes", () => {
-  it("every move-down outcome is in the README and the Docker runbook's audit table", () => {
-    const readme = README;
-    const docker = DOCKER;
-    for (const o of DOWN_OUTCOMES) {
-      expect(readme, o).toContain(`\`${o}\``);
-      expect(docker, o).toContain(`\`${o}\``);
-    }
-    expect(docker).toContain("`paid_handled`");
+  it("the move-down outcomes listed in the README's section, the Docker runbook's audit row and the Cloudflare runbook are exactly the ones the code writes (rework 4 item 18)", () => {
+    const listed = (text: string, from: string, to: string) => {
+      const i = text.indexOf(from);
+      const part = text.slice(i, text.indexOf(to, i + from.length));
+      return new Set([...part.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).filter((w) => (DOWN_OUTCOMES as readonly string[]).includes(w) || /^(undo_|changed_|released_|schedule_gone)/.test(w)));
+    };
+    const all = new Set<string>(DOWN_OUTCOMES);
+    expect(listed(README, "A move down's outcomes:", "\n")).toEqual(all);
+    // The Docker row lists refused and stripe_refused once, in step 2's part of the same row.
+    expect(listed(DOCKER, "for a move down to Personal (Plan 14 step 3)", "|")).toEqual(new Set([...all].filter((o) => o !== "refused" && o !== "stripe_refused")));
+    expect(listed(CLOUDFLARE, "Move-down outcomes:", "\n")).toEqual(all);
+    expect(DOCKER).toContain("`paid_handled`");
     expect(CLOUDFLARE).toContain("--paid-handled");
   });
 });

@@ -340,3 +340,49 @@ describe("rework round 3: the page", () => {
     expect(p.text("bc-next")).toBe("19 January 2027");
   });
 });
+
+describe("rework round 4: the page", () => {
+  it("12 and 19: held shows no undo button; after an undo refused as unavailable the held text is said once and focused", async () => {
+    const p = page(() => ({ status: 200, json: essentials({ scheduled_change: { plan: "Mythicshot Personal", at: ENDS, undo: false, held: true } }) }));
+    await p.settle();
+    expect(p.$("bc-undo")).toBeNull();
+    let n = 0;
+    const q = page((r) => {
+      if (r.method === "GET") return { status: 200, json: n++ === 0 ? scheduledState() : essentials({ scheduled_change: { plan: "Mythicshot Personal", at: ENDS, undo: false, held: true } }) };
+      return { status: 409, json: { error: "plan_change_undo_unavailable" } };
+    });
+    await q.settle();
+    q.$("bc-undo")!.click();
+    await q.settle();
+    const said = q.doc.root.all().filter((e) => !e.hidden && e.textContent === "We could not undo this here. We have been told and are looking into it.");
+    expect(said.length).toBe(1);
+    expect(q.doc.activeElement).toBe(said[0]);
+  });
+
+  it("19: a stale scheduling with no schedule offers Change plan again; a Personal row with a stuck record explains before the box", async () => {
+    const p = page(() => ({ status: 200, json: essentials({ change_plan: ["personal"] }) }));
+    await p.settle();
+    expect(p.$("bc-change")).not.toBeNull();
+    const q = page(() => ({ status: 200, json: { state: "subscribed", plan: "Mythicshot Personal", interval: "year", price: "$36 a year", next_payment_at: ENDS, allowance_bytes: 1024 ** 3, used_bytes: 0, plan_change_held: true } }));
+    await q.settle();
+    expect(q.doc.root.all().some((e) => e.textContent === "Your last attempt to change plan is still being sorted out. We have been told and are looking into it.")).toBe(true);
+    expect(q.$("bc-change")).toBeNull();
+  });
+
+  it("15: the undo's day is never later than the move's own day, also with a viewer's clock ahead", async () => {
+    // A clock ahead by two days: the move seems a day away already past; the undo's day is the move's own day at most.
+    const p = await toConfirmOutside({ status: 200, json: { outcome: "scheduled", plan: "personal", at: NOW - DAY_MS } }, { status: 200, json: scheduledState() }, NOW - DAY_MS);
+    const until = p.text("pc-foot")!.replace("Nothing is sent back for the time already paid. You can undo this until ", "").replace(/\.$/, "");
+    const go = p.text("pc-go")!.replace("Change on ", "");
+    expect(until).toBe(go);
+  });
+
+  it("17: under a free plan given meanwhile, the dropped and held lines are said on the card", async () => {
+    const p = page(() => ({ status: 200, json: { state: "granted", plan: "Mythicshot Essentials", granted_until: null, allowance_bytes: 5 * 1024 ** 3, used_bytes: 0, plan_change_dropped: true, plan_change_held: true } }));
+    await p.settle();
+    expect(p.doc.root.all().some((e) => e.textContent === "Your move to Mythicshot Personal is no longer scheduled. Your plan stays as it is.")).toBe(true);
+    expect(p.doc.root.all().some((e) => e.textContent === "Your last attempt to change plan is still being sorted out. We have been told and are looking into it.")).toBe(true);
+  });
+});
+
+const DAY_MS = 86_400_000;

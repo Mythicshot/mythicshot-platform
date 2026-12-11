@@ -375,7 +375,7 @@ export function decidedAs(rec: ChangeRecord, state: ChangeState): ChangeRecord {
  * "gone" (Stripe has no such invoice: it cannot be paid), "paid" (with what was paid, when Stripe says it), or null when
  * Stripe gave no definite answer. At most three calls.
  */
-export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ r: "void" | "gone" | "paid"; paid?: number; credit?: number } | null> {
+export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ r: "void" | "gone" | "paid"; paid?: number; credit?: number; taken?: boolean } | null> {
   if (deps.stripe === undefined || !INVOICE.test(invoice)) return null;
   try {
     const v = await deps.stripe.call("POST", `/v1/invoices/${invoice}/void`);
@@ -388,7 +388,7 @@ export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ 
     // What it took, from the card and from credit (rework 3 item 4: takenBy).
     if (g.body.status === "paid") {
       const t = takenBy(g.body);
-      return { r: "paid", ...(t?.card === null || t === null ? {} : { paid: t.card }), ...(t === null || t.credit === null || t.credit === 0 ? {} : { credit: t.credit }) };
+      return { r: "paid", taken: t !== null, ...(t?.card === null || t === null ? {} : { paid: t.card }), ...(t === null || t.credit === null || t.credit === 0 ? {} : { credit: t.credit }) };
     }
     if (g.body.status === "draft") {
       const d = await deps.stripe.call("DELETE", `/v1/invoices/${invoice}`);

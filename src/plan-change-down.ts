@@ -54,7 +54,13 @@ export const DOWN_UNCONFIRMED = {
   // UNCONFIRMED in the sandbox ("a scheduled change taking effect" is not tried yet): that on the day Stripe charges
   // the Personal price for a new year, with no proration. Either way the plan follows Stripe's notice and the amount is
   // Stripe's own invoice; the site charges nothing. Safe for the plan.
-  changeover: "phase 1 starts at the period's end, no proration",
+  changeover: "phase 1 starts at the period's end, no proration (MUST be checked before switch-on: the confirmation step shows the amount)",
+  // UNCONFIRMED in the sandbox (rework 4 item 10): that the subscription names its schedule (`schedule`) while one is
+  // attached. The site tells "ours", "none" and "another" by it; were it missing, a move would look gone and be said so.
+  subscriptionNamesSchedule: "subscription.schedule while attached",
+  // UNCONFIRMED in the sandbox (rework 4 item 10): what deleting or cancelling, through the API, a subscription with a
+  // schedule attached does to the schedule. A delete releases the site's schedule first, so it does not depend on it.
+  cancelWithScheduleByApi: "DELETE /v1/subscriptions with a schedule attached",
   // UNCONFIRMED in the sandbox: what Stripe does with an attached schedule when the subscription is cancelled on its
   // page (the fake cancels the schedule). Either way the read-back sees the subscription cancelling or ended, or no
   // schedule, and the card stops showing the move; the site charges nothing. Safe.
@@ -265,7 +271,9 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   const now = deps.now();
   const scheduledAnswer = () => kit.json(200, { outcome: "scheduled", plan: "personal", at: rec.ends });
   // Decided already: the same answer to a repeat; a move undone, done or gone since is a token of the past.
-  if (rec.state === "down_scheduled" || rec.state === "down_releasing") return scheduledAnswer();
+  if (rec.state === "down_scheduled") return scheduledAnswer();
+  // An undo in hand (rework 4 item 9).
+  if (rec.state === "down_releasing") return kit.busy();
   if (rec.state === "down_refused") return kit.changedSince();
   if (rec.state === "down_failed") return stripeUnavailable();
   if (rec.state !== "down_previewed" && rec.state !== "down_scheduling") return kit.staleToken();
@@ -438,7 +446,10 @@ export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string,
   // The Personal price already on: done; when this undo was open (a resend), undo_late and stuck (item 11). The undo
   // holds the claim, so the settling runs as its owner.
   if (facts.price === r0.to) {
-    await settleDown(deps, ws, text!, r0, facts, userId, false, true).catch(() => "unknown");
+    // Under a claim of its own, so a first undo still in flight is never overtaken (rework 4 item 8).
+    const mine = downNext(r0, { claim: downNonce(), claimed: now });
+    if ((await writeDown(deps, ws, text, mine).catch(() => "lost" as const)) !== "ok") return kit.busy();
+    await settleDown(deps, ws, JSON.stringify(mine), mine, facts, userId, false, true).catch(() => "unknown");
     return tooLate();
   }
   // An undo that landed at Stripe and whose answer was lost: found on the old price with no schedule, it is kept (rework 2 S4).

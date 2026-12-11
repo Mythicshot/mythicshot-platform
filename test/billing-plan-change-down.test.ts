@@ -177,7 +177,7 @@ describe("undo, the day, and failures", () => {
     expect((await state(s)).json).not.toHaveProperty("scheduled_change");
   });
 
-  it("an admin who edited the schedule's phases in Stripe: the sweep finds it is no longer the move and stops showing it", async () => {
+  it("an admin who edited the schedule's phases in Stripe: the sweep finds it is no longer the move and holds it for a person (rework 4 item 2)", async () => {
     const s = await site();
     await essentials(s);
     await scheduled(s);
@@ -185,7 +185,7 @@ describe("undo, the day, and failures", () => {
     sch.phases[1].items[0].price = MONTHLY;
     s.tick(DAY);
     await billingSweep(s.deps, { removal: false });
-    expect((await record(s, s.a.workspaceId))!.state).toBe("down_gone");
+    expect((await record(s, s.a.workspaceId))!).toMatchObject({ state: "down_scheduled", stuck: 1, stuckFrom: "foreign" });
   });
 
   it("the answer to the schedule's creation is lost: the same confirmation sent again makes one schedule", async () => {

@@ -309,16 +309,32 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
   const settledEnds: DownEnds = rec.stuckFrom === "unsure" ? { stuck: "settled" } : {};
   const decide = async (state: DownState, outcome: DownOutcome, more: Partial<DownRecord> = {}, ends: DownEnds = settledEnds) => {
     const dropped = byStripe && shownBefore && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
-    return (await put(downNext(cur, { ...dropped, ...more, state, checked: now }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome)])) ? "settled" : "unknown";
+    // A definite answer: failSince removed (rework 4 M1).
+    return (await put(downNext(cur, { ...dropped, ...more, state, checked: now, failSince: undefined }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome)])) ? "settled" : "unknown";
   };
   // No definite answer: `checked` always written (so the record does not stay first in the sweep's order: item 10), and
   // stuck once after a day (a claim from its first claim, an undo from its first press, a scheduled record's failing
   // release from its first failure), so the operator is mailed.
-  const unsure = async (): Promise<"unknown"> => {
-    const failSince = rec.state === "down_scheduled" ? (rec.failSince ?? now) : undefined;
-    const since = rec.state === "down_releasing" ? (rec.ufirst ?? rec.claimed ?? now) : rec.state === "down_scheduling" ? (rec.first ?? rec.claimed ?? now) : (failSince ?? null);
-    const stuckNow = since !== null && rec.stuck !== 1 && since <= now - DOWN_STUCK_MS;
-    await put(downNext(cur, { checked: now, ...(failSince === undefined ? {} : { failSince }), ...(stuckNow ? { stuck: 1 as const, stuckFrom: rec.state === "down_scheduled" ? ("release" as const) : ("unsure" as const) } : {}) }));
+  // A scheduled record's failSince starts and advances only when a release this settling tried did not land (rework 4
+  // M1); a read with no answer never touches it. A done record still attached is stuck two days after the move (item 5).
+  const unsure = async (releaseFailed = false): Promise<"unknown"> => {
+    let failSince: number | undefined;
+    let since: number | null = null;
+    let wait = DOWN_STUCK_MS;
+    let from: DownRecord["stuckFrom"] = "unsure";
+    if (rec.state === "down_releasing") since = rec.ufirst ?? rec.claimed ?? now;
+    else if (rec.state === "down_scheduling") since = rec.first ?? rec.claimed ?? now;
+    else if (rec.state === "down_scheduled" && releaseFailed) {
+      failSince = rec.failSince ?? now;
+      since = failSince;
+      from = "release";
+    } else if (rec.state === "down_done" && rec.attached === 1) {
+      since = rec.doneAt ?? now;
+      wait = 2 * DOWN_STUCK_MS;
+      from = "release";
+    }
+    const stuckNow = since !== null && rec.stuck !== 1 && since <= now - wait;
+    await put(downNext(cur, { checked: now, ...(failSince === undefined ? {} : { failSince }), ...(stuckNow ? { stuck: 1 as const, stuckFrom: from } : {}) }));
     return "unknown";
   };
   // The move done: only with the Personal price on the subscription (the caller checked it).
@@ -364,7 +380,7 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     if ((facts.cancelling === true || facts.status === "unpaid") && rec.schedule !== undefined && facts.schedule === rec.schedule) {
       if (!(await claim())) return "none";
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
-      if (r === null) return unsure();
+      if (r === null) return unsure(true);
       return decide("down_gone", "schedule_gone", {}, {});
     }
     const ended = facts.status === "canceled" || facts.status === "incomplete_expired" || facts.status === "unpaid";
@@ -375,13 +391,24 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     if (deep && rec.schedule !== undefined) {
       const sch = await readSchedule(deps, rec.schedule, rec);
       if (sch === null) return unsure();
-      if (sch === "gone" || sch.status !== "active" || !sch.isTheMove) {
+      // Edited in Stripe but still active and attached: never said dropped (it may still move them); held for a person,
+      // stuck from foreign, which the monitor mails and the card says (rework 4 item 2).
+      if (sch !== "gone" && sch.status === "active" && !sch.isTheMove) {
+        if (rec.stuck === 1) {
+          await put(downNext(cur, { checked: now, failSince: undefined }));
+          return "none";
+        }
         if (!(await claim())) return "none";
-        // Edited in Stripe and still attached: left as the operator made it.
-        return decide("down_gone", "schedule_gone", sch !== "gone" && sch.status === "active" ? { foreign: 1 } : {}, {});
+        await put(downNext(cur, { stuck: 1, stuckFrom: "foreign", foreign: 1, checked: now, failSince: undefined }));
+        return "settled";
+      }
+      if (sch === "gone" || sch.status !== "active") {
+        if (!(await claim())) return "none";
+        return decide("down_gone", "schedule_gone", {}, {});
       }
     }
-    await put(downNext(cur, { checked: now }));
+    // A definite healthy answer: failSince removed (rework 4 M1).
+    await put(downNext(cur, { checked: now, failSince: undefined }));
     return "none";
   }
   if ((rec.state === "down_scheduling" || rec.state === "down_releasing") && !busy(rec)) {
@@ -427,20 +454,26 @@ export function scheduledOf(text: string | null, now: number): { plan: string; a
   const settler = rec.settling === 1 && (rec.claimed ?? 0) > now - DOWN_CLAIM_STALE_MS;
   const undo = rec.stuck !== 1 && !settler && (rec.state === "down_scheduled" || (rec.state === "down_releasing" ? downResendable(rec, now) !== "busy" : !downBusy(rec, now)));
   // Held: the undo could not be done (or came too late) and a person was told (rework 3 item 15).
-  const held = rec.stuck === 1 && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
+  const held = rec.stuck === 1 && (rec.stuckFrom === "undo" || rec.stuckFrom === "late" || rec.stuckFrom === "foreign");
   return { plan: PERSONAL_PLAN_NAME, at: rec.ends, undo, ...(held ? { held: true as const } : {}) };
 }
 
 /** For the state answer: a move-down record waiting for a person for another reason than an undo (rework 3 item 15). */
 export function heldOf(text: string | null): boolean {
   const rec = downOf(text);
-  return rec !== null && rec.stuck === 1 && rec.stuckFrom !== "undo" && rec.stuckFrom !== "late";
+  if (rec === null || rec.stuck !== 1) return false;
+  // Said on the scheduled line instead while that line is shown.
+  const onLine = (rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined)) && (rec.stuckFrom === "undo" || rec.stuckFrom === "late" || rec.stuckFrom === "foreign");
+  return !onLine;
 }
 
 /** For the state answer: no move is offered while a move down is open, or done before the row is on Personal (rework 3 item 14). */
-export function blocksMoves(text: string | null, rowPlan: string | null): boolean {
+export function blocksMoves(text: string | null, rowPlan: string | null, now: number): boolean {
   const rec = downOf(text);
-  return rec !== null && (DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rowPlan !== "personal"));
+  if (rec === null) return false;
+  // A stale claim with no schedule known (its answer lost, the box closed): the moves again; the preview settles it (rework 4 item 13).
+  if (rec.state === "down_scheduling" && rec.schedule === undefined && !downBusy(rec, now)) return false;
+  return DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rowPlan !== "personal");
 }
 
 /** For the state answer: whether a move the card showed was dropped without the customer's undo, within DROPPED_KEEP_MS (rework 17). */

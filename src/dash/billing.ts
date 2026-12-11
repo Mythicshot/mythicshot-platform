@@ -337,7 +337,8 @@ const PLAN_CHANGE_PART = `
   // The undo's last day (rework 3 item 20), a promise always kept: the viewer's day of the moment a day before the move,
   // or today when less than a day is left.
   function undoUntil(ms) {
-    return localDay(Math.max(ms - 86400000, Date.now()));
+    // Never later than the move's own day, also with a viewer's clock ahead (rework 4 item 15).
+    return localDay(Math.min(ms, Math.max(ms - 86400000, Date.now())));
   }
   // A line on the card, shown and focused, as step 2's message line is (rework 2 P2).
   function sayOn(line, said) {
@@ -405,6 +406,9 @@ const PLAN_CHANGE_PART = `
       // One message at a time (rework 3 item 16): a line said now takes the dropped hint's place.
       var hint = $("bc-dropped");
       if (said !== null && hint !== null && hint.parentNode !== null) hint.parentNode.removeChild(hint);
+      // The held line already says it (an undo refused as unavailable): focused, nothing said twice (rework 4 item 12).
+      var heldLine = $("bc-held");
+      if (said !== null && heldLine !== null && heldLine.textContent === said) { heldLine.tabIndex = -1; heldLine.focus(); return; }
       if (said !== null && l) { sayOn(l, said); return; }
       var focus = $("bc-sched-text") || l;
       if (focus) { focus.tabIndex = -1; focus.focus(); }
@@ -1003,9 +1007,16 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(row(FREE.price, FREE.priceFree));
       c.appendChild(row(FREE.freeUntil, until === null ? FREE.noEnd : dateOf(lastFree(until))));
       c.appendChild(el("p", "hint", until === null ? FREE.noEndText : FREE.untilBefore + dateOf(lastFree(until)) + FREE.untilAfter));
-      // A move down scheduled before the plan was given still acts at Stripe on its day: its line and undo stay.
+      // A move down scheduled before the plan was given still acts at Stripe on its day: its line and undo stay; a move
+      // dropped, or a record held for a person, is said here too (rework 4 item 17).
       var gsched = schedLine(s, line);
       if (gsched !== null) c.appendChild(gsched);
+      if (gsched === null && s.plan_change_dropped === true && CHANGE !== null) {
+        var gdh = el("p", "hint", CHANGE.down.dropped);
+        gdh.id = "bc-dropped";
+        c.appendChild(gdh);
+      }
+      if (s.plan_change_held === true && CHANGE !== null) c.appendChild(el("p", "hint", CHANGE.stuck));
       if (freeSoon(s) !== null) acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "ending") {
       title.textContent = ${planTitle};
