@@ -8,6 +8,7 @@ import { FLAG, base, type Base } from "./plan-change-down-flags-world.ts";
 
 /** What clear does on each base: "cleared", or the refusal while Stripe still holds the schedule. */
 const EXPECTED: Record<Base, "cleared" | "held" | "attached"> = {
+  scheduled_stuck_foreign: "held",
   scheduled_stuck_undo: "held",
   scheduled_stuck_release: "held",
   scheduling_stuck_unsure: "held",

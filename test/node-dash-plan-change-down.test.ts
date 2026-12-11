@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ACCOUNT_HTML } from "../src/dash/account.ts";
 import { billingScript } from "../src/dash/billing.ts";
 import { DASH_JS } from "../src/dash/script.ts";
-import { OFFER_PERSONAL } from "./fake-stripe.ts";
+import { OFFER_PERSONAL, OFFER_YEARLY } from "./fake-stripe.ts";
+import { BILLING_JS_BD76AF0 } from "./fixtures/billing-js-bd76af0.ts";
+import { markupOf } from "./pages-dom.ts";
 import { FakeDocument, type FakeElement } from "./pages-dom.ts";
 
 const TZ = process.env.TZ;
@@ -21,7 +23,7 @@ const NOW = Date.UTC(2026, 11, 10, 18);
 type Answer = { status: number; json?: unknown } | "network";
 type Req = { method: string; path: string; body: string | undefined };
 
-function page(respond: (r: Req) => Answer) {
+function page(respond: (r: Req) => Answer, script: string = billingScript(OFFER_PERSONAL)) {
   const doc = new FakeDocument(ACCOUNT_HTML);
   const fetched: Req[] = [];
   const pending: Promise<unknown>[] = [];
@@ -38,7 +40,7 @@ function page(respond: (r: Req) => Answer) {
   const ctx = vm.createContext({ document: doc, location: { pathname: "/account", hash: "", search: "", origin: "https://app.example.com", replace() {}, assign() {} }, fetch, setTimeout: () => 0 });
   vm.runInContext(`(function () { var Real = Date; Date = function (v) { return arguments.length === 0 ? new Real(${NOW}) : new Real(v); }; Date.now = function () { return ${NOW}; }; Date.prototype = Real.prototype; })();`, ctx);
   vm.runInContext(DASH_JS, ctx);
-  vm.runInContext(billingScript(OFFER_PERSONAL), ctx);
+  vm.runInContext(script, ctx);
   const $ = (id: string) => doc.root.all().find((e) => e.id === id) ?? null;
   return {
     doc,
@@ -386,3 +388,49 @@ describe("rework round 4: the page", () => {
 });
 
 const DAY_MS = 86_400_000;
+
+describe("round 5: the card's words whatever the prices kept (O1)", () => {
+  for (const [name, script] of [["a cold cache (no prices kept)", () => billingScript(null)], ["Personal off sale", () => billingScript(OFFER_YEARLY)]] as const) {
+    it(`${name}: the scheduled line and its undo are shown and work; held, dropped and checking lines are said`, async () => {
+      let n = 0;
+      const p = page((r) => {
+        if (r.method === "GET") return { status: 200, json: n++ === 0 ? scheduledState() : essentials() };
+        return { status: 200, json: { outcome: "kept" } };
+      }, script());
+      await p.settle();
+      expect(p.text("bc-sched-text")).toBe("Changes to Mythicshot Personal on 19 January 2027.");
+      p.$("bc-undo")!.click();
+      await p.settle();
+      expect(p.doc.root.all().some((e) => !e.hidden && e.textContent === "You keep your current plan.")).toBe(true);
+      const q = page(() => ({ status: 200, json: essentials({ plan_change_dropped: true, plan_change_held: true }) }), script());
+      await q.settle();
+      expect(q.doc.root.all().some((e) => e.textContent === "Your move to Mythicshot Personal is no longer scheduled. Your plan stays as it is.")).toBe(true);
+      expect(q.doc.root.all().some((e) => e.textContent === "Your last attempt to change plan is still being sorted out. We have been told and are looking into it.")).toBe(true);
+      const c = page(() => ({ status: 200, json: essentials({ plan_change_checking: true }) }), script());
+      await c.settle();
+      expect(c.doc.root.all().some((e) => e.textContent === "Your move to Mythicshot Personal is being checked. We have been told and are looking into it.")).toBe(true);
+    });
+  }
+
+  it("R5: a move held from a schedule edited in Stripe shows no date line, only its own held line", async () => {
+    const p = page(() => ({ status: 200, json: essentials({ plan_change_checking: true }) }));
+    await p.settle();
+    expect(p.$("bc-sched")).toBeNull();
+    expect(p.doc.root.all().filter((e) => e.textContent === "Your move to Mythicshot Personal is being checked. We have been told and are looking into it.").length).toBe(1);
+  });
+
+  it("the subscribed and the granted cards are as built at bd76af0 when the state has no plan change (apart from the Next payment row's id)", async () => {
+    const states = [
+      { state: "subscribed", plan: "Mythicshot Essentials", interval: "year", price: "$70 a year", next_payment_at: ENDS, allowance_bytes: 5 * 1024 ** 3, used_bytes: 0, manage: true },
+      { state: "granted", plan: "Mythicshot Essentials", granted_until: null, allowance_bytes: 5 * 1024 ** 3, used_bytes: 0 },
+    ];
+    for (const st of states) {
+      const now = page(() => ({ status: 200, json: st }));
+      const then = page(() => ({ status: 200, json: st }), BILLING_JS_BD76AF0);
+      await now.settle();
+      await then.settle();
+      const card = (x: ReturnType<typeof page>) => markupOf(x.$("billing-card")!).replace(' id="bc-next"', "");
+      expect(card(now), st.state).toBe(card(then));
+    }
+  });
+});

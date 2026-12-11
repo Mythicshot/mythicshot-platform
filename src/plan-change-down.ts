@@ -120,6 +120,8 @@ export const DOWN_WORDS = {
   noAnswer: "Stripe did not answer in time. Press the button again.",
   // Approved wording (Ember for Alex, 11 Dec 2026) (rework 3 item 17: the undo while another request changes the plan)
   busy: "This is already being changed. Try again in a minute.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (round 5 R5: a move whose schedule was edited in Stripe)
+  checking: "Your move to Mythicshot Personal is being checked. We have been told and are looking into it.",
 } as const;
 
 /** The helpers of src/plan-change.ts both steps share. */
@@ -272,8 +274,8 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   const scheduledAnswer = () => kit.json(200, { outcome: "scheduled", plan: "personal", at: rec.ends });
   // Decided already: the same answer to a repeat; a move undone, done or gone since is a token of the past.
   if (rec.state === "down_scheduled") return scheduledAnswer();
-  // An undo in hand (rework 4 item 9).
-  if (rec.state === "down_releasing") return kit.busy();
+  // An undo in hand (rework 4 item 9); once its claim is stale, a token of the past (round 5, money 7).
+  if (rec.state === "down_releasing") return downBusy(rec, now) ? kit.busy() : kit.staleToken();
   if (rec.state === "down_refused") return kit.changedSince();
   if (rec.state === "down_failed") return stripeUnavailable();
   if (rec.state !== "down_previewed" && rec.state !== "down_scheduling") return kit.staleToken();

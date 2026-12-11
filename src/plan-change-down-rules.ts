@@ -79,7 +79,7 @@ export type DownOutcome = (typeof DOWN_OUTCOMES)[number];
 /** The flags a later write carries forward unless it ends them by name (rework 3 item 0). */
 const CARRIED = ["stuck", "attached", "dropped"] as const;
 /** Why a writer ends a flag: the only ways each one ends. */
-export type DownEnds = { stuck?: "settled"; attached?: "released" | "schedule_gone"; dropped?: never };
+export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never };
 
 /**
  * The one way a down record's next text is made (rework 3 item 0): `patch` over `cur`, with stuck, attached and dropped
@@ -332,6 +332,9 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       since = rec.doneAt ?? now;
       wait = 2 * DOWN_STUCK_MS;
       from = "release";
+    } else if (rec.state === "down_scheduled") {
+      // Still scheduled a day past its moment (round 5 R1): for a person. Before the moment a read failure never marks it.
+      since = rec.ends;
     }
     const stuckNow = since !== null && rec.stuck !== 1 && since <= now - wait;
     await put(downNext(cur, { checked: now, ...(failSince === undefined ? {} : { failSince }), ...(stuckNow ? { stuck: 1 as const, stuckFrom: from } : {}) }));
@@ -344,7 +347,13 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     let attached = rec.schedule !== undefined && facts !== null && facts.schedule === rec.schedule;
     let released = false;
     let started = rec.relStarted === 1;
-    if (attached) {
+    // A schedule edited in Stripe is never released by the site (round 5 R5): written done, still attached, for a person.
+    const theirs = rec.stuckFrom === "foreign";
+    if (again && theirs) {
+      await put(downNext(cur, { checked: now }));
+      return "none";
+    }
+    if (attached && !theirs) {
       if (!started) started = await startedRelease(deps, workspaceId, by);
       if (started) {
         const r = await releaseSchedule(deps, rec.schedule!, releaseKey(workspaceId, cur));
@@ -365,6 +374,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     const outcome: DownOutcome = late ? "undo_late" : rec.stuck === 1 ? "changed_while_stuck" : "changed";
     return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
   };
+  // No answer while a confirmation's or an undo's claim is fresh: nothing written over it (round 5, money 6).
+  if (facts === null && busy(rec)) return "none";
   if (facts === null) return unsure();
   if (rec.state === "down_done" && rec.attached === 1) {
     if (!(await claim())) return "none";
@@ -379,6 +390,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     // own handling of the unpaid subscription) governs and no Personal year is charged on the day (UNCONFIRMED in the sandbox).
     if ((facts.cancelling === true || facts.status === "unpaid") && rec.schedule !== undefined && facts.schedule === rec.schedule) {
       if (!(await claim())) return "none";
+      // A schedule edited in Stripe is never released here (round 5 R5): gone, still attached, for a person.
+      if (rec.stuckFrom === "foreign") return decide("down_gone", "schedule_gone", { attached: 1 }, {});
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
       if (r === null) return unsure(true);
       return decide("down_gone", "schedule_gone", {}, {});
@@ -393,6 +406,15 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       if (sch === null) return unsure();
       // Edited in Stripe but still active and attached: never said dropped (it may still move them); held for a person,
       // stuck from foreign, which the monitor mails and the card says (rework 4 item 2).
+      // At or after the move's moment (or with the Personal phase running), a reshaped schedule is Stripe's changeover:
+      // looked at again, never foreign (round 5 R3).
+      if (sch !== "gone" && sch.status === "active" && !sch.isTheMove && (now >= rec.ends || sch.current === "personal")) return unsure();
+      // The edit reverted in Stripe: the stuck mark ends (named), and the undo is back (round 5, money 4).
+      if (sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.stuckFrom === "foreign") {
+        if (!(await claim())) return "none";
+        await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted" }));
+        return "settled";
+      }
       if (sch !== "gone" && sch.status === "active" && !sch.isTheMove) {
         if (rec.stuck === 1) {
           await put(downNext(cur, { checked: now, failSince: undefined }));
@@ -407,8 +429,9 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
         return decide("down_gone", "schedule_gone", {}, {});
       }
     }
-    // A definite healthy answer: failSince removed (rework 4 M1).
-    await put(downNext(cur, { checked: now, failSince: undefined }));
+    // A definite healthy answer: failSince removed (rework 4 M1); still scheduled a day past its moment, for a person (round 5 R1).
+    const late = rec.stuck !== 1 && now >= rec.ends + DOWN_STUCK_MS;
+    await put(downNext(cur, { checked: now, failSince: undefined, ...(late ? { stuck: 1 as const, stuckFrom: "unsure" as const } : {}) }));
     return "none";
   }
   if ((rec.state === "down_scheduling" || rec.state === "down_releasing") && !busy(rec)) {
@@ -445,7 +468,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
  */
 export function scheduledOf(text: string | null, now: number): { plan: string; at: number; undo: boolean; held?: true } | null {
   const rec = downOf(text);
-  if (rec === null || now >= rec.ends) return null;
+  // A schedule edited in Stripe: no date line, only its own held line (round 5 R5: checkingOf).
+  if (rec === null || now >= rec.ends || rec.stuckFrom === "foreign") return null;
   const shown = rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined);
   if (!shown) return null;
   // The undo when the route takes it (one boundary, rework 3 item 19): never while the record waits for a person or a
@@ -454,17 +478,23 @@ export function scheduledOf(text: string | null, now: number): { plan: string; a
   const settler = rec.settling === 1 && (rec.claimed ?? 0) > now - DOWN_CLAIM_STALE_MS;
   const undo = rec.stuck !== 1 && !settler && (rec.state === "down_scheduled" || (rec.state === "down_releasing" ? downResendable(rec, now) !== "busy" : !downBusy(rec, now)));
   // Held: the undo could not be done (or came too late) and a person was told (rework 3 item 15).
-  const held = rec.stuck === 1 && (rec.stuckFrom === "undo" || rec.stuckFrom === "late" || rec.stuckFrom === "foreign");
+  const held = rec.stuck === 1 && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
   return { plan: PERSONAL_PLAN_NAME, at: rec.ends, undo, ...(held ? { held: true as const } : {}) };
 }
 
 /** For the state answer: a move-down record waiting for a person for another reason than an undo (rework 3 item 15). */
-export function heldOf(text: string | null): boolean {
+export function heldOf(text: string | null, now: number): boolean {
   const rec = downOf(text);
-  if (rec === null || rec.stuck !== 1) return false;
-  // Said on the scheduled line instead while that line is shown.
-  const onLine = (rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined)) && (rec.stuckFrom === "undo" || rec.stuckFrom === "late" || rec.stuckFrom === "foreign");
+  if (rec === null || rec.stuck !== 1 || rec.stuckFrom === "foreign") return false;
+  // Said on the scheduled line instead while that line is shown (before the move's moment: round 5 R2).
+  const onLine = now < rec.ends && (rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined)) && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
   return !onLine;
+}
+
+/** For the state answer: a record held because its schedule was edited in Stripe ("being checked": round 5 R5). */
+export function checkingOf(text: string | null): boolean {
+  const rec = downOf(text);
+  return rec !== null && rec.stuck === 1 && rec.stuckFrom === "foreign";
 }
 
 /** For the state answer: no move is offered while a move down is open, or done before the row is on Personal (rework 3 item 14). */

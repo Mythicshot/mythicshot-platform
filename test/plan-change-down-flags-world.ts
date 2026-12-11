@@ -8,9 +8,9 @@ import { YEARLY_PRICE } from "./fake-stripe.ts";
 import { A, DAY, confirm, previewFor, record, site, updated, type Site } from "./plan-change-world.ts";
 import { MIN, essentials, losePhases, scheduled, undo } from "./plan-change-down-world.ts";
 
-export type Base = "scheduled_stuck_undo" | "scheduled_stuck_release" | "scheduling_stuck_unsure" | "done_attached" | "done_attached_stuck" | "gone_dropped" | "failed_stuck_foreign" | "done_stuck_late";
+export type Base = "scheduled_stuck_foreign" | "scheduled_stuck_undo" | "scheduled_stuck_release" | "scheduling_stuck_unsure" | "done_attached" | "done_attached_stuck" | "gone_dropped" | "failed_stuck_foreign" | "done_stuck_late";
 export type Writer = "notice" | "sweep" | "changeover" | "preview" | "preview_refused" | "undo" | "clear_8_days" | "clear_31_days" | "deletion" | "release_lands";
-export const FLAG: Record<Base, "stuck" | "attached" | "dropped"> = { scheduled_stuck_undo: "stuck", scheduled_stuck_release: "stuck", scheduling_stuck_unsure: "stuck", done_attached: "attached", done_attached_stuck: "stuck", gone_dropped: "dropped", failed_stuck_foreign: "stuck", done_stuck_late: "stuck" };
+export const FLAG: Record<Base, "stuck" | "attached" | "dropped"> = { scheduled_stuck_foreign: "stuck", scheduled_stuck_undo: "stuck", scheduled_stuck_release: "stuck", scheduling_stuck_unsure: "stuck", done_attached: "attached", done_attached_stuck: "stuck", gone_dropped: "dropped", failed_stuck_foreign: "stuck", done_stuck_late: "stuck" };
 
 export async function patch(s: Site, more: Json) {
   const r = (await record(s, s.a.workspaceId))!;
@@ -21,7 +21,15 @@ export async function patch(s: Site, more: Json) {
 export async function base(b: Base): Promise<Site> {
   const s = await site();
   await essentials(s);
-  if (b === "scheduled_stuck_undo" || b === "scheduled_stuck_release") {
+  if (b === "scheduled_stuck_foreign") {
+    // A schedule edited in Stripe, still active and attached: held for a person by the sweep.
+    await scheduled(s);
+    const sch = s.stripe.schedules.get(s.stripe.subscriptions.get(A.subscription)!.schedule)!;
+    (sch.phases as Json[])[1]!.items = [{ price: "price_FAKE", quantity: 1 }];
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.stuckFrom).toBe("foreign");
+  } else if (b === "scheduled_stuck_undo" || b === "scheduled_stuck_release") {
     await scheduled(s);
     await patch(s, { stuck: 1, stuckFrom: b === "scheduled_stuck_undo" ? "undo" : "release" });
   } else if (b === "scheduling_stuck_unsure") {

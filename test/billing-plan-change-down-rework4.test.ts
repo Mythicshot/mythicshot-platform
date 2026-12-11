@@ -58,7 +58,10 @@ describe("money, minor", () => {
     await billingSweep(s.deps, { removal: false });
     const r = (await record(s, s.a.workspaceId))!;
     expect([r.stuck, r.stuckFrom, r.dropped]).toEqual([1, "foreign", undefined]);
-    expect((await state(s)).json.scheduled_change).toMatchObject({ undo: false, held: true });
+    // Said as being checked, with no date line (round 5 R5).
+    const st = (await state(s)).json;
+    expect(st).not.toHaveProperty("scheduled_change");
+    expect(st.plan_change_checking).toBe(true);
   });
 
   it("3: a delete releases a schedule still attached after the move, with its started row", async () => {
@@ -177,5 +180,9 @@ describe("page facts", () => {
     await s.deps.db.run("UPDATE workspace SET granted_plan = 'essentials', granted_until = NULL, granted_at = ? WHERE id = ?", [s.deps.now(), s.a.workspaceId]);
     const st = (await state(s)).json;
     expect(st.plan_change_dropped).toBe(true);
+    // Held is said under a free plan too (round 5): a record stuck while the plan is given.
+    const r = (await record(s, s.a.workspaceId))!;
+    await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, stuck: 1, stuckFrom: "release" }), s.a.workspaceId]);
+    expect((await state(s)).json.plan_change_held).toBe(true);
   });
 });

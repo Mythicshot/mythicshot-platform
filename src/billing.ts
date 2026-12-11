@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -1372,14 +1372,15 @@ async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, admin
   if (read === "before") return "ok";
   const rec = downOf(read.text);
   // Open, or done with our schedule still attached after the move (rework 4 item 3).
-  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1))) return "ok";
+  // Open, or decided with the schedule still attached (after the move, or a schedule edited in Stripe: round 5 R5).
+  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || rec.attached === 1)) return "ok";
   if (!room(7)) return "more";
   const by = await cancelledBy(deps, adminId);
   if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
   // A key of its own for this attempt (rework M3): a 500 Stripe saved for an earlier key never blocks the delete.
   const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, { token: rec.token, claim: downNonce() }));
   if (r === null) return "failed";
-  const after = rec.state === "down_done" ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
+  const after = rec.attached === 1 ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
   await writeDown(deps, workspaceId, read.text, after, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
   return "ok";
 }
@@ -1483,12 +1484,14 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     let dropped = false;
     let attached = false;
     let held = false;
+    let checking = false;
     let blocked = false;
     if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
       const change = await readChange(deps, auth.workspaceId);
       if (change !== "before") {
         scheduled = scheduledOf(change.text, now);
-        held = heldOf(change.text);
+        held = heldOf(change.text, now);
+        checking = checkingOf(change.text);
         blocked = blocksMoves(change.text, row.plan, now);
         // Said under a free plan given meanwhile too (rework 4 item 17).
         dropped = ((standing.kind === "subscribed" && standing.endsAt === null) || standing.kind === "granted") && droppedOf(change.text, now);
@@ -1497,10 +1500,11 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     if (row.subscription !== null && row.plan === "personal") {
       const change = await readChange(deps, auth.workspaceId);
       attached = change !== "before" && attachedOf(change.text);
-      held = held || (change !== "before" && heldOf(change.text));
+      held = held || (change !== "before" && heldOf(change.text, now));
+      checking = checking || (change !== "before" && checkingOf(change.text));
     }
-    const moves = scheduled !== null || blocked || held ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), checkout });
+    const moves = scheduled !== null || blocked || held || checking ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), ...(checking ? { plan_change_checking: true } : {}), checkout });
   });
 
   /**
