@@ -322,7 +322,9 @@ describe("the plan stored from Stripe", () => {
     const rb = (await state(s.deps, s.sb.headers)).json;
     expect([ra.state, ra.plan, ra.interval, ra.allowance_bytes]).toEqual(["subscribed", "Mythicshot Personal", "year", PERSONAL_BYTES]);
     expect([rb.state, rb.plan, rb.interval, rb.allowance_bytes]).toEqual(["subscribed", "Mythicshot Essentials", "month", PLAN_BYTES]);
-    expect(Object.keys(ra)).toEqual(Object.keys(rb));
+    // The same keys, but for the Personal subscriber's Change plan (Plan 14), which only it is offered.
+    expect(ra.change_plan).toEqual(["yearly", "monthly"]);
+    expect(Object.keys(ra).filter((k) => k !== "change_plan")).toEqual(Object.keys(rb));
     const audit = await s.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'billing_changed' AND workspace_id = ?", [s.a.workspaceId]);
     expect(audit.map((r) => [JSON.parse(r.detail).plan_was, JSON.parse(r.detail).plan])).toEqual([["none", "personal"]]);
     // The billing row reads the plan as one value.
@@ -553,9 +555,11 @@ describe("without the setting", () => {
     }
   });
 
-  it("the billing script differs between sites only in the trial's sentence, the one place it names a price", () => {
+  it("the billing script differs between sites only in the trial's sentence and (Plan 14) the Change plan box's words, the places it names a price", () => {
     const enc = (w: string) => JSON.stringify(w).slice(1, -1);
-    const scripts = [OFFER_MONTHLY, OFFER_YEARLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, null].map((o) => billingScript(o).replace(enc(trialTextOf(o)), "TRIAL"));
+    // The box of plans' words (one line, null on a site without the Personal plan) name each plan's price too.
+    const box = (js: string) => js.replace(/\n  var CHANGE = [^\n]*;\n/, "\n  var CHANGE = BOX;\n");
+    const scripts = [OFFER_MONTHLY, OFFER_YEARLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, null].map((o) => box(billingScript(o).replace(enc(trialTextOf(o)), "TRIAL")));
     for (const js of scripts) expect(js).toBe(scripts[0]);
     expect(scripts[0]).not.toMatch(/\$\d/);
   });

@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.120 (2026-12-11)
+
+- Changing plan, first part: a Mythicshot Personal subscriber can move up to Mythicshot Essentials, yearly or monthly, from the Billing card, with the exact figures from Stripe shown before anything is charged. It is offered only on a site that sells both Personal and Essentials
+- The plan changes when Stripe confirms the payment. A card that fails or a bank approval left unfinished leaves the subscriber on Personal, and what the attempt left at Stripe is cleaned up
+- If Stripe charges a rounding cent more than the figure confirmed, the difference goes back as credit on the customer's account
+- The operator is told by the monitor's mail when a plan change needs a person, and has two commands for it: `plan-change show` and `plan-change clear`
+- Stripe setup for this: the restricted key needs Invoices: write, Subscriptions: write, PaymentIntents: read, PaymentMethods: read, Customers: read and Customer balance transactions: write, and the listener needs `customer.subscription.pending_update_expired` and `customer.subscription.pending_update_applied`
+- Deleting an account reserves one more call for each subscription it reads at Stripe, and `files-copy` has its own line for a start that could not be recorded
+
 ## 0.1.119 (2026-12-10)
 
 - Deleting an account always finishes its clean-up at Stripe before anything is deleted: a cancel that was already recorded no longer skips voiding open invoices and closing open checkouts

@@ -251,6 +251,7 @@ describe("the fill", () => {
     "workspace.storage_allowance_bytes", // an admin's allowance for one workspace
     "workspace.subscription_cancel_at", "workspace.subscription_ended_at", // a cancelled plan
     "workspace.checkout_session_id", "workspace.checkout_created_at", // cleared once the checkout is linked
+    "workspace.plan_change", // a plan change in hand (migration 0051): one small JSON value on a workspace whose Personal subscriber asked for a preview, as rare as a change of plan
     "upload.tour_id", "upload.logo_key", "upload.logo_bytes", "upload.closing_at", "upload.replaces_chapter_id", "upload.base_revision", "upload.logo_declared_bytes", // an open upload of a new tour without a logo
     "billing_warning.export_hold_since", // a download that held a removal back
     "direct_put.landed_at", "direct_put.landed_by", "direct_put.deleted_at", "direct_put.removed_at", "direct_put.checking_until", // the upload addresses of an open upload's steps still to come: live, neither used nor cleaned yet
@@ -313,7 +314,11 @@ describe("the fill", () => {
     // statements (one more call), and a cancel whose stored state changed meanwhile is recorded on its own with
     // record_changed (one more): both as rare as a delete, so the profiles need no rate and scripts/measure-db.ts writes neither.
     // 92 (0.1.119): action_started (src/billing.ts, startedRow), the "about to do this" row before a delete asks Stripe to cancel, expire or void, one per such step, as rare as a delete of a paying account; the command line's files-copy writes it through its shared statement (recordServerRow), no call more. No profile rate, and scripts/measure-db.ts writes none.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(92); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    // 95 (Plan 14, rework round 4): plan_change_cleared (src/node/admin.ts), an operator's command, rarest of all.
+    // 94 (Plan 14): plan_change_requested (src/plan-change.ts) and plan_change_outcome (src/plan-change-rules.ts, one
+    // shared statement), one pair or so per change of plan a subscriber confirms, rarer than a day's sign-ins: no profile
+    // rate, and scripts/measure-db.ts writes neither.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(95); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

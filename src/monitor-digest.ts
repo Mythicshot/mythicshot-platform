@@ -25,6 +25,7 @@
 // or tour.
 import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, trialEndSql, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
+import { isBeforePlanChange } from "./plan-change-rules.ts";
 import { paidWords } from "./billing-rules.ts";
 import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
@@ -114,6 +115,40 @@ export async function priceMismatches(deps: Deps, since: number, until: number):
       was: paidWords(num(d.amount_was), str(d.currency_was), str(d.interval_was)) ?? "an amount not known",
     };
   });
+}
+
+/**
+ * The billing-prices check's one read (Plan 14 kept it at one call): the price differences of [since, until) as
+ * priceMismatches gives them, and the workspaces whose plan change needs a person NOW (G2: from what workspace.plan_change
+ * holds, whenever it was recorded: money taken without the change, stuck at Stripe, or a credit still to give). On a
+ * database before migration 0051, the price differences alone (a second call). Ids and amounts only.
+ */
+export async function priceAndPlanProblems(deps: Deps, since: number, until: number): Promise<{ prices: DigestLines["prices"]; plan: string[] }> {
+  type Row = { kind: string; workspace_id: string | null; detail: string | null; subscription: string | null };
+  const prices = "SELECT 'price' AS kind, a.workspace_id AS workspace_id, a.detail AS detail, (SELECT w.stripe_subscription_id FROM workspace w WHERE w.id = a.workspace_id) AS subscription, a.at AS at, a.id AS id" +
+    " FROM audit a WHERE a.event = 'billing_price_mismatch' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL";
+  const plan = " UNION ALL SELECT 'plan' AS kind, w.id AS workspace_id, NULL AS detail, NULL AS subscription, 0 AS at, w.id AS id FROM workspace w WHERE w.plan_change IS NOT NULL" +
+    " AND (json_extract(w.plan_change, '$.state') = 'paid_unapplied' OR json_extract(w.plan_change, '$.stuck') = 1 OR json_extract(w.plan_change, '$.creditDue') IS NOT NULL)";
+  let rows: Row[];
+  try {
+    rows = await deps.db.all<Row>(`SELECT kind, workspace_id, detail, subscription FROM (${prices}${plan}) ORDER BY at, id LIMIT ${ROWS_AT_MOST}`, [since, until]);
+  } catch (err) {
+    if (!isBeforePlanChange(err)) throw err;
+    rows = await deps.db.all<Row>(`SELECT kind, workspace_id, detail, subscription FROM (${prices}) ORDER BY at, id LIMIT ${ROWS_AT_MOST}`, [since, until]);
+  }
+  return {
+    prices: rows.filter((r) => r.kind === "price").map((r) => {
+      const d = detailOf(r.detail) as PriceDetail;
+      return {
+        workspace: r.workspace_id as string,
+        subscription: r.subscription ?? "none",
+        kind: d.kind === "checkout" ? ("checkout" as const) : ("changed" as const),
+        now: paidWords(num(d.amount), str(d.currency), str(d.interval)) ?? "an amount not known",
+        was: paidWords(num(d.amount_was), str(d.currency_was), str(d.interval_was)) ?? "an amount not known",
+      };
+    }),
+    plan: [...new Set(rows.filter((r) => r.kind === "plan").map((r) => r.workspace_id as string))].sort(),
+  };
 }
 
 /** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */

@@ -181,8 +181,10 @@ describe("the Billing card", () => {
     expect(await cardText(BILLING_JS, trial)).toContain("Subscribe for $7 a month to get 5 GB and keep everything.");
     // The Personal scripts are the yearly and monthly ones with that sentence alone in place.
     const enc = (w: string) => JSON.stringify(w).slice(1, -1);
-    expect(BILLING_PERSONAL_JS.replace(enc(trialTextOf(OFFER_PERSONAL)), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."))).toBe(BILLING_YEARLY_JS);
-    expect(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(trialTextOf(OFFER_PERSONAL_NO_YEARLY)), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
+    // (Plan 14: and the Change plan box's words, null on a site without the Personal plan.)
+    const box = (js: string) => js.replace(/\n  var CHANGE = [^\n]*;\n/, "\n  var CHANGE = null;\n");
+    expect(box(BILLING_PERSONAL_JS.replace(enc(trialTextOf(OFFER_PERSONAL)), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything.")))).toBe(BILLING_YEARLY_JS);
+    expect(box(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(trialTextOf(OFFER_PERSONAL_NO_YEARLY)), enc("Subscribe for $7 a month to get 5 GB and keep everything.")))).toBe(BILLING_JS);
     // With the prices not known right now, the sentence names no amount.
     expect(await cardText(billingScript(null), trial)).toContain("Subscribe to keep everything.");
   });

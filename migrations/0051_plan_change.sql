@@ -1,0 +1,17 @@
+-- Changing plan from the dashboard (Plan 14, step 2: Mythicshot Personal to Mythicshot Essentials, src/plan-change.ts):
+-- one nullable column of workspace, so rows written before this migration stay valid and the statements of the
+-- versions before it, which never name it, still run. Nothing is dropped, renamed or rebuilt, and no row is changed.
+-- A site without the Stripe settings never reads or writes it.
+--
+-- The column holds the workspace's one plan change in hand, as JSON written only by src/plan-change.ts: what the
+-- subscriber was shown (the preview's figures, pinned to the moment Stripe worked them out) and where its
+-- confirmation stands. Every write is conditional on the column still holding exactly the text that was read, so of
+-- two requests (a double click, two tabs, a retry) only one goes on to Stripe. The plan itself is never stored here:
+-- the plan follows what Stripe says the subscription is (subscription_plan, from Stripe's signed notices), as before.
+-- It holds Stripe's ids (the subscription, its item, the customer, the two prices, the change's invoice, the payment
+-- method charged, and while a payment waits Stripe's page to finish it), never an email address or a card's details; it
+-- goes with the workspace's row when the workspace is deleted.
+--
+-- The first statement fails on a database that already has this migration, so a second application stops before it
+-- changes anything.
+ALTER TABLE workspace ADD COLUMN plan_change TEXT CHECK (plan_change IS NULL OR (length(CAST(plan_change AS BLOB)) BETWEEN 2 AND 4096 AND json_valid(plan_change)));

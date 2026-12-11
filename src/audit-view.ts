@@ -131,6 +131,9 @@ export const ACTOR_OF_EVENT: Readonly<Record<AuditEvent, "server" | "mail" | "vi
   mail_check_sent: "server",
   content_mark_cleared: "server",
   warning_cycle_restarted: "server",
+  plan_change_requested: "account",
+  plan_change_outcome: "provider",
+  plan_change_cleared: "server",
 };
 
 /** How many rows one page of the viewer holds. */

@@ -166,6 +166,19 @@ export const AUDIT_EVENTS = [
   // started. The detail names the action (`action`: subscription_cancel, checkout_expire, invoices_void, files_copy)
   // and who (`actor`, or `by`); its result row follows when the act's answer came.
   "action_started",
+  // Plan 14, changing plan (src/plan-change.ts): a subscriber confirmed a change, written with its taking in hand and
+  // before Stripe is asked to change anything (`plan`, `plan_was`, the amount due today and its currency, `again` for
+  // a confirmation sent again after a lost answer); and its outcome (`outcome`: changed, bank_approval, processing,
+  // card_failed, refused, stripe_refused, no_answer, expired, cleaned_up, paid_unapplied, refunded, stuck, credited; with
+  // `plan`, `plan_was`, and `voided`, `void_due`, `bank`, `late`, `differs`, `credited`, `credit_failed` or
+  // `credit_over_cap` where they apply), written by the account (its confirmation or its
+  // own preview's clean-up), by Stripe's notice under no account, or by the billing sweep (the server's id, `by`
+  // billing_sweep). Never a Stripe id.
+  "plan_change_requested",
+  "plan_change_outcome",
+  // Plan 14, rework round 4 F2: the operator removed a workspace's plan change (`plan-change clear`), under the operator's
+  // fixed id with `by` cli and the state it was in.
+  "plan_change_cleared",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -217,6 +230,7 @@ export const ADMIN_EVENTS = [
   "billing_checkout_expired",
   // The row before such a step (0.1.119), by the same rule: the sweep's own (by billing_sweep) is no admin action.
   "action_started",
+  "plan_change_cleared",
 ] as const satisfies readonly AuditEvent[];
 
 /** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
