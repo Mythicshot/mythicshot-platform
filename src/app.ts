@@ -3,6 +3,8 @@ import { accessRoutes } from "./access.ts";
 import { accountRemovalRoutes } from "./account-removal.ts";
 import { backLinkRoutes } from "./back-link.ts";
 import { adminRoutes } from "./admin-api.ts";
+import { adminEditRoutes } from "./admin-edit.ts";
+import { auditViewRoutes } from "./audit-view.ts";
 import { billingRoutes } from "./billing.ts";
 import { brandRoutes } from "./brand-routes.ts";
 import { chapterRoutes } from "./chapters.ts";
@@ -32,6 +34,7 @@ import { sharePageRoutes } from "./media-page.ts";
 import type { Deps } from "./ports.ts";
 import { pageRoutes } from "./page.ts";
 import { pageRoutesForAccounts } from "./pages.ts";
+import { planChangeRoutes } from "./plan-change.ts";
 import { publishRoutes } from "./publish.ts";
 import { restrictedAnswer, restrictedRoutes } from "./restricted.ts";
 import { setupRoutes } from "./setup.ts";
@@ -89,6 +92,8 @@ export function createApp(deps: Deps): Hono {
   connectRoutes(app, deps);
   tokenRoutes(app, deps);
   adminRoutes(app, deps);
+  adminEditRoutes(app, deps);
+  auditViewRoutes(app, deps);
   // The Admin page's scheduled jobs (Plan 7c, src/jobs-api.ts).
   jobsRoutes(app, deps);
   inviteRoutes(app, deps);
@@ -100,6 +105,8 @@ export function createApp(deps: Deps): Hono {
   termsRoutes(app, deps);
   // Only with the three Stripe settings: without them no billing route exists.
   billingRoutes(app, deps);
+  // Changing plan (Plan 14, src/plan-change.ts): with the Stripe settings only, as billing's own routes.
+  planChangeRoutes(app, deps);
   pageRoutesForAccounts(app, deps);
   dashRoutes(app, deps);
   // The clip editor's page, files and worker (src/dash/clip-routes.ts).

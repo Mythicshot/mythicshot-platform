@@ -146,10 +146,10 @@ describe("the credit's pieces", () => {
     expect(creditOf({ billing: BILLING_ALL, creditLine: false }, 1)).toEqual({ line: false, stamp: true });
     expect(NO_CREDIT).toEqual({ line: false, stamp: false });
     // The expression takes a workspace column of the query, never anything else.
-    for (const bad of ["?", "t.id", "'ws_x'", "t.workspace_id; DROP TABLE tour", "tt.workspace_idx"]) expect(() => creditSql({}, bad), bad).toThrow();
+    for (const bad of ["?", "t.id", "'ws_x'", "t.workspace_id; DROP TABLE tour", "tt.workspace_idx"]) expect(() => creditSql({}, bad, true, null), bad).toThrow();
     // Without billing and with the line off for the site, nothing is read at all.
-    expect(creditSql({ creditLine: false }, "t.workspace_id")).toBe("0");
-    expect(creditSql({}, "t.workspace_id")).not.toMatch(/billing|subscription|stripe/);
+    expect(creditSql({ creditLine: false }, "t.workspace_id", true, null)).toBe("0");
+    expect(creditSql({}, "t.workspace_id", true, null)).not.toMatch(/billing|subscription|stripe/);
   });
 
   it("the stamp's mark is the brand's small mark, without its title, hidden from screen readers, with presentation attributes only", () => {
@@ -275,7 +275,7 @@ describe("who sees what", () => {
                     }
                   }
     for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
-    const sql = creditSql(deps.config, "m.workspace_id");
+    const sql = creditSql(deps.config, "m.workspace_id", true, null);
     let stamps = 0;
     let hides = 0;
     const locks = new Map<string, number>();

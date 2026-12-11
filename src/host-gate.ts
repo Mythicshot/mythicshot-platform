@@ -154,6 +154,11 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "POST /api/v1/billing/checkout": "app",
   "POST /api/v1/billing/portal": "app",
   "POST /api/v1/billing/webhook": "app",
+  // Changing plan (src/plan-change.ts, Plan 14): the Billing card's two requests take a session alone, as billing's own.
+  "POST /api/v1/billing/plan-change/preview": "app",
+  "POST /api/v1/billing/plan-change": "app",
+  // Plan 14 step 3: the Billing card's "Keep my current plan".
+  "POST /api/v1/billing/plan-change/undo": "app",
 
   // Connecting the desktop app (src/connect.ts). The app has no credential yet and talks to
   // whichever address it was set up with (an install from before this had only the tours
@@ -177,6 +182,14 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /api/v1/admin/summary": "app",
   "GET /api/v1/admin/accounts": "app",
   "PATCH /api/v1/admin/workspaces/:id": "app",
+  // One workspace on the Admin page (src/admin-edit.ts): its read, its name, its account's username, and with billing its plan and trial end.
+  "GET /api/v1/admin/workspaces/:id": "app",
+  "PUT /api/v1/admin/workspaces/:id/name": "app",
+  "PUT /api/v1/admin/accounts/:id/username": "app",
+  "GET /api/v1/admin/audit": "app",
+  "GET /api/v1/admin/audit.csv": "app",
+  "PUT /api/v1/admin/workspaces/:id/plan": "app",
+  "PUT /api/v1/admin/workspaces/:id/trial-end": "app",
   "POST /api/v1/admin/invites": "app",
   "GET /api/v1/admin/invites": "app",
   "POST /api/v1/admin/invites/:id/resend": "app",

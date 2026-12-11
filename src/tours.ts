@@ -44,6 +44,7 @@ import { batchWithKept, keptOnly } from "./kept.ts";
 import { clearReplaced } from "./replace.ts";
 import type { Deps, Stmt } from "./ports.ts";
 import { TOUR_BYTES_SQL } from "./usage.ts";
+import { withoutGrantToo } from "./billing-rules.ts";
 import { beforeCreditLineToo, creditOf, creditSql } from "./credit.ts";
 import { beforeStampedToo, tourStampedSql } from "./stamped.ts";
 import { VERSION } from "./version.ts";
@@ -217,12 +218,13 @@ export function tourRoutes(app: Hono, deps: Deps): void {
                   WHERE k.id = ? AND k.workspace_id = w.id
                     AND k.user_id IN (SELECT u.id FROM user u WHERE u.workspace_id = w.id
                                       UNION SELECT m.user_id FROM membership m WHERE m.workspace_id = w.id)) AS account_id,
-                ${creditSql(deps.config, "q.workspace_id", column)} AS credit
+                ${creditSql(deps.config, "q.workspace_id", column, { now: deps.now(), withEnd: true })} AS credit
            FROM (SELECT ? AS workspace_id) q JOIN workspace w ON w.id = q.workspace_id`;
     let row: Row | null;
     try {
+      // A plan the admin gave is read too (its clauses marked): on a database before migration 0050, without it (withoutGrantToo).
       row = await beforeCreditLineToo(
-        () => deps.db.first<Row>(meSql(true), [auth.tokenId, auth.workspaceId]),
+        () => withoutGrantToo(meSql(true), (sql) => deps.db.first<Row>(sql, [auth.tokenId, auth.workspaceId])),
         () => deps.db.first<Row>(meSql(false), [auth.tokenId, auth.workspaceId]),
       );
     } catch (err) {

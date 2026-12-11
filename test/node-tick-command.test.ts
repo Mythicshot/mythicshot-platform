@@ -219,7 +219,7 @@ describe("the separate commands, still run by their own cron lines", () => {
     for (let i = 0; i < 3; i++) exec(s.dir, "INSERT INTO audit (id, at, event) VALUES (?, ?, 'signin')", [`aud_${String(i).repeat(24)}`, Date.now() - 400 * 86_400_000]);
     const r = await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim"]);
     expect(r.code).toBe(1);
-    expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1}' }]);
+    expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1,"keep_days":365,"admin_keep_days":2555}' }]); // with the days it keeps rows: the trim was on (src/audit-view.ts reads them)
   });
 
   it("after Start, with no tick for 45 minutes, a separate command runs its job after all, with the normal claim, and says so", async () => {
@@ -298,7 +298,7 @@ describe("the separate commands, still run by their own cron lines", () => {
     const r = await run({ ...s.env, AUDIT_TRIM: "on" }, ["tick"], T0);
     expect(r.code).toBe(1);
     expect(r.lines.at(-1)).toBe("Tick done. Jobs run: 1. Failed: 0.");
-    expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1}' }]);
+    expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1,"keep_days":365,"admin_keep_days":2555}' }]); // with the days it keeps rows: the trim was on (src/audit-view.ts reads them)
   });
 
   it("a dry run records nothing and claims nothing", async () => {

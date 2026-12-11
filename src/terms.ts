@@ -46,6 +46,7 @@ import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { apiError, json, noContent } from "./http.ts";
 import { httpsAddressFrom } from "./https-address.ts";
+import { OPERATOR_ACTOR } from "./jobs.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { csrfFor, readSessionCookie } from "./sessions.ts";
 import { ownJsonBody } from "./signin.ts";
@@ -417,7 +418,9 @@ function refusedFor(err: unknown, column: string): boolean {
  * with the same canonical content exists, with its number and id when it can be read; "busy"
  * when another version took the next number at the same moment. Nothing is written either way.
  * One read and one write; the write takes the next seq in the same statement, and the
- * database's unique digest and number decide between two publishes at once.
+ * database's unique digest and number decide between two publishes at once. The write's batch
+ * holds the audit row `terms_published` (the version as the subject), recorded under
+ * the operator's fixed id with `by: "cli"`: only the server's command publishes terms.
  */
 export async function publishTerms(
   deps: Deps,
@@ -428,15 +431,12 @@ export async function publishTerms(
   const id = newTermsId();
   const t = file.terms;
   try {
-    await deps.db.run(`INSERT INTO terms_version (${VERSION_COLUMNS}) SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM terms_version`, [
-      id,
-      t.title,
-      t.version,
-      JSON.stringify(t.points),
-      JSON.stringify(t.links),
-      t.body,
-      file.sha256,
-      deps.now(),
+    await deps.db.batch([
+      {
+        sql: `INSERT INTO terms_version (${VERSION_COLUMNS}) SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM terms_version`,
+        params: [id, t.title, t.version, JSON.stringify(t.points), JSON.stringify(t.links), t.body, file.sha256, deps.now()],
+      },
+      auditStatement(deps, { event: "terms_published", userId: OPERATOR_ACTOR, subject: id, detail: { by: "cli" } }),
     ]);
   } catch (err) {
     if (isSameContent(err)) return { ok: false, problem: "same", version: null };

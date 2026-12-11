@@ -17,17 +17,29 @@ import {
   bounds,
   clamp,
   clampPoint,
+  cropBy,
   defaultStyle,
   degenerate,
-  dragLength,
   handleAt,
   handles,
+  hasText,
   hidesSomething,
   itemAt,
+  MIN_CROP,
+  norm,
+  HANDLE_SCREEN,
+  fillStartOf,
+  isFull,
+  textAnchor,
+  textOf,
+  withText,
+  moved,
   movedWithin,
   resized,
   settled,
   toFront,
+  type Box,
+  type Crop,
   type HideAs,
   type Item,
   type Point,
@@ -36,12 +48,14 @@ import {
 import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } from "../draw/render.ts";
 import { canvasFont } from "../draw/text.ts";
 import { PICTURE_BUDGET } from "../draw/pixels.ts";
-import { RAIL, dragTo, isLive, pressOutcome, startDrag, stepAt, textAt, toolForKey, type ToolId } from "../draw/tools.ts";
-import { firstFitting } from "../editor/picture.ts";
+import { drawnEnough, dragTo, isLive, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
+import { firstFitting, type Encoding } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
 import { readItemFile } from "./read-file.ts";
-import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
+import { keep, recall } from "./remember.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, QUALITY, downloadEncoding, formatEncodings, formatOf, imageType, maxBytesFor, mimeOf, previewSize, qualityOf, type Format, type ItemView } from "./save-rules.ts";
+import { downloadName, handOver, type DownloadEnv } from "./download.ts";
 import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
@@ -62,16 +76,22 @@ const all = <T extends Element = HTMLElement>(sel: string) => [...document.query
 
 // ---- State -----------------------------------------------------------------------------------
 
-type Snap = { items: Item[]; sel: number | null };
+/** One undo step: the items, the selection and the crop (a rectangle of the loaded picture, never a copy of it). */
+type Snap = { items: Item[]; sel: number | null; crop: Crop; v: number };
 type Drag =
-  | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point }
+  | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point; end: Point; full: boolean }
   | { mode: "press"; start: Point; hit: Item | null }
+  | { mode: "crop"; start: Point; frame: Box; hit: Item | null }
   | { mode: "move" | "handle"; h: number; start: Point; orig: Item; moved: boolean };
 
 let id = "";
 let item: ItemView | null = null;
 let type: "png" | "jpg" = "png";
 let base: ImageBitmap | null = null;
+/** The part of the loaded picture shown and saved; W x H is its size. */
+let crop: Crop = { x: 0, y: 0, w: 1, h: 1 };
+/** A crop frame drawn and waiting for Apply crop (Enter) or Cancel (Esc), in the shown picture's pixels. */
+let pendingCrop: Box | null = null;
 let W = 1;
 let H = 1;
 let items: Item[] = [];
@@ -79,6 +99,8 @@ let sel: number | null = null;
 let tool: ToolId = "select";
 let zoomSet: number | null = null;
 let hideMode: HideAs = "pixelate";
+/** Keeps each tool's style for the next page load. */
+const keepStyles = () => keep(store, { styles, hide: hideMode });
 let panelOpen = false;
 let dirty = false;
 let msg: { t: string; text: string } | null = null;
@@ -88,18 +110,44 @@ let text: { id: number } | { at: Point } | null = null;
 let busy = false;
 /** The pointer of the drag under way: a second one (another finger, a pen) is ignored. */
 let pointer: number | null = null;
-/** The items as last saved or loaded: the page has unsaved changes while they differ (an Undo back to them is saved again). */
-let savedItems = "[]";
+/**
+ * A number for each state of the items and crop: every change takes a new one, an Undo or Redo brings its
+ * state's back. The page has unsaved changes while it differs from the one last saved or loaded (an Undo
+ * back to it is saved again), found without comparing the items themselves at every draw.
+ */
+let version = 0;
+let versions = 0;
+let savedVersion = 0;
 /** What a save under way created and has not committed: given up if the page is left (save-rules.ts). */
 const leftover = new Leftover();
 const history = new History<Snap>();
-const styles: Record<string, Style> = Object.fromEntries(RAIL.flatMap((g) => g.tools).map((t) => [t.id, defaultStyle()]));
+/** The browser's storage for the remembered styles, or null where it cannot be reached. */
+const store = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+})();
+/**
+ * Each tool's whole style, remembered across page loads as the desktop remembers it across captures
+ * (src/image/remember.ts); Select and Crop show a plain one.
+ */
+const remembered = recall(store, startStyles(), "pixelate");
+const styles: Record<string, Style> = remembered.styles;
+hideMode = remembered.hide;
+const plainStyle = defaultStyle();
+const toolStyle = (): Style => styles[tool] ?? plainStyle;
 const shadows = new ShadowCache();
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const selItem = () => items.find((i) => i.id === sel) ?? null;
-const curStyle = (): Style => selItem()?.style ?? styles[tool];
-const snap = (): Snap => ({ items: clone(items), sel });
+const curStyle = (): Style => selItem()?.style ?? toolStyle();
+const snap = (): Snap => ({ items: clone(items), sel, crop: { ...crop }, v: version });
+/** A change to the items or the crop: a state of its own. */
+const changed = () => {
+  version = ++versions;
+};
 
 // ---- Drawing ---------------------------------------------------------------------------------
 
@@ -133,8 +181,8 @@ function zoom(): number {
 /** Draws the picture, its items and the selection now. */
 function draw(): void {
   frame = 0;
-  const live = drag !== null && drag.mode !== "press" ? (drag.mode === "draw" ? drag.it.id : sel) : null;
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live);
+  const live = drag === null || drag.mode === "press" || drag.mode === "crop" ? null : drag.mode === "draw" ? drag.it.id : sel;
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop);
   renderChrome();
   refresh();
 }
@@ -150,7 +198,7 @@ function svgEl(name: string, attrs: Record<string, string | number>): SVGElement
   return e;
 }
 
-/** The selection, as the desktop draws it: a gold outline 3 points outside the item over a dark halo, and white handles; an arrow only its two ends. */
+/** The selection, as the desktop draws it: a gold outline 3 points outside the item over a dark halo, and white handles (a line and an arrow only their two ends). */
 function renderChrome(): void {
   const svg = $("ie-chrome");
   const z = zoom();
@@ -158,12 +206,31 @@ function renderChrome(): void {
   svg.setAttribute("height", String(H * z));
   const parts: SVGElement[] = [];
   const it = selItem();
+  // A crop frame: everything outside it dimmed (black at alpha 150, as the desktop's), the frame outlined, its two buttons under it.
+  const frame = drag !== null && drag.mode === "crop" ? norm(drag.frame) : pendingCrop;
+  if (frame !== null) {
+    const f = { x: frame.x * z, y: frame.y * z, w: frame.w * z, h: frame.h * z };
+    const dim = { fill: "#000000", "fill-opacity": 150 / 255 };
+    parts.push(
+      svgEl("rect", { ...dim, x: 0, y: 0, width: W * z, height: Math.max(0, f.y) }),
+      svgEl("rect", { ...dim, x: 0, y: f.y + f.h, width: W * z, height: Math.max(0, H * z - f.y - f.h) }),
+      svgEl("rect", { ...dim, x: 0, y: f.y, width: Math.max(0, f.x), height: f.h }),
+      svgEl("rect", { ...dim, x: f.x + f.w, y: f.y, width: Math.max(0, W * z - f.x - f.w), height: f.h }),
+      svgEl("rect", { x: f.x, y: f.y, width: f.w, height: f.h, fill: "none", stroke: "#16121c", "stroke-width": 3 }),
+      svgEl("rect", { x: f.x, y: f.y, width: f.w, height: f.h, fill: "none", stroke: "#f5b841", "stroke-width": 1 }),
+    );
+  }
+  const bar = $("ie-cropbar");
+  bar.hidden = pendingCrop === null;
+  if (pendingCrop !== null) {
+    bar.style.left = `${Math.max(0, pendingCrop.x * z)}px`;
+    bar.style.top = `${(pendingCrop.y + pendingCrop.h) * z + 8}px`;
+  }
   if (it !== null) {
-    if (it.kind !== "arrow") {
-      const b = bounds(it, env.widthOf);
-      const box = { x: b.x * z - 3, y: b.y * z - 3, width: b.w * z + 6, height: b.h * z + 6, fill: "none" };
-      parts.push(svgEl("rect", { ...box, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...box, stroke: "#f5b841", "stroke-width": 1 }));
-    }
+    // Every selected item shows the outline around its bounds, a line and an arrow too (the desktop's).
+    const b = bounds(it, env.widthOf);
+    const box = { x: b.x * z - 3, y: b.y * z - 3, width: b.w * z + 6, height: b.h * z + 6, fill: "none" };
+    parts.push(svgEl("rect", { ...box, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...box, stroke: "#f5b841", "stroke-width": 1 }));
     for (const h of handles(it)) {
       const sq = { x: h.x * z - 4, y: h.y * z - 4, width: 8, height: 8, fill: "#ffffff" };
       parts.push(svgEl("rect", { ...sq, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...sq, stroke: "#f5b841", "stroke-width": 1 }));
@@ -246,13 +313,13 @@ function refresh(): void {
   for (const e of all(".ie-hidewrap")) e.hidden = !(tool === "obfuscate" || obfSel);
   for (const s of all<HTMLSelectElement>(".ie-hide")) s.value = obfSel ? it.mode : hideMode;
   for (const e of all(".ie-selonly")) e.hidden = it === null;
-  $("ie-edit-text").hidden = !(it !== null && it.kind === "text");
+  $("ie-edit-text").hidden = !hasText(it);
   $<HTMLButtonElement>("ie-undo").disabled = busy || !history.canUndo;
   $<HTMLButtonElement>("ie-redo").disabled = busy || !history.canRedo;
   $<HTMLButtonElement>("ie-save").disabled = busy || base === null;
   setOn($("ie-props"), panelOpen);
   $("ie-panel").hidden = !panelOpen;
-  dirty = JSON.stringify(items) !== savedItems;
+  dirty = version !== savedVersion;
   $("ie-msg").textContent = msg !== null ? msg.t + TEXT.dash + msg.text : dirty ? TEXT.unsaved : TEXT.saved;
   const size = W + TEXT.by + H;
   $("ie-size").textContent = size;
@@ -273,13 +340,46 @@ function refresh(): void {
 /** Records the state a change is about to leave (one undo step); the page then has unsaved changes. */
 function record(before: Snap = snap()): void {
   history.record(before);
+  changed();
   msg = null;
 }
 
 function restore(s: Snap): void {
   items = s.items;
+  version = s.v;
   sel = s.items.some((i) => i.id === s.sel) ? s.sel : null;
+  pendingCrop = null;
   msg = null;
+  setCrop(s.crop);
+}
+
+/** Shows `c` of the loaded picture: the canvas takes its size, the zoom follows, everything is drawn again. */
+function setCrop(c: Crop): void {
+  crop = { ...c };
+  W = c.w;
+  H = c.h;
+  const canvas = pic();
+  if (canvas.width !== W || canvas.height !== H) {
+    canvas.width = W;
+    canvas.height = H;
+  }
+  applyZoom();
+  draw();
+}
+
+/** Crops the picture to the frame waiting (the desktop's Document::crop): one undo step, items kept as objects in their places on it. */
+function applyCrop(): void {
+  if (busy || pendingCrop === null) return;
+  const next = cropBy(crop, pendingCrop, W, H);
+  pendingCrop = null;
+  if (next === null) return draw();
+  record();
+  items = items.map((i) => moved(i, next.dx, next.dy));
+  setCrop(next.crop);
+}
+
+function cancelCrop(): void {
+  pendingCrop = null;
   draw();
 }
 
@@ -302,6 +402,7 @@ function setTool(t: ToolId): void {
   if (busy) return;
   if (!isLive(t)) return say(notYet(TOOL_LABEL[t]));
   if (text !== null) commitText();
+  pendingCrop = null;
   if (t !== tool) {
     tool = t;
     if (t !== "select") sel = null;
@@ -313,18 +414,31 @@ function setTool(t: ToolId): void {
 function setStyle(patch: Partial<Style>): void {
   if (busy) return refresh();
   const it = selItem();
-  const now = it?.style ?? styles[tool];
+  const now = curStyle();
   // A change that changes nothing (a value typed back as it was) is no undo step.
   if ((Object.keys(patch) as (keyof Style)[]).every((k) => patch[k] === now[k])) return refresh();
   if (it !== null) {
     const key = `style:${it.id}`;
     const now = Date.now();
     if (!history.burst(key, now)) record();
+    else changed();
     history.touched(key, now);
     Object.assign(it.style, patch);
-    Object.assign(styles[it.kind], patch);
-  } else Object.assign(styles[tool], patch);
+    // The tool that makes this kind remembers the item's whole style, as the desktop's remember_style.
+    if (styles[it.kind] !== undefined) styles[it.kind] = { ...it.style };
+  } else if (styles[tool] !== undefined) Object.assign(styles[tool], patch);
+  keepStyles();
   draw();
+}
+
+/**
+ * The colour Fill starts from when it is switched on, by the kind (src/draw/kinds.ts): white, as on the
+ * desktop, but a highlight's own yellow (white multiplied shows nothing) and the mockup shapes' see-through red.
+ */
+function fillOn(): string {
+  const it = selItem();
+  const kind = it !== null ? it.kind : toolOf(tool).kind;
+  return kind === null ? WHITE : fillStartOf(kind);
 }
 
 function setHideMode(mode: HideAs): void {
@@ -336,6 +450,7 @@ function setHideMode(mode: HideAs): void {
   }
   // The tool remembers the way of hiding last chosen, for a selected area too (as a style).
   hideMode = mode;
+  keepStyles();
   draw();
 }
 
@@ -372,13 +487,13 @@ function openText(it: Item | null, at?: Point): void {
   const z = zoom();
   // Editing a text selects it, whichever tool opened it.
   if (it !== null) sel = it.id;
-  const p = it !== null && it.kind === "text" ? { x: it.x, y: it.y } : at!;
+  const p = (it !== null ? textAnchor(it) : null) ?? at!;
   text = it !== null ? { id: it.id } : { at: p };
   const pop = $("ie-textpop");
   pop.style.left = `${Math.max(0, p.x * z)}px`;
   pop.style.top = `${Math.max(0, p.y * z)}px`;
   const input = $<HTMLTextAreaElement>("ie-text-in");
-  input.value = it !== null && it.kind === "text" ? it.text : "";
+  input.value = it !== null ? (textOf(it) ?? "") : "";
   pop.hidden = false;
   setTimeout(() => {
     input.focus();
@@ -398,16 +513,20 @@ function commitText(): void {
   closeText();
   if (t === null) return;
   if ("id" in t) {
-    const it = items.find((i) => i.id === t.id);
-    if (it === undefined || it.kind !== "text") return;
-    const v = value.replace(/\s+$/, "");
-    if (v === "") {
+    const at = items.findIndex((i) => i.id === t.id);
+    const it = at < 0 ? null : items[at];
+    if (it === null || textOf(it) === null) return;
+    // Kept as typed, trailing spaces too (the desktop's); a text emptied goes, a bubble keeps its box.
+    const next = withText(it, value);
+    if (next === null) {
       record();
       items = items.filter((i) => i !== it);
       sel = null;
-    } else if (v !== it.text) {
-      record();
-      it.text = v;
+    } else {
+      if (textOf(next) !== textOf(it)) {
+        record();
+        items[at] = next;
+      }
       sel = it.id;
     }
   } else {
@@ -459,7 +578,7 @@ function onDown(e: PointerEvent): void {
   const hit = itemAt(items, p, HIT_SCREEN / z, env.widthOf);
   if (tool === "select") {
     // Handles are grabbed only with Select, as on the desktop.
-    const hi = handleAt(selItem(), p, 6 / z);
+    const hi = handleAt(selItem(), p, HANDLE_SCREEN / z);
     if (hi >= 0) {
       drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
       return;
@@ -470,18 +589,24 @@ function onDown(e: PointerEvent): void {
   }
   // A drawing tool: a box or line tool starts its new item at once (a drag always makes one, over an
   // item too); what a click does instead is decided when the pointer is lifted (pressOutcome).
-  const it = startDrag(tool, p, W, H, styles[tool], nid, hideMode);
+  if (toolOf(tool).makes === "crop") {
+    pendingCrop = null;
+    drag = { mode: "crop", start: p, frame: { x: p.x, y: p.y, w: 0, h: 0 }, hit };
+    return draw();
+  }
+  const it = startDrag(tool, p, W, H, toolStyle(), nid, hideMode);
   if (it !== null) {
     nid++;
     const before = snap();
     items.push(it);
-    drag = { mode: "draw", it, before, hit, start: p };
+    const start = clampPoint(p, W, H);
+    drag = { mode: "draw", it, before, hit, start, end: start, full: false };
   } else drag = { mode: "press", start: p, hit };
 }
 
 function cursorAt(p: Point): string {
   const z = zoom();
-  if (tool === "select") return handleAt(selItem(), p, 6 / z) >= 0 ? "grab" : itemAt(items, p, HIT_SCREEN / z, env.widthOf) !== null ? "move" : "default";
+  if (tool === "select") return handleAt(selItem(), p, HANDLE_SCREEN / z) >= 0 ? "grab" : itemAt(items, p, HIT_SCREEN / z, env.widthOf) !== null ? "move" : "default";
   return tool === "text" ? "text" : "crosshair";
 }
 
@@ -499,10 +624,22 @@ function onMove(e: PointerEvent): void {
   }
   if (e.pointerId !== pointer) return;
   if (d.mode === "press") return;
+  if (d.mode === "crop") {
+    const c = clampPoint(p, W, H);
+    d.frame = { x: d.start.x, y: d.start.y, w: c.x - d.start.x, h: c.y - d.start.y };
+    return drawSoon();
+  }
   if (d.mode === "draw") {
-    const grown = dragTo(d.it, p, W, H);
+    const grown = dragTo(d.it, d.start, p, W, H);
     items[items.indexOf(d.it)] = grown;
     d.it = grown;
+    d.end = clampPoint(p, W, H);
+    // A pen stroke at its most points ends there, as if the button were let go, and says so once.
+    if (isFull(grown) && !d.full) {
+      d.full = true;
+      onUp();
+      return say(TEXT.penFull);
+    }
     return drawSoon();
   }
   const c = clampPoint(p, W, H);
@@ -528,16 +665,27 @@ function onUp(e?: PointerEvent): void {
   const d = drag;
   if (d === null) return;
   drag = null;
-  if (d.mode === "draw" || d.mode === "press") {
-    const end = e !== undefined ? toPic(e) : d.start;
-    const far = d.mode === "draw" ? dragLength(d.it) * zoom() >= MIN_DRAG_SCREEN : dragged(d.start, end);
+  if (d.mode === "draw" || d.mode === "press" || d.mode === "crop") {
+    const end = d.mode === "draw" ? d.end : e !== undefined ? toPic(e) : d.start;
+    const far = d.mode === "draw" ? drawnEnough(d.it, d.start, end, zoom()) : dragged(d.start, end);
     const outcome = pressOutcome(tool, far, d.hit);
+    if (d.mode === "crop") {
+      const f = norm(d.frame);
+      // A frame more than MIN_CROP pixels each way waits for Apply crop (Enter) or Cancel (Esc).
+      if (outcome === "crop" && f.w > MIN_CROP && f.h > MIN_CROP) pendingCrop = f;
+    }
     if (d.mode === "draw") {
       const at = items.indexOf(d.it);
       if (outcome === "draw" && !degenerate(settled(d.it))) {
         items[at] = settled(d.it);
         record(d.before);
         sel = d.it.id;
+        // An item with text drawn by a drag (a bubble) opens its text box at once, as on the desktop,
+        // drawn first so its handles, Undo and the status line are right while it is typed.
+        if (hasText(d.it)) {
+          draw();
+          return openText(items[at]);
+        }
       } else items.splice(at, 1);
     }
     if (outcome === "select" && d.hit !== null) {
@@ -568,10 +716,13 @@ function cancelDrag(): void {
   pointer = null;
   if (d === null) return;
   if (d.mode === "draw") items = items.filter((i) => i !== d.it);
-  else if (d.mode !== "press" && d.moved) {
+  else if (d.mode !== "press" && d.mode !== "crop" && d.moved) {
     // Taken back as if it never started: the redo list stays as it was.
     const before = history.drop();
-    if (before !== null) items = before.items;
+    if (before !== null) {
+      items = before.items;
+      version = before.v;
+    }
   }
   draw();
 }
@@ -726,7 +877,10 @@ async function load(again = false): Promise<boolean> {
     return false;
   }
   items = [];
-  savedItems = "[]";
+  crop = { x: 0, y: 0, w: W, h: H };
+  pendingCrop = null;
+  changed();
+  savedVersion = version;
   sel = null;
   drag = null;
   closeText();
@@ -750,20 +904,22 @@ const limits = () => {
 
 const blobOf = (canvas: HTMLCanvasElement, mime: string, quality?: number) => new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), mime, quality));
 
-/** The new picture, in the first encoding that fits the limit; or why there is none. */
-async function encode(canvas: HTMLCanvasElement, max: number): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
-  const tries = saveEncodings(type);
+/** A JPEG has no transparency: the picture on white, as a browser would show it, never on black. */
+function onWhiteOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const w = env.surface(canvas.width, canvas.height);
+  w.ctx.fillStyle = "#ffffffff";
+  w.ctx.fillRect(0, 0, canvas.width, canvas.height);
+  w.ctx.drawImage(canvas, 0, 0);
+  return w.canvas as HTMLCanvasElement;
+}
+
+/** The new picture, in the first of these encodings that fits the limit; or why there is none. */
+async function encode(canvas: HTMLCanvasElement, max: number, tries: Encoding[]): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
   const sizes: (number | null)[] = [];
-  // A JPEG has no transparency: the picture goes on white first, as a browser would show it, never on black.
+  // Every JPEG tried is made from the picture on white.
   let onWhite: HTMLCanvasElement | null = null;
   for (const e of tries) {
-    if (e.type === "jpg" && onWhite === null) {
-      const w = env.surface(canvas.width, canvas.height);
-      w.ctx.fillStyle = "#ffffffff";
-      w.ctx.fillRect(0, 0, canvas.width, canvas.height);
-      w.ctx.drawImage(canvas, 0, 0);
-      onWhite = w.canvas as HTMLCanvasElement;
-    }
+    if (e.type === "jpg" && onWhite === null) onWhite = onWhiteOf(canvas);
     const b = await blobOf(e.type === "jpg" && onWhite !== null ? onWhite : canvas, mimeOf(e), e.quality);
     sizes.push(b === null || b.type !== mimeOf(e) ? null : b.size);
     if (firstFitting(sizes, max) === sizes.length - 1 && b !== null) return { blob: b, mime: mimeOf(e) };
@@ -788,13 +944,38 @@ async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
 
 let opener: HTMLElement | null = null;
 
+/** The dialog's Format row as chosen: PNG or JPEG, and the JPEG quality. */
+type Choice = { format: Format; quality: number };
+
+function choice(): Choice {
+  const jpg = document.querySelector<HTMLInputElement>("#ie-dialog input[name=ie-fmt][value=jpg]")!.checked;
+  return { format: jpg ? "jpg" : "png", quality: qualityOf($<HTMLInputElement>("ie-quality").value) };
+}
+
+/** Shows the row's choice: the radio checked, and the quality slider (with its value) only while JPEG is chosen. */
+function showChoice(c: Choice): void {
+  for (const r of all<HTMLInputElement>("#ie-dialog input[name=ie-fmt]")) r.checked = r.value === c.format;
+  $("ie-q").hidden = c.format !== "jpg";
+  $<HTMLInputElement>("ie-quality").value = String(c.quality);
+  $("ie-quality-out").textContent = String(c.quality);
+}
+
 function openSave(): void {
   if (busy || base === null || drag !== null) return;
   if (text !== null) commitText();
+  // A crop frame not applied is removed and said, so nothing is saved as if it were cropped (the desktop
+  // has no rule for it: it saves the whole picture and keeps the frame).
+  if (pendingCrop !== null) {
+    pendingCrop = null;
+    say(TEXT.cropDropped);
+    draw();
+  }
   closePicker(false);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $("ie-dialog-caution").hidden = !hidesSomething(items);
   $("ie-dialog-new").hidden = !hidesSomething(items);
+  // The Format row starts at the image's own type every time, JPEG at the start quality.
+  showChoice({ format: formatOf(type), quality: QUALITY.start });
   $("ie-dialog").hidden = false;
   document.querySelector<HTMLElement>("#ie-dialog [data-save=replace]")!.focus();
 }
@@ -806,7 +987,16 @@ function closeSave(): void {
   back?.focus();
 }
 
-async function save(mode: "replace" | "new"): Promise<void> {
+/**
+ * The picture as it will be saved: the loaded picture cut to its crop, at the shown size, with every item
+ * and the hiding (blocks scaled to the loaded picture). The one way Save, its preview and Download make
+ * their pixels, so none of them can differ from the others or from the screen.
+ */
+function asSaved(from: ImageBitmap): HTMLCanvasElement {
+  return flatten(from, W, H, items, env, crop).canvas as HTMLCanvasElement;
+}
+
+async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
   if (busy || base === null || item === null) return;
   busy = true;
   say(TEXT.saving);
@@ -826,16 +1016,16 @@ async function save(mode: "replace" | "new"): Promise<void> {
     next = null;
   };
   try {
-    const surface = flatten(base, W, H, items, env);
-    const sent = surface.canvas as HTMLCanvasElement;
-    const encoded = await encode(sent, maxBytesFor(opened.access, limits()));
+    const sent = asSaved(base);
+    const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality));
     if (encoded === "failed") return finish(MAKE_FAILED.failed);
     if (encoded === "too_large") return finish(mode === "new" && opened.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
     made = encoded;
     preview = opened.has_preview === true ? await previewOf(sent) : null;
     // What the page shows once the replace is saved, made now: if the browser cannot make it, nothing is
     // sent, so the page never goes on showing (and saving from) a picture older than the image's file.
-    if (mode === "replace") next = await createImageBitmap(sent);
+    // A JPEG is the picture on white: the page shows that too, never a transparency the saved file does not have.
+    if (mode === "replace") next = await createImageBitmap(made.mime === "image/jpeg" ? onWhiteOf(sent) : sent);
     // "Save as a new image": the image as it is on the site now, read just before sending. Changed since
     // it was opened: nothing is made. Else the new one gets who may view it as it is now, never wider,
     // and its title as it is now.
@@ -904,7 +1094,11 @@ async function save(mode: "replace" | "new"): Promise<void> {
   item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
   type = made.mime === "image/png" ? "png" : "jpg";
   items = [];
-  savedItems = "[]";
+  // The picture shown is the one just saved, the crop in it: its crop is now all of it.
+  crop = { x: 0, y: 0, w: W, h: H };
+  pendingCrop = null;
+  changed();
+  savedVersion = version;
   sel = null;
   history.clear();
   say(TEXT.replaced);
@@ -928,6 +1122,50 @@ async function save(mode: "replace" | "new"): Promise<void> {
   }
   if (back) say(TEXT.replaced);
   else refresh();
+}
+
+/** The page's own hand-over: a link with the download attribute, never added to the page, clicked once. */
+const browserDownload: DownloadEnv = {
+  createUrl: (blob) => URL.createObjectURL(blob),
+  revokeUrl: (url) => URL.revokeObjectURL(url),
+  click(url, name) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+  },
+  later: (fn, ms) => void window.setTimeout(fn, ms),
+};
+
+/**
+ * "Download image": the picture flattened exactly as a save makes it (the same renderer, the hidden
+ * parts destroyed, its true size), in the chosen format, handed to the browser as a file named after
+ * the image's title. No request of any kind, and nothing on the site or the page changes: the edits
+ * stay, still unsaved, and it works whatever the image on the site is now (these are the user's own
+ * pixels). Refused while a save runs; it holds the page for its own moment (busy), so no save starts
+ * while it encodes. Its result is said in the toast; the status line shows what it showed before.
+ */
+async function download(chosen: Choice): Promise<void> {
+  if (busy || base === null || item === null) return;
+  busy = true;
+  // The status line says "Saving…" while the file is made, then shows again what it showed before.
+  const before = msg;
+  say(TEXT.saving);
+  const title = item.title;
+  let line: string = MAKE_FAILED.failed;
+  try {
+    const sent = asSaved(base);
+    const e = downloadEncoding(chosen.format, chosen.quality);
+    const mime = mimeOf(e);
+    const b = await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality);
+    if (b !== null && b.type === mime && b.size > 0 && handOver(b, downloadName(title, mime), browserDownload)) line = TEXT.downloaded;
+  } catch {
+    // Said below: the browser could not make the file, and nothing was changed.
+  }
+  busy = false;
+  msg = before;
+  refresh();
+  toast(line);
 }
 
 /**
@@ -959,6 +1197,16 @@ function stale(): void {
 function wire(): void {
   const c = pic();
   c.addEventListener("pointerdown", onDown);
+  // A double-click on a text or a bubble edits it with any tool, as on the desktop.
+  c.addEventListener("dblclick", (e) => {
+    if (busy || base === null || drag !== null) return;
+    const hit = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
+    if (hit === null || !hasText(hit)) return;
+    if (text !== null) closeText();
+    sel = hit.id;
+    draw();
+    openText(hit);
+  });
   c.addEventListener("pointermove", onMove);
   c.addEventListener("pointerup", (e) => onUp(e));
   c.addEventListener("pointercancel", (e) => {
@@ -967,10 +1215,6 @@ function wire(): void {
   // The browser took the pointer away (a system gesture, a window switch): the drag is taken back, never finished.
   c.addEventListener("lostpointercapture", (e) => {
     if (e.pointerId === pointer && drag !== null) cancelDrag();
-  });
-  c.addEventListener("dblclick", (e) => {
-    const it = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
-    if ((tool === "select" || tool === "text") && it !== null && it.kind === "text") openText(it);
   });
   const input = $<HTMLTextAreaElement>("ie-text-in");
   input.addEventListener("keydown", (e) => {
@@ -987,6 +1231,8 @@ function wire(): void {
     }
   });
   $("ie-text-done").addEventListener("click", commitText);
+  $("ie-crop-apply").addEventListener("click", applyCrop);
+  $("ie-crop-cancel").addEventListener("click", cancelCrop);
   for (const d of all<HTMLInputElement>(".ie-dv")) initDragValue(d);
 
   document.addEventListener("click", (e) => {
@@ -996,8 +1242,11 @@ function wire(): void {
     if (b.classList.contains("ie-later")) return say(notYet(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     if (b.dataset.save !== undefined) {
       const how = b.dataset.save;
+      // The Format row as chosen, read before the dialog closes; Cancel changes nothing.
+      const chosen = choice();
       closeSave();
-      if (how === "replace" || how === "new") void save(how);
+      if (how === "replace" || how === "new") void save(how, chosen);
+      else if (how === "download") void download(chosen);
       return;
     }
     // While a save runs, only the view changes (zoom, the panel): nothing that edits.
@@ -1005,9 +1254,9 @@ function wire(): void {
     if (b.classList.contains("ie-sw")) {
       const fill = b.classList.contains("ie-c-fillc");
       if (pickerOpenFor(b)) return closePicker(true);
-      return openPicker(b, fill ? (curStyle().fill ?? WHITE) : curStyle().stroke, (hex) => setStyle(fill ? { fill: hex } : { stroke: hex }));
+      return openPicker(b, fill ? (curStyle().fill ?? fillOn()) : curStyle().stroke, (hex) => setStyle(fill ? { fill: hex } : { stroke: hex }));
     }
-    if (b.classList.contains("ie-c-fill")) return setStyle({ fill: curStyle().fill !== null ? null : WHITE });
+    if (b.classList.contains("ie-c-fill")) return setStyle({ fill: curStyle().fill !== null ? null : fillOn() });
     if (b.classList.contains("ie-c-shadow")) return setStyle({ shadow: !curStyle().shadow });
     if (b.id === "ie-props") return setPanel(!panelOpen);
     const acts: Record<string, () => void> = {
@@ -1029,16 +1278,19 @@ function wire(): void {
   });
   document.addEventListener("change", (e) => {
     const t = e.target as HTMLInputElement;
-    if (t.type === "checkbox" && t.classList.contains("ie-c-fill")) setStyle({ fill: t.checked ? WHITE : null });
+    if (t.type === "checkbox" && t.classList.contains("ie-c-fill")) setStyle({ fill: t.checked ? fillOn() : null });
     else if (t.type === "checkbox" && t.classList.contains("ie-c-shadow")) setStyle({ shadow: t.checked });
     else if (t.classList.contains("ie-hide")) setHideMode(t.value as HideAs);
     else if (t.classList.contains("ie-zoom") && t.value !== "custom") setZoom(t.value === "fit" ? null : Number(t.value) / 100);
+    else if (t.name === "ie-fmt") showChoice(choice());
   });
+  // The quality's number follows the slider as it moves.
+  $("ie-quality").addEventListener("input", () => showChoice(choice()));
   $("ie-dialog").addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
-    // Tab stays inside the dialog.
-    const f = all<HTMLButtonElement>("#ie-dialog button");
-    const i = f.indexOf(document.activeElement as HTMLButtonElement);
+    // Tab stays inside the dialog: the Format row (the checked radio, the slider while shown), then the buttons in their row.
+    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null);
+    const i = f.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
   });
@@ -1076,7 +1328,14 @@ function wire(): void {
       }
       return;
     }
+    // Enter applies a crop frame, unless a button, a value or a list has the focus: its own Enter runs.
+    const control = t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLAnchorElement;
+    if (e.key === "Enter" && pendingCrop !== null && !control) {
+      e.preventDefault();
+      return applyCrop();
+    }
     if (e.key === "Escape") {
+      if (pendingCrop !== null) return cancelCrop();
       if (drag !== null) cancelDrag();
       else if (sel !== null) {
         sel = null;

@@ -167,7 +167,7 @@ describe("the dormant account", () => {
         "If you'd rather leave, there's nothing you need to do. This can't be undone.\n",
     );
     expect(await s.deps.db.all("SELECT stage, sent_at, named_at FROM dormant_warning WHERE workspace_id = ? ORDER BY claimed_at", [s.a.workspaceId])).toEqual(DORMANT_STAGES.map((stage, i) => ({ stage, sent_at: days[i], named_at: ACCOUNT_DAY })));
-    expect((await audits(s.deps, s.a.workspaceId, "billing_warning_sent")).slice(-4).map((r) => JSON.parse(r.detail as string))).toEqual(DORMANT_STAGES.map((stage) => ({ stage, kind: "dormant" })));
+    expect((await audits(s.deps, s.a.workspaceId, "billing_warning_sent")).slice(-4).map((r) => JSON.parse(r.detail as string))).toEqual(DORMANT_STAGES.map((stage) => ({ stage, kind: "dormant", named: ACCOUNT_DAY })));
     // The day before the removal day: still there.
     s.at(ACCOUNT_DAY - DAY + 3 * 3_600_000);
     await sweep(s);
@@ -354,10 +354,13 @@ describe("the review's points", () => {
     // Removal switched on in June: the cycle is two months old.
     s.at(at3(5, 10));
     const r = await sweep(s);
-    expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 1]);
+    // A's complete cycle, and B's first warning of April (B's trial is over too): both stale, both start over (rework round 4, G1).
+    expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 2]);
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     const again = mailsTo(s, s.a.email).slice(mails);
-    expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);
+    // Its removal day is no longer the day after the trial's end: the mail names the two apart (rework round 6, M3).
+    expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot content is removed in 30 days"]);
+    expect(again[0]!.text.split("\n")[0]).toBe("Your trial ended on 10 April 2027. On 10 July 2027 your tours, images and clips are removed.");
     expect((await stateOf(s, s.a.userId)).removed_at).toBe(Date.UTC(2027, 6, 10));
     for (const at of [at3(6, 3), at3(6, 9)]) {
       s.at(at);
@@ -409,8 +412,10 @@ describe("the review's points", () => {
     expect(sweepLines(dry)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
     const run = await sweep(s);
     expect(run.keptOffClockIds).toEqual([]);
-    expect(sweepLines(run)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
-    expect(billingCounts(run).kept_off_clock).toBe(2);
+    // B's mark under an allowance with no subscription counts for nothing: the run clears it first (rework round 3, E3d); A stays kept.
+    expect(sweepLines(run)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 1.");
+    expect(billingCounts(run).kept_off_clock).toBe(1);
+    expect(await s.deps.db.first("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [s.b.workspaceId])).toEqual({ at: null });
     expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
   });
 });

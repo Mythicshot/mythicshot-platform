@@ -39,6 +39,7 @@
     "src/image/main.ts",
     "src/image/picker.ts",
     "src/draw/render.ts",
+    "test/draw-render.test.ts",
     "scripts/clip-lab-page.ts",
     "src/player/vendor/**",
     "src/docs/client/**",

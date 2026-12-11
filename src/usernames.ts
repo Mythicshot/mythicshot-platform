@@ -91,6 +91,28 @@ export function parseUsername(v: unknown): UsernameResult {
 }
 
 /**
+ * True for a stored username of the shape rule alone: 3 to 30 characters, a lowercase ASCII letter
+ * first, then lowercase letters, digits and single inner hyphens. Not the reserved rule: an admin
+ * may give a held-back name (src/admin-edit.ts), and the audit record must hold any stored name.
+ */
+export function usernameShapeOk(v: unknown): v is string {
+  return typeof v === "string" && SHAPE.test(v);
+}
+
+/**
+ * The one stored form of a username for an admin's change (src/admin-edit.ts): parseUsername's
+ * result, except that with `allowReserved` a name refused only as reserved (or as holding the
+ * product's name) is taken, marked `reserved`; the shape rule always applies. Never throws.
+ */
+export function parseUsernameForAdmin(v: unknown, allowReserved: boolean): UsernameResult & { reserved?: boolean } {
+  const r = parseUsername(v);
+  if (r.ok || r.problem !== "reserved" || !allowReserved || typeof v !== "string") return r;
+  // The shape was checked already: the same trimmed, lowercased form parseUsername made.
+  const username = v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "").toLowerCase();
+  return SHAPE.test(username) ? { ok: true, username, reserved: true } : { ok: false, problem: "shape" };
+}
+
+/**
  * SQL that is 1 when an account has the username `?` once hyphens are removed from both ("mara" and
  * "ma-ra" are one name), else null: the read a new account's username is checked with (open sign-up
  * and invites), beside the guards of migration 0044 that hold it at the write. Takes one parameter.

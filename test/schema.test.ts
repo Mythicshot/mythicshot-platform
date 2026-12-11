@@ -13,7 +13,7 @@ const ACCOUNT_TABLES = ["audit", "membership", "rate_counter", "session", "signi
  * naming two items, and migration 0018's two, which keep published terms as they are; they do
  * nothing else: each body is one RAISE(ABORT, ...) and no statement that writes.
  */
-const GUARD_TRIGGERS = ["account_removal_content_kept", "media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted", "user_username_plain_insert", "user_username_plain_update"];
+const GUARD_TRIGGERS = ["account_removal_content_kept", "audit_seq_counter", "audit_seq_given", "audit_seq_grows", "audit_seq_kept", "audit_seq_kept_row", "audit_unchanged", "media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted", "user_username_plain_insert", "user_username_plain_update"];
 /**
  * The one trigger that writes (migration 0020): when a chapter's revision changes it empties
  * that same row's upload time, and nothing else. Held to this exact text, so it can never
@@ -35,12 +35,22 @@ const STAMPED_TRIGGER =
  */
 const RECORDED_CLICK_TRIGGER =
   "CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE rowid = NEW.rowid; END";
-const WRITING_TRIGGERS = ["chapter_stamped_follows_revision", "chapter_uploaded_follows_revision", "step_records_click"];
+const WRITING_TRIGGERS = ["audit_seq_fill", "chapter_stamped_follows_revision", "chapter_uploaded_follows_revision", "step_records_click"];
+/**
+ * The fourth trigger that writes (migration 0050, rework round 4 I1): a new audit row takes the next number
+ * of the record's own order, from the one-row table audit_seq, which then grows by one; that same row and
+ * that one table, nothing else. Held to this exact text too; its two guards refuse a number brought along
+ * and a number changed.
+ */
+const AUDIT_SEQ_TRIGGER =
+  "CREATE TRIGGER audit_seq_fill AFTER INSERT ON audit BEGIN UPDATE audit SET seq = (SELECT next FROM audit_seq WHERE id = 1) WHERE id = NEW.id; UPDATE audit_seq SET next = next + 1 WHERE id = 1; END";
+
 async function guardTriggers(deps: Deps): Promise<string[]> {
   const all = await deps.db.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name");
   expect(all.filter((r) => r.name === "chapter_uploaded_follows_revision").map((r) => r.sql)).toEqual([UPLOAD_TIME_TRIGGER]);
   expect(all.filter((r) => r.name === "chapter_stamped_follows_revision").map((r) => r.sql)).toEqual([STAMPED_TRIGGER]);
   expect(all.filter((r) => r.name === "step_records_click").map((r) => r.sql)).toEqual([RECORDED_CLICK_TRIGGER]);
+  expect(all.filter((r) => r.name === "audit_seq_fill").map((r) => r.sql)).toEqual([AUDIT_SEQ_TRIGGER]);
   const rows = all.filter((r) => !WRITING_TRIGGERS.includes(r.name));
   for (const r of rows) {
     const body = r.sql.slice(r.sql.toUpperCase().indexOf("BEGIN"));
@@ -56,6 +66,7 @@ const TABLES = [
   "api_token",
   "audit",
   "audit_hold",
+  "audit_seq",
   "billing_warning",
   "chapter",
   "connect_key",

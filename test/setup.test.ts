@@ -141,6 +141,13 @@ describe("when setup is unavailable", () => {
     expect((await post(deps, "/setup/claim", claimBody(CODE + "  "))).status).toBe(201);
   });
 
+  it("a workspace name with an ordinary emoji, written with its variation selector, is text: Caf\u00e9 \u2764\ufe0f (rework round 2, D5)", async () => {
+    const { deps } = await makeDeps({ setupCode: CODE });
+    const name = "Caf\u00e9 \u2764\ufe0f";
+    expect((await post(deps, "/setup/claim", claimBody(CODE, name))).status).toBe(201);
+    expect(await deps.db.first("SELECT name FROM workspace")).toEqual({ name });
+  });
+
   it("setupCodeFromEnv trims the configured value and treats an empty one as unset", () => {
     expect(setupCodeFromEnv(undefined)).toBeNull();
     expect(setupCodeFromEnv("")).toBeNull();

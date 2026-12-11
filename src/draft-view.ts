@@ -55,6 +55,7 @@
 // stylesheet, the fonts and pictures of this tour's API path alone, and no connection at all.
 import type { Hono } from "hono";
 import { requireAuth, type Auth } from "./auth.ts";
+import { withoutGrantToo } from "./billing-rules.ts";
 import { beforeCreditLineToo, creditOf, creditSql } from "./credit.ts";
 import { planRefusal } from "./draft.ts";
 import { apiError, json } from "./http.ts";
@@ -336,10 +337,10 @@ async function picturesOf(deps: Deps, auth: Auth, tourId: string): Promise<[Draf
 /** The tour's row, with its workspace's credit line switch and brand, in one read; null for a tour not of this workspace. */
 async function readTourOf(deps: Deps, auth: Auth, tourId: string): Promise<{ credit: unknown; brand: unknown } | null> {
   const read = (column: boolean, level: Parameters<typeof brandSql>[2]) =>
-    deps.db.first<{ credit: unknown; brand: unknown }>(
-      `SELECT ${creditSql(deps.config, "t.workspace_id", column)} AS credit, ${brandSql(deps.config, "t.workspace_id", level)} AS brand FROM tour t WHERE t.id = ? AND t.workspace_id = ?`,
-      [tourId, auth.workspaceId],
-    );
+    // A plan the admin gave is read too (its clauses marked): on a database before migration 0050, without it (withoutGrantToo).
+    withoutGrantToo(`SELECT ${creditSql(deps.config, "t.workspace_id", column, { now: deps.now(), withEnd: true })} AS credit, ${brandSql(deps.config, "t.workspace_id", level, { now: deps.now(), withEnd: true })} AS brand FROM tour t WHERE t.id = ? AND t.workspace_id = ?`, (sql) =>
+        deps.db.first<{ credit: unknown; brand: unknown }>(sql, [tourId, auth.workspaceId]),
+      );
   return beforeCreditLineToo(
     () => brandLevels((level) => read(true, level)),
     () => read(false, false),

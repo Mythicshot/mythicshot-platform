@@ -60,7 +60,7 @@
 import { newWorkspaceStatement } from "./billing-rules.ts";
 import type { Hono } from "hono";
 import { parseEmail } from "./accounts.ts";
-import { auditStatement } from "./audit.ts";
+import { actorNameOf, auditStatement } from "./audit.ts";
 import { hashToken, newId, requireAuth } from "./auth.ts";
 import { clientAddressOf } from "./client.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
@@ -275,7 +275,7 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
                    WHERE invite.id = excluded.id`,
             params: [id, email, hash, adminId, now, expiresAt, email, id, now, now, MAX_INVITES, email, now, MAX_INVITES],
           },
-          auditStatement(deps, { event: "invite_sent", userId: adminId, workspaceId: auth.workspaceId, subject: id, detail: { replaced: site.invite === null ? 0 : 1 } }, { onlyAfterOneChange: true }),
+          auditStatement(deps, { event: "invite_sent", userId: adminId, workspaceId: auth.workspaceId, subject: id, detail: { replaced: site.invite === null ? 0 : 1, actor: await actorNameOf(deps.db, adminId) } }, { onlyAfterOneChange: true }),
         ]);
       } catch (err) {
         // Another send or a cancel of this address, or another new invite that filled the
@@ -346,7 +346,7 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
         },
         // Unless that changed the one row (it was cancelled or accepted since the read, or the
         // cap filled up meanwhile), this fails and the whole batch is undone.
-        auditStatement(deps, { event: "invite_resent", userId: adminId, workspaceId: auth.workspaceId, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "invite_resent", userId: adminId, workspaceId: auth.workspaceId, subject: id, detail: { actor: await actorNameOf(deps.db, adminId) } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -366,7 +366,7 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
     try {
       await deps.db.batch([
         { sql: "DELETE FROM invite WHERE id = ?", params: [id] },
-        auditStatement(deps, { event: "invite_cancelled", userId: auth.session.userId, workspaceId: auth.workspaceId, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "invite_cancelled", userId: auth.session.userId, workspaceId: auth.workspaceId, subject: id, detail: { actor: await actorNameOf(deps.db, auth.session.userId) } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;

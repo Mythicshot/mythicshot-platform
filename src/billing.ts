@@ -36,7 +36,7 @@
 // or client secret is ever logged or put in an error or an address. The audit record holds the
 // workspace's id and short words only (src/audit.ts refuses anything else).
 import type { Hono } from "hono";
-import { auditStatement } from "./audit.ts";
+import { actorNameOf, auditStatement, newAuditId, recordableWord } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
@@ -67,17 +67,25 @@ import {
   isLive,
   isReadOnly,
   standingOf,
+  GRANT_AS_PLAN,
+  freePlanEndedAtOf,
+  grantOf,
+  grantedPlanNameOf,
+  planInForceOf,
   type BillingRow,
   type Standing,
 } from "./billing-rules.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { DORMANT_MS, ONE_ACCOUNT_SQL, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf, staleCycle } from "./removal-rules.ts";
+import { DORMANT_MS, ONE_ACCOUNT_SQL, SWEEP_ACTOR, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf, staleCycle } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
-import { isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { SUBREQUEST_BUDGET } from "./budget.ts";
+import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { DOWN_CLAIMS_SQL, DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -128,12 +136,12 @@ export const SUBSCRIPTION_ENDED = {
 } as const;
 
 /** What a dashboard route answers when Stripe did not answer as it should. Nothing was changed. */
-function stripeUnavailable(): Response {
+export function stripeUnavailable(): Response {
   return apiError(502, "stripe_unavailable", "the payment service did not answer; nothing was changed, try again in a moment");
 }
 
 /** The 429 of the routes that ask Stripe, with the time until the count starts again. */
-function tooMany(retryAfterSeconds: number): Response {
+export function tooMany(retryAfterSeconds: number): Response {
   const r = apiError(429, "rate_limited", "too many requests to the payment service from this workspace; try again later");
   r.headers.set("retry-after", String(retryAfterSeconds));
   return r;
@@ -167,6 +175,11 @@ function paidIn(row: BillingRow): PaidRow | null {
   return "price_id" in row ? (row as unknown as PaidRow) : null;
 }
 
+/** What a billing row read by billingRowOf says its subscriber pays (NO_PAID on a database before migration 0045): for src/plan-change.ts. */
+export function paidOfRow(row: BillingRow): PaidRow {
+  return paidIn(row) ?? NO_PAID;
+}
+
 /**
  * The price the Subscribe page showed for a checkout of this workspace, and the plan it was made for
  * (one call); null for none, and on a database migration 0045 has not reached (nothing shown was kept).
@@ -196,7 +209,7 @@ async function paidRowOf(deps: Deps, workspaceId: string): Promise<PaidRow> {
 }
 
 /** The billing row of one workspace, with what its subscriber pays, in one call. */
-async function billingRowOf(deps: Deps, workspaceId: string): Promise<BillingRow | null> {
+export async function billingRowOf(deps: Deps, workspaceId: string): Promise<BillingRow | null> {
   return firstBilled<BillingRow>(deps, (c) => `SELECT ${c} FROM workspace WHERE workspace.id = ?`, [workspaceId]);
 }
 
@@ -373,6 +386,12 @@ export type Subscription = {
   product: string | null;
   amount: number | null;
   currency: string | null;
+  /** Whether Stripe holds a pending update of it (pending_update, Plan 14): a change waiting for its payment. */
+  pending: boolean;
+  /** Its latest invoice's id (latest_invoice, the id or the expanded object), or null. */
+  latestInvoice: string | null;
+  /** The subscription schedule it is attached to (schedule, the id or the expanded object), or null (Plan 14 step 3). */
+  schedule: string | null;
 };
 
 /**
@@ -403,7 +422,7 @@ function fieldRefused(b: Obj, id: string): string {
   return "status";
 }
 
-function subscriptionOf(b: Obj, id: string): Subscription | null {
+export function subscriptionOf(b: Obj, id: string): Subscription | null {
   const customer = idOf(b.customer, "customer");
   const status = b.status;
   if (b.id !== id || customer === null || typeof status !== "string" || !(STRIPE_STATUSES as readonly string[]).includes(status)) return null;
@@ -423,7 +442,22 @@ function subscriptionOf(b: Obj, id: string): Subscription | null {
     product: productOf(first?.price),
     amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) && (first.price.unit_amount as number) >= 0 ? (first.price.unit_amount as number) : null,
     currency: isObj(first?.price) && typeof first.price.currency === "string" && /^[a-z]{3}$/.test(first.price.currency) ? first.price.currency : null,
+    pending: b.pending_update !== null && b.pending_update !== undefined,
+    latestInvoice: invoiceIdOf(b.latest_invoice),
+    schedule: scheduleIdOf(b.schedule),
   };
+}
+
+/** A subscription schedule's id, given as the id or as the expanded object; null otherwise. */
+function scheduleIdOf(v: unknown): string | null {
+  const id = isObj(v) ? v.id : v;
+  return typeof id === "string" && /^sub_sched_[A-Za-z0-9_]{1,250}$/.test(id) ? id : null;
+}
+
+/** An invoice's id, given as the id or as the expanded object; null otherwise. */
+function invoiceIdOf(v: unknown): string | null {
+  const id = isObj(v) ? v.id : v;
+  return typeof id === "string" && INVOICE_ID.test(id) ? id : null;
 }
 
 /** The billing period Stripe gives a price object (recurring.interval, one period at a time), or null. */
@@ -437,7 +471,7 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false, latestInvoice: null, schedule: null };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
@@ -665,6 +699,97 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
   }
 }
 
+/** What a plan change's clean-up needs of a subscription, read now (one call): its price and pending update; a subscription Stripe no longer has is no price and no pending update; null for no definite answer. */
+async function subscriptionFacts(deps: Deps, id: string): Promise<SubFacts> {
+  const read = await readSubscription(deps, id);
+  if (read === "missing") return { price: null, pending: false, status: "canceled", schedule: null };
+  return read === null ? null : { price: read.price, pending: read.pending, latestInvoice: read.latestInvoice, status: read.status, schedule: read.schedule, cancelling: read.cancelAt !== null || read.cancelAtPeriodEnd === 1 };
+}
+
+/**
+ * A notice's room for settling a plan change (F8): the read-back's own worst (NOTICE_BASE_CALLS) is left out of the
+ * budget, and a clean-up that does not fit is left for the sweep.
+ */
+const NOTICE_BASE_CALLS = 10;
+const NOTICE_ROOM = (cost: number): boolean => cost + NOTICE_BASE_CALLS <= SUBREQUEST_BUDGET;
+
+/** The line when the sweep could not read the open plan changes. Fixed text. */
+// Approved wording (Ember for Alex, 11 Dec 2026)
+export const PLAN_CHANGES_UNREAD = "billing: the billing sweep could not read the open plan changes from the database; they are looked at again at the next sweep.";
+
+/** How many open plan changes one sweep settles at most. */
+export const PLAN_CHANGES_PER_RUN = 10;
+
+/** The most move-down claims one monitor run settles (sandbox fixes rework 5). */
+export const DOWN_CLAIMS_PER_RUN = 5;
+
+/** A stuck claim (for a person already) is looked at again by the monitor no more often than this (rework 6 item 7); the sweep keeps its own cadence. */
+export const DOWN_STUCK_LOOK_MS = 6 * 60 * 60 * 1000;
+
+/** The monitor's line when the move-down claims could not be read or settled this run. Fixed text, operator log. */
+// Approved wording (Ember for Alex, 11 Dec 2026)
+export const DOWN_CLAIMS_UNREAD = "monitor: the move-down claims could not be read, so none was settled this run.";
+
+/**
+ * The move down's stale claims (down_scheduling, down_releasing: a confirmation or an undo whose answer was lost, or a
+ * day check that never answered), settled from the monitor's run (sandbox fixes rework 5), which runs hourly by default
+ * on both targets where the billing sweep runs at most every 6 hours. Only those records, whose claim is stale, the
+ * oldest looked at first, DOWN_CLAIMS_PER_RUN at most, each within `room` (DOWN_SETTLE_CALLS), through the same
+ * settling as the sweep (settleAfterNotice, by the sweep: the server's id, `by` billing_sweep). Nothing with billing
+ * off, billing's address problem (the sweep left out on the Worker) or no Stripe client; one query and no Stripe call
+ * when there is none. A stuck claim only once DOWN_STUCK_LOOK_MS after its last look. The caller runs it last, after
+ * its own work, and only while the billing sweep is not paused (rework 6). Never throws (one fixed line of its own).
+ * How many it settled or looked at.
+ */
+export async function settleDownClaims(deps: Deps, room: (cost: number) => boolean): Promise<number> {
+  if (!billingConfigured(deps.config) || billingAddressProblem(deps.config) !== null || deps.stripe === undefined) return 0;
+  try {
+    if (!room(1)) return 0;
+    const now = deps.now();
+    const ids = await deps.db.all<{ id: string }>(DOWN_CLAIMS_SQL, [now - DOWN_CLAIM_STALE_MS, now - DOWN_STUCK_LOOK_MS, DOWN_CLAIMS_PER_RUN]);
+    let n = 0;
+    for (const { id } of ids) {
+      const r = await settleAfterNotice(deps, id, (sub, d) => subscriptionFacts(d, sub), "sweep", room);
+      if (r === "skipped") break;
+      n += 1;
+    }
+    return n;
+  } catch (err) {
+    if (isBeforePlanChange(err)) return 0;
+    console.error(DOWN_CLAIMS_UNREAD);
+    return 0;
+  }
+}
+
+/**
+ * The billing sweep's own step for plan changes (Plan 14, S2): every workspace whose change is open (oldest first),
+ * whatever its subscription's state and whenever its price was last compared, is settled from Stripe's facts
+ * (settleAfterNotice, which reads the change's own subscription), each only within `room`; then decided changes older
+ * than DECIDED_KEEP_MS are cleared (P3). Each act is on the row it read alone. "stopped" when the room ran out. Nothing
+ * on a database before migration 0051. Not in a dry run (the caller's).
+ */
+export async function settlePlanChanges(deps: Deps, room: (cost: number) => boolean): Promise<"done" | "stopped"> {
+  if (!room(2)) return "stopped";
+  let ids: { id: string }[];
+  try {
+    // The weekly clearing first, one call, so it never waits on the open changes (M6).
+    // A record a person must look at (stuck) is kept; a move said dropped on the card for 30 days (Plan 14 step 3, rework 17).
+    await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS, deps.now() - DROPPED_KEEP_MS]);
+    // Open changes, and those found failed or expired within RECHECK_MS of their first claim (the F3 re-check, merge gate B6).
+    ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [deps.now() - RECHECK_MS, PLAN_CHANGES_PER_RUN]);
+  } catch (err) {
+    if (isBeforePlanChange(err)) return "done";
+    // Any other database error is said and passed over (F8): the sweep goes on to the price comparison.
+    console.error(PLAN_CHANGES_UNREAD);
+    return "done";
+  }
+  for (const { id } of ids) {
+    const r = await settleAfterNotice(deps, id, (sub, d) => subscriptionFacts(d, sub), "sweep", room);
+    if (r === "skipped") return "stopped";
+  }
+  return "done";
+}
+
 /** Records the notice with an audit row for a workspace (or none), and nothing else. A repeat of the notice that raced this one is no failure. */
 async function recordOnly(deps: Deps, eventId: string, audit: Stmt | null): Promise<Response> {
   try {
@@ -725,7 +850,7 @@ async function heal(deps: Deps, row: BillingRow): Promise<BillingRow | null> {
  * HEAL_EVERY_MS per workspace. In between, the last try's outcome stands: unconfirmed is
  * read-only for writes, confirmed is trusted.
  */
-async function trusted(deps: Deps, row: BillingRow, onHeal?: () => void): Promise<{ row: BillingRow; standing: Standing }> {
+export async function trusted(deps: Deps, row: BillingRow, onHeal?: () => void): Promise<{ row: BillingRow; standing: Standing }> {
   const now = deps.now();
   const standing = standingOf(row, now);
   if (standing.kind !== "subscribed" || !standing.stale) return { row, standing };
@@ -778,6 +903,8 @@ export async function editorStanding(deps: Deps, workspaceId: string, change: bo
   if (row === null) return "not_in_plan";
   const { row: now, standing } = change ? await trusted(deps, row) : { row, standing: standingOf(row, deps.now()) };
   if (standing.kind === "exempt") return "allowed";
+  // A plan the admin gave, while it lasts: as a subscriber of that plan (migration 0050).
+  if (standing.kind === "granted") return EDITOR_BY_PLAN[GRANT_AS_PLAN[standing.plan]] ? "allowed" : "not_in_plan";
   if (standing.kind !== "subscribed") return "not_in_plan";
   const plan = (PLANS as readonly string[]).includes(now.plan ?? "") ? (now.plan as Plan) : null;
   if (plan !== null && !EDITOR_BY_PLAN[plan]) return "not_in_plan";
@@ -805,8 +932,9 @@ export async function connectionLimitOf(deps: Deps, workspaceId: string): Promis
   if (row === null) return null;
   const standing = standingOf(row, deps.now());
   if (standing.kind === "exempt") return null;
-  const plan = (PLANS as readonly string[]).includes(row.plan ?? "") ? (row.plan as Plan) : null;
-  if ((standing.kind === "subscribed" || standing.kind === "ended") && plan !== null) return CONNECTIONS_BY_PLAN[plan];
+  // A subscription, live or ended, a plan the admin gave while it lasts, or one that ended: that plan's (planInForceOf).
+  const plan = planInForceOf(row, standing);
+  if ((standing.kind === "subscribed" || standing.kind === "granted" || standing.kind === "ended") && plan !== null) return CONNECTIONS_BY_PLAN[plan];
   return CONNECTIONS_BY_PLAN.trial;
 }
 
@@ -844,7 +972,7 @@ export async function accessNarrows(deps: Deps, kind: "tour" | "media", workspac
 // ---- The state the dashboard shows ----
 
 /** The dashboard's name for where a workspace stands (GET /api/v1/billing). */
-export type BillingStateName = "exempt" | "trial" | "trial_over" | "subscribed" | "past_due" | "ending" | "ended";
+export type BillingStateName = "exempt" | "trial" | "trial_over" | "subscribed" | "past_due" | "ending" | "ended" | "granted";
 
 /** The removal's dates the state answers: links, the content's removal day, and (migration 0047) when the content was removed and the day the account is. */
 type RemovalDates = { linksUntil: number; removedAt: number; contentRemovedAt: number | null; accountRemovedAt: number };
@@ -943,14 +1071,38 @@ function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, al
       return { state: "trial" as BillingStateName, ...base, trial_ends_at: s.endsAt, days_left: daysTo(s.endsAt), removed_at: removal?.removedAt ?? s.endsAt, ...kept };
     case "trial_over":
       return { state: "trial_over" as BillingStateName, ...base, trial_ends_at: s.endedAt, days_left: 0, removed_at: removal?.removedAt ?? s.endedAt, ...kept };
-    case "ended":
+    case "ended": {
       // Not on the clock (an allowance set by hand): neither the links nor the content go, so no date is shown.
-      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null, ...kept };
-    case "subscribed":
+      // Ended because a plan given for free ended (migration 0050), not a subscription: when it ended, for the notice's own words.
+      const freeEnd = freePlanEndedAtOf(row, now);
+      const freeEnded = freeEnd !== null ? { free_plan_ended_at: freeEnd } : {};
+      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null, ...kept, ...freeEnded };
+    }
+    case "granted": {
+      // A plan given for free (migration 0050): its name, its end (null for none) and the days to it. Never
+      // who gave it. Where it ends into: the trial (`trial_ends_at` its end), read-only, or nothing new.
+      const then = s.until === null ? null : standingOf(row, s.until);
+      return {
+        state: "granted" as BillingStateName,
+        ...base,
+        plan: grantedPlanNameOf(s.plan),
+        granted_until: s.until,
+        days_left: s.until === null ? null : daysTo(s.until),
+        trial_ends_at: then !== null && then.kind === "trial" ? then.endsAt : null,
+        then: then === null ? null : then.kind === "trial" ? "trial" : then.kind === "ended" || then.kind === "trial_over" ? "read_only" : "same",
+      };
+    }
+    case "subscribed": {
       if (s.endsAt !== null) {
-        return { state: "ending" as BillingStateName, ...base, ends_at: s.endsAt, links_until: s.endsAt + LINKS_GRACE_MS, removed_at: s.endsAt + REMOVAL_MS };
+        // A plan given for free that still lasts when the subscription ends: what follows (migration 0050).
+        const g = grantOf(row);
+        const after = g !== null && (g.until === null || g.until > s.endsAt) ? { granted_after: { plan: grantedPlanNameOf(g.plan), until: g.until } } : {};
+        // With a free plan after it nothing comes down or goes: no such dates.
+        const followed = "granted_after" in after;
+        return { state: "ending" as BillingStateName, ...base, ends_at: s.endsAt, links_until: followed ? null : s.endsAt + LINKS_GRACE_MS, removed_at: followed ? null : s.endsAt + REMOVAL_MS, ...after };
       }
       return { state: (s.pastDue ? "past_due" : "subscribed") as BillingStateName, ...base, next_payment_at: s.periodEnd };
+    }
   }
 }
 
@@ -990,7 +1142,7 @@ export function billingAddressProblem(config: Parameters<typeof linkOrigin>[0] &
 }
 
 /** True for an https address on exactly this host: what Stripe answers as a page to send a person to. */
-function stripePage(url: unknown, host: string): url is string {
+export function stripePage(url: unknown, host: string): url is string {
   if (typeof url !== "string" || url.length > 2048) return false;
   try {
     const u = new URL(url);
@@ -1027,11 +1179,29 @@ function clientSecret(v: unknown): v is string {
  * the value. One audit row, a billing problem for the admin, so a refused real answer is never
  * only "the payment service did not answer". A failure to record changes nothing.
  */
-async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null): Promise<void> {
+export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null, more: Record<string, string | number> = {}): Promise<void> {
+  await refusedNoticeRows(deps, { call, field }, more, workspaceId);
+}
+
+/**
+ * The billing_answer_refused row: with `more` when given; if the audit record refuses that row (a value it will not
+ * take), the plain row with the call and the field alone (activation rework 1 item 5), so the refusal is never lost.
+ * "full", "plain", or "none" when neither could be written (the answer stays refused either way).
+ */
+export async function refusedNoticeRows(deps: Deps, base: { call: string; field: string }, more: Record<string, string | number> = {}, workspaceId: string | null = null): Promise<"full" | "plain" | "none"> {
+  if (Object.keys(more).length > 0) {
+    try {
+      await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { ...base, ...more } })]);
+      return "full";
+    } catch {
+      // The plain row below.
+    }
+  }
   try {
-    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field } })]);
+    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: base })]);
+    return "plain";
   } catch {
-    // The answer stays refused either way.
+    return "none";
   }
 }
 
@@ -1129,8 +1299,67 @@ const INVOICE_ID = /^in_[A-Za-z0-9_]{1,250}$/;
  * when invoices are left for the next request; "failed" when Stripe's list or a void gave no
  * definite answer, and then nothing may be removed. Needs a check against a Stripe sandbox.
  */
-async function voidOpenInvoices(deps: Deps, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+/**
+ * Writes a batch that records what a request did at Stripe, tried twice with the same statements, so the same row ids
+ * (rework round 7 Q4, round 8 R1): a write committed although it reported a failure is never doubled, since its
+ * retry finds the id taken (or, for a guarded write, its guard no longer met). "guard": a row's guard was not met
+ * (onlyAfterOneChange: the record changed meanwhile). "exists": a row's id is taken, so that row was committed already
+ * (0.1.119: also on the first try, for a row written again with an id given before). "failed": both tries failed
+ * otherwise, said in a fixed log line.
+ */
+async function recordTwice(deps: Deps, stmts: Stmt[]): Promise<"ok" | "guard" | "exists" | "failed"> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await deps.db.batch(stmts);
+      return "ok";
+    } catch (err) {
+      if (isNotNullViolation(err)) return "guard";
+      // Only the row's own id taken means "already written" (0.1.119 rework): audit.seq is unique too, and a counter
+      // that fell behind fails on it, which writes nothing.
+      if (isAuditIdTaken(err)) return "exists";
+      console.error(attempt === 1 ? "billing: a record of what a deletion did at Stripe could not be written; trying once more" : "billing: a record of what a deletion did at Stripe could not be written");
+    }
+  }
+  return "failed";
+}
+
+/** True for the error of an audit row whose id is taken (its PRIMARY KEY), on Node's SQLite and in D1's wrapped form. */
+function isAuditIdTaken(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/\bUNIQUE constraint failed: audit\.id\b/.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** The steps of a delete at Stripe an `action_started` row names (0.1.119). */
+type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void" | "plan_change_void" | "schedule_release";
+
+/**
+ * The "about to do this" row (0.1.119, Alex's yes of 9 Dec 2026): written before a delete asks Stripe to change
+ * anything, with who asks (`actor`, or `by` billing_sweep), so a crash between the call and its result row leaves proof
+ * the act was started. True when written; false and Stripe is asked to change nothing otherwise: no act without its row.
+ */
+async function startedRow(deps: Deps, adminId: string, workspaceId: string, action: StartedAction, by: Record<string, string | null>, extra: Record<string, number> = {}): Promise<boolean> {
+  const written = await recordTwice(deps, [auditStatement(deps, { event: "action_started", userId: adminId, workspaceId, detail: { action, ...extra, ...by } })]);
+  return written === "ok" || written === "exists";
+}
+
+async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
   if (deps.stripe === undefined) return "failed";
+  // Every invoice voided at Stripe is in the record (rework round 6, N4): one row for the call's voids, written
+  // after them whatever comes next, with who did it.
+  let voided = 0;
+  let startedVoids = false;
+  // Who voids, read once (one call for an admin, none for the sweep), for the started row and the result row.
+  let by: Record<string, string | null> | null = null;
+  const byOnce = async () => (by ??= await cancelledBy(deps, adminId));
+  const done = async (result: "ok" | "more" | "failed"): Promise<"ok" | "more" | "failed"> => {
+    if (voided === 0) return result;
+    const row = auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: voided, ...(await byOnce()) } });
+    // A retry finds nothing left to void, so the row is tried twice (rework round 7, Q4); failing both, the step fails.
+    const written = await recordTwice(deps, [row]);
+    return written === "ok" || written === "exists" ? result : "failed";
+  };
   let list;
   try {
     list = await deps.stripe.call("GET", "/v1/invoices", [["subscription", subscriptionId], ["status", "open"], ["limit", String(VOIDS_PER_CALL)]]);
@@ -1139,17 +1368,80 @@ async function voidOpenInvoices(deps: Deps, subscriptionId: string, room: (cost:
   }
   if (list.status !== 200 || !isObj(list.body) || !Array.isArray(list.body.data)) return "failed";
   for (const inv of list.body.data) {
-    if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE_ID.test(inv.id)) return "failed";
+    if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE_ID.test(inv.id)) return done("failed");
     if (inv.status !== "open") continue;
-    if (!room(1)) return "more";
+    // The void, and room for the record after the last one (2, with its retry): counted, 0.1.119 rework.
+    if (!room(3)) return done("more");
+    // Its started row once, before the first void of this call (0.1.119).
+    if (!startedVoids) {
+      if (!(await startedRow(deps, adminId, workspaceId, "invoices_void", await byOnce()))) return done("failed");
+      startedVoids = true;
+    }
     try {
       const v = await deps.stripe.call("POST", `/v1/invoices/${inv.id}/void`);
-      if (v.status !== 200 || !isObj(v.body) || v.body.status !== "void") return "failed";
+      if (v.status !== 200 || !isObj(v.body) || v.body.status !== "void") return done("failed");
+      voided += 1;
     } catch {
-      return "failed";
+      return done("failed");
     }
   }
-  return list.body.has_more === true ? "more" : "ok";
+  return done(list.body.has_more === true ? "more" : "ok");
+}
+
+/**
+ * The delete's step for a plan change in hand (Plan 14, merge gate B5): when the record is open and names its invoice,
+ * that invoice is voided at Stripe (voidChangeInvoice), after an `action_started` row (plan_change_void), and recorded as
+ * billing_invoices_voided. Counted: the record's read (1), who acts (1), the started row (2), the void (3), its record (2).
+ * "ok" (nothing to do, or done), "more" (no room), "failed" (Stripe gave no definite answer, or the row could not be written).
+ */
+async function voidPlanChangeInvoice(deps: Deps, workspaceId: string, adminId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+  if (!room(1)) return "more";
+  const read = await readChange(deps, workspaceId);
+  if (read === "before") return "ok";
+  const rec = recordOf(read.text);
+  if (rec === null || rec.invoice === undefined || !OPEN_STATES.includes(rec.state)) return "ok";
+  if (!room(8)) return "more";
+  const by = await cancelledBy(deps, adminId);
+  if (!(await startedRow(deps, adminId, workspaceId, "plan_change_void", by))) return "failed";
+  const v = await voidChangeInvoice(deps, rec.invoice);
+  if (v === null) return "failed";
+  // Found paid: money was taken for the change. Recorded as a billing problem (the amount only, never a Stripe id), so a
+  // person sees it; the delete goes on (rework 8).
+  // Nothing taken (a zero invoice): no row (rework 4 item 6).
+  if (v.r === "paid" && v.taken !== true) return "ok";
+  if (v.r === "paid") {
+    const paid = v.paid ?? rec.charged ?? null;
+    const written = await recordTwice(deps, [auditStatement(deps, { event: "plan_change_outcome", userId: adminId, workspaceId, detail: { outcome: "paid_unapplied", plan: rec.target, plan_was: "personal", at_deletion: 1, ...(paid === null ? {} : { amount: paid }), ...(v.credit === undefined ? {} : { credit_used: v.credit }), currency: rec.cur } })]);
+    return written === "ok" || written === "exists" ? "ok" : "failed";
+  }
+  if (v.r !== "void") return "ok";
+  const written = await recordTwice(deps, [auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: 1, plan_change: 1, ...by } })]);
+  return written === "ok" || written === "exists" ? "ok" : "failed";
+}
+
+/**
+ * A delete with a move to Personal scheduled (Plan 14 step 3): the schedule is released at Stripe before the
+ * subscription is cancelled, after its started row (schedule_release), so nothing of it is left to act on the day. The
+ * record is then decided (down_gone) with its outcome row. Counted: the read (1), who acts (1), the started row (2), the
+ * release (2), the record (2).
+ */
+async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, adminId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+  if (!room(1)) return "more";
+  const read = await readChange(deps, workspaceId);
+  if (read === "before") return "ok";
+  const rec = downOf(read.text);
+  // Open, or done with our schedule still attached after the move (rework 4 item 3).
+  // Open, or decided with the schedule still attached (after the move, or a schedule edited in Stripe: round 5 R5).
+  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || rec.attached === 1)) return "ok";
+  if (!room(7)) return "more";
+  const by = await cancelledBy(deps, adminId);
+  if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
+  // A key of its own for this attempt (rework M3): a 500 Stripe saved for an earlier key never blocks the delete.
+  const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, { token: rec.token, claim: downNonce() }));
+  if (r === null) return "failed";
+  const after = rec.attached === 1 ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
+  await writeDown(deps, workspaceId, read.text, after, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
+  return "ok";
 }
 
 /** True when a removal of the workspace or of the account is recorded, or the account is not active (0.1.62). One call. */
@@ -1238,7 +1530,44 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     // Stripe (the dashboard asks it on every page); stale or none kept, they are read after it.
     const several = plansKnown(deps.config.billing!).length > 1;
     refreshSoon(deps);
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), checkout });
+    // Plan 14: the plans the Billing card's "Change plan" may move to now, from the prices kept (never waiting on
+    // Stripe); the key only when there is one, so every other answer is the one of before, key for key.
+    // Plan 14 step 3: a move to Personal scheduled at Stripe is shown with its date and its undo, and no other move is
+    // offered while it stands (a move up would run into the schedule). Read only for an Essentials subscription; a
+    // database from before the column answers as before.
+    // Shown under a free plan given meanwhile too: the schedule still acts at Stripe on its day, so its undo stays in reach.
+    // A move dropped without the customer's undo is said for 30 days while the subscription goes on (rework 17). The
+    // moves are offered by what the row knows (rework 2 S5: the preview reads Stripe and refuses a schedule made there),
+    // and none while our schedule is still attached after the move was done (S2).
+    let scheduled: { plan: string; at: number; undo: boolean; held?: true } | null = null;
+    let dropped = false;
+    let attached = false;
+    let held = false;
+    let checking = false;
+    let blocked = false;
+    if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
+      const change = await readChange(deps, auth.workspaceId);
+      if (change !== "before") {
+        scheduled = scheduledOf(change.text, now);
+        held = heldOf(change.text, now);
+        checking = checkingOf(change.text);
+        blocked = blocksMoves(change.text, row.plan, now);
+        // Said under a free plan given meanwhile too (rework 4 item 17).
+        dropped = ((standing.kind === "subscribed" && standing.endsAt === null) || standing.kind === "granted") && droppedOf(change.text, now);
+        // Being checked is never said with "no longer scheduled" (activation rework 1 M1).
+        if (checking) dropped = false;
+      }
+    }
+    if (row.subscription !== null && row.plan === "personal") {
+      const change = await readChange(deps, auth.workspaceId);
+      attached = change !== "before" && attachedOf(change.text);
+      held = held || (change !== "before" && heldOf(change.text, now));
+      checking = checking || (change !== "before" && checkingOf(change.text));
+    }
+    // No move down offered this close to the day (sandbox fixes rework 3 item 1).
+    const close = row.period_end !== null && row.period_end - now < DOWN_CLOSE_MS;
+    const moves = scheduled !== null || blocked || held || checking ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached }).filter((m) => !(close && m === "personal"));
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), ...(checking ? { plan_change_checking: true } : {}), checkout });
   });
 
   /**
@@ -1474,11 +1803,42 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     }
     if (!isObj(event) || typeof event.type !== "string" || idOf(event.id, "event") === null || !isObj(event.data) || !isObj(event.data.object)) {
       // Signed by Stripe, yet of a shape not taken: noted, so it can be looked at.
-      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data");
+      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data", null, isObj(event) ? noticeKind(event) : {});
       return listenerRefused();
     }
     return handleNotice(deps, event.id as string, event.type, event.data.object);
   });
+}
+
+/**
+ * What kind a signed notice refused for its shape was, for its billing_answer_refused row: its `type`, its top-level
+ * `object` and its `api_version` when present and of the expected shape, and which of the top-level keys data,
+ * related_object and context it has (names only, as has_<key>: 1). Never a value from inside data, never anything
+ * free-form. The audit record takes words only (a letter first, letters, digits and _, at most 40), so each value is
+ * written with '.' and '-' as '_' (the version after "v_", as it starts with a digit), and left out when it does not
+ * fit then.
+ */
+function noticeKind(event: Obj): Record<string, string | number> {
+  // A word the audit record takes: its shape, and never what looks like part of a secret (activation rework 1 item 5).
+  const word = (v: string, prefix = "") => {
+    const w = prefix + v.replace(/[.-]/g, "_");
+    return recordableWord(w) ? w : null;
+  };
+  const out: Record<string, string | number> = {};
+  if (typeof event.type === "string" && /^[a-z0-9_.]{1,80}$/.test(event.type)) {
+    const w = word(event.type);
+    if (w !== null) out.type = w;
+  }
+  if (typeof event.object === "string" && /^[a-z0-9_.]{1,80}$/.test(event.object)) {
+    const w = word(event.object);
+    if (w !== null) out.object = w;
+  }
+  if (typeof event.api_version === "string" && /^[0-9a-z.-]{1,40}$/.test(event.api_version)) {
+    const w = word(event.api_version, "v_");
+    if (w !== null) out.api_version = w;
+  }
+  for (const k of ["data", "related_object", "context"] as const) if (Object.prototype.hasOwnProperty.call(event, k)) out[`has_${k}`] = 1;
+  return out;
 }
 
 // ---- The listener's work ----
@@ -1558,7 +1918,11 @@ async function readBackOwn(deps: Deps, eventId: string, row: BillingRow, audit: 
   if (sub === null) return recordOnly(deps, eventId, audit);
   // The customer Stripe names must be the one on record: anything else changes nothing.
   if (row.customer !== null && sub.customer !== row.customer) return recordOnly(deps, eventId, mismatch(deps, row.id, "customer_differs"));
-  return answerFor(deps, eventId, row, await storeSubscription(deps, eventId, row, sub, null, audit));
+  const stored = await storeSubscription(deps, eventId, row, sub, null, audit);
+  // Plan 14: a plan change in hand is settled with what Stripe now says (the bank approved it, or its pending update
+  // lapsed and its invoice is voided). Never throws and never changes this answer.
+  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, (id, d) => subscriptionFacts(d, id), null, NOTICE_ROOM);
+  return answerFor(deps, eventId, row, stored);
 }
 
 const ACTED = [
@@ -1568,6 +1932,9 @@ const ACTED = [
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
+  // Plan 14: Stripe's own word that a plan change's pending update lapsed or was applied: read back, and the change settled.
+  "customer.subscription.pending_update_expired",
+  "customer.subscription.pending_update_applied",
   "invoice.paid",
   "invoice.payment_failed",
   ...Object.keys(RISK_KINDS),
@@ -1635,7 +2002,9 @@ async function handleNotice(deps: Deps, eventId: string, type: string, obj: Obj)
     if (customer === null) return recordOnly(deps, eventId, null);
     const row = await workspaceBy(deps, "stripe_customer_id", customer);
     if (row === null) return recordOnly(deps, eventId, null);
-    const audit = type === "invoice.payment_failed" ? auditStatement(deps, { event: "billing_payment_failed", workspaceId: row.id, detail: { stage: "renewal" } }) : null;
+    // A plan change's payment (Plan 14) has its own stage: it is no renewal.
+    const stage = obj.billing_reason === "subscription_update" ? "plan_change" : "renewal";
+    const audit = type === "invoice.payment_failed" ? auditStatement(deps, { event: "billing_payment_failed", workspaceId: row.id, detail: { stage } }) : null;
     return readBackOwn(deps, eventId, row, audit);
   }
 
@@ -1648,43 +2017,73 @@ async function handleNotice(deps: Deps, eventId: string, type: string, obj: Obj)
 
 // ---- Deleting an account ----
 
-/** The most calls one open checkout's settling may take: its expire, its read, its subscription's cancel and read, and the record. */
-const CALLS_PER_CHECKOUT = 6;
+/**
+ * The most calls one open checkout's settling may take (counted, 0.1.119 rework): who acts (1: an admin's username), the
+ * expire's started row (2, with its retry), the expire and the read after it (2); for a paid checkout's subscription,
+ * its read (1, and 1 more for the billing_answer_refused row readSubscription writes when the answer's shape is
+ * refused), its started row (2), its cancel and the read after it (2, and 1 more for that read's refused row); then its
+ * two records, what it did and the settling with what it read (2 each, with their retries). 16 in all, an upper bound
+ * (the read after the cancel is made only when the cancel gave no answer); test/intent-audit.test.ts meters it.
+ */
+const CALLS_PER_CHECKOUT = 16;
 
 /**
- * Cancels a subscription at Stripe at once (DELETE /v1/subscriptions/<id>: no proration, no
- * refund). The subscription as Stripe has it after, "missing" when Stripe says there is none,
- * or null when there was no definite answer that it is ended.
+ * Cancels a subscription for a deletion and tells this request's own cancel from a state it only read (rework round
+ * 7, Q2): Stripe is asked first; a subscription already over there was not cancelled by this request (`act` false),
+ * nor one whose DELETE gave no answer and that a read then found over. Only a DELETE that returned a final status is
+ * this request's act, recorded by it whatever happens to the stored state. "missing": Stripe has no such subscription
+ * (a read); null: no definite answer.
  */
-async function cancelAtStripe(deps: Deps, id: string): Promise<Subscription | "missing" | null> {
+async function cancelForDeletion(deps: Deps, id: string, started: () => Promise<boolean>, releaseStarted?: () => Promise<boolean>): Promise<{ sub: Subscription; act: boolean } | "missing" | null> {
   if (deps.stripe === undefined) return null;
+  const before = await readSubscription(deps, id);
+  if (before === "missing") return "missing";
+  if (before !== null && isFinal(before.status)) return { sub: before, act: false };
+  // Any schedule still on the subscription (one made or edited in Stripe, which no record releases) is released first,
+  // after its own started row, so the cancel never runs into it (sandbox fixes 3: a schedule manages its subscription's
+  // cancelling, sandbox 2026-12-11).
+  if (before !== null && before.schedule !== null && releaseStarted !== undefined) {
+    if (!(await releaseStarted())) return null;
+    if ((await releaseSchedule(deps, before.schedule, `plan_change_release_delete_${id}_${downNonce()}`)) === null) return null;
+  }
+  // Its started row before the cancel (0.1.119); not written, Stripe is asked to change nothing.
+  if (!(await started())) return null;
   try {
     const a = await deps.stripe.call("DELETE", `/v1/subscriptions/${id}`);
     if (isMissing(a.status, a.body)) return "missing";
     if (a.status === 200 && isObj(a.body)) {
       const sub = subscriptionOf(a.body, id);
-      // Only a status Stripe never leaves is a cancel (0.1.62): an `unpaid` one could still be paid.
-      if (sub !== null && isFinal(sub.status)) return sub;
+      if (sub !== null && isFinal(sub.status)) return { sub, act: true };
     }
   } catch {
-    // No answer: asked again below.
+    // No answer: asked again below; whatever it finds is a read.
   }
   const read = await readSubscription(deps, id);
-  return read === "missing" || (read !== null && isFinal(read.status)) ? read : null;
+  return read === "missing" ? "missing" : read !== null && isFinal(read.status) ? { sub: read, act: false } : null;
 }
 
 /**
  * Settles one open checkout of a workspace being deleted: it must be closed at Stripe first.
  * Stripe says it expired (now or before), or has no such checkout: done. Stripe says it was
- * paid: its subscription is cancelled first (cancelAtStripe). Anything else: "failed".
+ * paid: its subscription is cancelled first (cancelForDeletion). Anything else: "failed".
  */
-async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, id: string, own: string | null): Promise<"ok" | "failed"> {
+async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, id: string, expiresRead: number, own: string | null, missingIsGone: boolean): Promise<"ok" | "failed"> {
   if (deps.stripe === undefined) return "failed";
   let state: "expired" | "complete" | "missing" | null = null;
   let body: Obj | null = null;
+  // True when this request expired it at Stripe (not one found expired already): recorded (rework round 6, N4).
+  let expiredHere = false;
+  const by = await cancelledBy(deps, adminId);
+  // Its started row before the expire (0.1.119); not written, Stripe is asked to change nothing. A started row with no
+  // result row after it means the act was started, and either its answer never came or Stripe found nothing to change
+  // (the checkout already expired, or paid, so this request expired nothing): look at Stripe.
+  if (!(await startedRow(deps, adminId, workspaceId, "checkout_expire", by))) return "failed";
   try {
     const a = await deps.stripe.call("POST", `/v1/checkout/sessions/${id}/expire`);
-    if (a.status === 200 && isObj(a.body) && a.body.status === "expired") state = "expired";
+    if (a.status === 200 && isObj(a.body) && a.body.status === "expired") {
+      state = "expired";
+      expiredHere = true;
+    }
     else if (isMissing(a.status, a.body)) state = "missing";
   } catch {
     // No answer: what Stripe holds is asked below.
@@ -1702,18 +2101,45 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
     }
   }
   if (state === null) return "failed";
+  type Row = { event: "billing_cancelled_for_deletion" | "billing_checkout_expired"; detail: Record<string, string | number | null> };
+  // What this request did at Stripe (its own call returned the proof) is recorded by it, exactly once, whatever another
+  // request wrote meanwhile; what it only read is recorded at most once, guarded on the checkout's settling (rework
+  // round 7, Q1).
+  const acts: Row[] = [];
+  const reads: Row[] = [];
+  if (expiredHere) acts.push({ event: "billing_checkout_expired", detail: { ...by } });
   if (state === "complete") {
     const sub = body === null ? null : subscriptionNamedBy(body);
     // The workspace's own subscription is cancelled already (prepareDeletion); any other is cancelled here.
     if (sub !== null && sub !== own) {
-      const cancelled = await cancelAtStripe(deps, sub);
+      const cancelled = await cancelForDeletion(deps, sub, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", by, { checkout: 1 }));
       if (cancelled === null) return "failed";
-      await deps.db.batch([auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { checkout: 1 } })]);
+      // Stripe has no such subscription (rework round 6, N1): never recorded as a cancel. The billing sweep takes
+      // no 404 as proof, as for the workspace's own subscription (missingAllowsRemoval); an admin's delete
+      // records that it was missing.
+      if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
+      if (cancelled === "missing") reads.push({ event: "billing_cancelled_for_deletion", detail: { checkout: 1, missing: 1, ...by } });
+      else if (cancelled.act) acts.push({ event: "billing_cancelled_for_deletion", detail: { checkout: 1, ...by } });
     }
   }
-  // Settled: it is no longer open, so a later delete request does not ask again.
-  await deps.db.run("UPDATE stripe_checkout SET expires_at = min(expires_at, ?) WHERE id = ? AND workspace_id = ?", [deps.now(), id, workspaceId]);
-  return "ok";
+  // Tried twice (rework round 8, R1). Both failing, the step fails and the act is in no record: a later call finds the
+  // checkout expired or the subscription over at Stripe, a state it only reads, and claims no act it cannot know it did.
+  if (acts.length > 0) {
+    const written = await recordTwice(deps, acts.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail })));
+    if (written !== "ok" && written !== "exists") return "failed";
+  }
+  // Settled: it is no longer open, so a later delete request does not ask again; guarded on the end that was read,
+  // so of two requests only one settles it, and only that one writes the rows it read.
+  const settled = await recordTwice(deps, [
+    { sql: "UPDATE stripe_checkout SET expires_at = ? WHERE id = ? AND workspace_id = ? AND expires_at = ?", params: [deps.now(), id, workspaceId, expiresRead] },
+    ...reads.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail }, { onlyAfterOneChange: true })),
+  ]);
+  return settled === "failed" ? "failed" : "ok";
+}
+
+/** Who cancelled for a deletion, as the row records it (rework round 5, K2 and K6): the billing sweep, or the admin by username. */
+async function cancelledBy(deps: Deps, adminId: string): Promise<Record<string, string | null>> {
+  return adminId === SWEEP_ACTOR ? { by: "billing_sweep" } : { actor: await actorNameOf(deps.db, adminId) };
 }
 
 /**
@@ -1730,37 +2156,75 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
   if (!billingConfigured(deps.config)) return "ok";
   const row = await billingRowOf(deps, workspaceId);
   if (row === null) return "ok";
+  // A move to Personal scheduled at Stripe is released first (Plan 14 step 3).
+  const released = await releaseScheduleForDeletion(deps, workspaceId, adminId, room);
+  if (released !== "ok") return released;
   // 0.1.62: every subscription on record that is not definitely over (`canceled`,
   // `incomplete_expired`) is cancelled first, `unpaid` included, which could still be paid.
   if (row.subscription !== null && !isFinal(row.status)) {
-    if (!room(4)) return "more";
-    const cancelled = await cancelAtStripe(deps, row.subscription);
+    // Counted (0.1.119 rework): who acts (1: an admin's username), the subscription's read (1, and 1 more for the
+    // billing_answer_refused row readSubscription writes when the answer's shape is refused), its started row (2, with
+    // its retry), its cancel and the read after it (2, and 1 more for that read's refused row), its record (2) and, when
+    // its guard fails, the record again (2). 12, an upper bound: test/intent-audit.test.ts meters the worst path at 11.
+    // With a schedule still on it: its started row (2) and its release (2) too, so 16.
+    if (!room(16)) return "more";
+    const by = await cancelledBy(deps, adminId);
+    const cancelled = await cancelForDeletion(deps, row.subscription, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", by), () => startedRow(deps, adminId, workspaceId, "schedule_release", by));
     if (cancelled === null) return "failed";
     // The billing sweep takes no 404 as proof that a subscription is gone (missingAllowsRemoval).
     if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
+    // Each write is guarded on the subscription and the status read (rework round 7, Q2): of two requests only one
+    // stores it. A cancel this request did itself is recorded by it in that write; if the write is undone (another
+    // request, or a notice that stored another subscription meanwhile: Q3), it is recorded all the same, unguarded,
+    // with `record_changed`, and the step fails for this run only (round 6, M1: never a throw that stops the sweep).
+    // A state only read (already over, or missing) is recorded at most once, never as this request's act.
+    // Each write is tried twice with the same row id (recordTwice, rework round 8 R1): a write that failed once is
+    // recorded once; one that failed twice fails the step, never throws (the caller retries later).
     if (cancelled === "missing") {
-      await deps.db.run("UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ?", [deps.now(), workspaceId, row.subscription]);
-    } else {
-      await deps.db.batch([
-        {
-          sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ?",
-          params: [cancelled.status, cancelled.endedAt ?? deps.now(), workspaceId, row.subscription],
-        },
-        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId }, { onlyAfterOneChange: true }),
+      // Stripe has no such subscription: stored as ended, and recorded once (rework round 5, K2).
+      const r = await recordTwice(deps, [
+        { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?", params: [deps.now(), workspaceId, row.subscription, row.status] },
+        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...by } }, { onlyAfterOneChange: true }),
       ]);
+      if (r !== "ok") return "failed";
+    } else {
+      const rowId = newAuditId();
+      const r = await recordTwice(deps, [
+        {
+          sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?",
+          params: [cancelled.sub.status, cancelled.sub.endedAt ?? deps.now(), workspaceId, row.subscription, row.status],
+        },
+        ...(cancelled.act ? [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: by }, { onlyAfterOneChange: true, id: rowId })] : []),
+      ]);
+      if (r === "failed") return "failed";
+      // "exists": the first try was committed after all, so this step is done; the voids and the checkouts follow
+      // (0.1.119 rework: never a return from the whole delete here).
+      if (r === "guard") {
+        // The record changed meanwhile, or the first try was committed after all (its retry then finds the state
+        // stored): the act is written on its own with the same id, never read first (0.1.119: a read can fail). Its
+        // id taken means the first try's row is there: committed, one row, and this step is done.
+        const again = cancelled.act ? await recordTwice(deps, [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { ...by, record_changed: 1 } }, { id: rowId })]) : null;
+        if (again !== "exists") return "failed";
+      }
     }
   }
   // Its open invoices are voided (second review N3), each request until none is left open.
   if (row.subscription !== null) {
-    if (!room(2)) return "more";
-    const voided = await voidOpenInvoices(deps, row.subscription, room);
+    // Counted (0.1.119 rework): the list (1), who voids (1), its started row (2) and its record (2), with their retries;
+    // each void asks room(3) itself (the void, and the record after it).
+    if (!room(6)) return "more";
+    const voided = await voidOpenInvoices(deps, workspaceId, adminId, row.subscription, room);
     if (voided !== "ok") return voided;
   }
+  // A plan change in hand whose own invoice may still be paid (a bank approval, a payment in flight, a refused card's
+  // void not confirmed), also of a subscription the record no longer names: voided, after its started row (merge gate B5).
+  const changeVoided = await voidPlanChangeInvoice(deps, workspaceId, adminId, room);
+  if (changeVoided !== "ok") return changeVoided;
   if (!room(1)) return "more";
-  const open = await deps.db.all<{ id: string }>("SELECT id FROM stripe_checkout WHERE workspace_id = ? AND expires_at > ? ORDER BY id LIMIT 20", [workspaceId, deps.now()]);
+  const open = await deps.db.all<{ id: string; expires_at: number }>("SELECT id, expires_at FROM stripe_checkout WHERE workspace_id = ? AND expires_at > ? ORDER BY id LIMIT 20", [workspaceId, deps.now()]);
   for (const c of open) {
     if (!room(CALLS_PER_CHECKOUT)) return "more";
-    if ((await settleCheckout(deps, workspaceId, adminId, c.id, row.subscription)) === "failed") return "failed";
+    if ((await settleCheckout(deps, workspaceId, adminId, c.id, c.expires_at, row.subscription, missingIsGone)) === "failed") return "failed";
   }
   return open.length === 20 ? "more" : "ok";
 }
@@ -1768,10 +2232,15 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
 /**
  * The audit rows that are billing problems: a paid checkout no workspace stored, a second paid
  * subscription of one workspace, and a paid checkout that named a workspace's checkout but not
- * its reference or its customer (customer_taken, customer_differs, reference_differs). Each is
+ * its reference or its customer (customer_taken, customer_differs, reference_differs); and (Plan 14) a
+ * plan change's invoice paid without the change, or for more than was confirmed. Each is
  * money taken without access, for the admin to look at in Stripe.
  */
-const PROBLEM = "(event IN ('billing_checkout_unmatched', 'billing_second_subscription', 'billing_answer_refused', 'billing_removal_stopped', 'billing_checkout_paid_unlinked', 'billing_price_mismatch') OR (event = 'billing_checkout_mismatch' AND json_extract(detail, '$.paid') = 1))";
+const PROBLEM =
+  "(event IN ('billing_checkout_unmatched', 'billing_second_subscription', 'billing_answer_refused', 'billing_removal_stopped', 'billing_checkout_paid_unlinked', 'billing_price_mismatch') OR (event = 'billing_checkout_mismatch' AND json_extract(detail, '$.paid') = 1)" +
+  // Plan 14: a plan change's invoice paid without Stripe changing the price, for more than was confirmed, paid after a
+  // refused card (late), or a change stuck at Stripe.
+  " OR (event = 'plan_change_outcome' AND (json_extract(detail, '$.outcome') IN ('paid_unapplied', 'stuck') OR json_extract(detail, '$.differs') = 1 OR json_extract(detail, '$.late') = 1)))";
 
 /** The billing problems the site's admin should look at: the count, and the newest rows (event, workspace, time). */
 export async function billingProblems(deps: Deps): Promise<{ count: number; recent: { event: string; workspace_id: string | null; at: number }[] }> {

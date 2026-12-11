@@ -26,8 +26,9 @@
 //   and usageFromRow in src/usage.ts), so the two can never disagree.
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
-import { billingConfigured } from "./billing-rules.ts";
-import { isBeforeContentRemoved } from "./removal-rules.ts";
+import { billingColumnsSql, billingConfigured, isLive, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
+import { EDIT_REFUSALS, actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
+import { deleteExactly, isBeforeContentRemoved, warningCounts } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { apiError, json, readCapped } from "./http.ts";
@@ -37,6 +38,7 @@ import { storageMailSoon } from "./storage-alert.ts";
 import { allowanceSqlFor, beforeBrandBytes, USAGE_COLUMNS, usageFromRow, usageOf, type Usage } from "./usage.ts";
 
 /** The most accounts one page of the list holds. */
+
 export const ADMIN_PAGE = 100;
 
 /** The largest allowance there is: the largest whole number a JSON number keeps exactly. */
@@ -238,6 +240,15 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       storage_allowance_bytes: r.own,
       terms: r.terms_version === null || r.terms_agreed_at === null ? null : { version: r.terms_version, agreed_at: r.terms_agreed_at, current: r.terms_current === 1 },
     }));
+    // With billing, each workspace's plan line (src/admin-edit.ts): one read more, of the page's workspaces.
+    if (billingConfigured(deps.config) && page.length > 0) {
+      const rows = await billingRowsOf(deps, [...new Set(page.map((r) => r.workspace_id))]);
+      const now = deps.now();
+      for (const a of accounts) {
+        const row = rows.get(a.workspace_id);
+        if (row !== undefined) (a as Record<string, unknown>).plan = planLineOf(row, now);
+      }
+    }
     const last = page[page.length - 1];
     return json(200, { accounts, next: rows.length > ADMIN_PAGE ? encodeAccountCursor(last.created_at, last.id) : null, current_terms: current === null ? null : { version: current.version_label } });
   });
@@ -256,6 +267,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     // requireAuth with admin passes only a session; without one there is nobody to record.
     if (auth.session === undefined) return notFound();
     const adminId = auth.session.userId;
+    const actor = await actorOf(deps, adminId);
 
     const raw = await readCapped(c.req.raw, MAX_BODY_BYTES);
     if (raw === "too_large") return apiError(400, "bad_request", NEEDS_BODY);
@@ -277,10 +289,45 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     // A workspace deleted between the read below and the batch (src/account-removal.ts) is
     // not updated, and then the audit row, which guards the batch, fails it too: the next
     // try reads no workspace and answers 404, so no change that never happened is recorded.
+    let changed = true;
+    // A database before migration 0047 has no mark and no dormant warnings: the plain write (E3e), clearing nothing.
+    let freshStart = true;
     for (let attempt = 1; ; attempt++) {
-      const found = await deps.db.first<{ own: number | null }>("SELECT storage_allowance_bytes AS own FROM workspace WHERE id = ?", [id]);
+      const found = await deps.db.first<{ own: number | null; removing: number }>("SELECT storage_allowance_bytes AS own, EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing FROM workspace WHERE id = ?", [id]);
       if (found === null) return notFound();
       const old = found.own;
+      // The number it has already: nothing is written and no row recorded, as the other edits (rework B5).
+      if (old === wanted) {
+        changed = false;
+        break;
+      }
+      // Never while its delete or content removal is under way, like every other edit (rework round 3, E3a); the write's own guard holds it too.
+      if (found.removing === 1) return apiError(409, "removal_in_progress", EDIT_REFUSALS.removal);
+      // The mark goes too only when this edit takes the workspace out of read-only (E3b): an allowance set where
+      // there was none, on a site with billing, on a workspace with no live subscription that is read-only now (its
+      // trial over, a free plan ended, or its subscription canceled, unpaid, incomplete or paused: rework round 6, M6).
+      let outOfReadOnly = false;
+      if (wanted !== null && old === null && billingConfigured(deps.config)) {
+        const b = await trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?`, [id]));
+        const kind = b === null ? null : standingOf(b, deps.now()).kind;
+        // Whatever its subscription's state but live (rework round 6, M6): the allowance makes it usable.
+        outOfReadOnly = b !== null && !isLive(b.status) && (kind === "trial_over" || kind === "ended");
+      }
+      // Every allowance change clears the content's warnings (rework round 4, G1): a cycle begun before it never
+      // finishes on content made under it, however short the change; the counts recorded are the counts deleted.
+      let mark: number | null = null;
+      if (outOfReadOnly && freshStart) {
+        try {
+          mark = (await deps.db.first<{ at: number | null }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [id]))?.at ?? null;
+        } catch (err) {
+          if (!isBeforeContentRemoved(err)) throw err;
+          freshStart = false;
+        }
+      }
+      // Both clocks' warnings, on every change (rework round 5, J1): an allowance takes the workspace off whichever clock
+      // it was on, and it returns to that clock with a full fresh cycle.
+      const counts = await warningCounts(deps.db, id);
+      const dormant = counts.dormant;
       try {
         // The write takes effect only while the workspace still has the number just read,
         // so the audit row's old number is the one replaced. Otherwise the name is set to
@@ -288,13 +335,21 @@ export function adminRoutes(app: Hono, deps: Deps): void {
         // and read again.
         await deps.db.batch([
           {
-            sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ?",
+            sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)",
             params: [wanted, old, id],
           },
-          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted } }, { onlyAfterOneChange: true }),
+          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...(mark !== null ? { mark_cleared: mark } : {}), ...(counts.warnings > 0 ? { warnings_cleared: counts.warnings } : {}), ...(dormant > 0 ? { dormant_cleared: dormant } : {}), ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
+          ...deleteExactly("billing_warning", id, counts.warnings),
+          ...deleteExactly("dormant_warning", id, dormant, counts.dormantTable),
+          // Out of read-only (E3b): the mark too, in the same write, recorded above (H3b).
+          ...(mark !== null ? [{ sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ?", params: [id, mark] }, { sql: "UPDATE workspace SET name = CASE WHEN changes() = 1 THEN name ELSE NULL END WHERE id = ?", params: [id] }] : []),
         ]);
         break;
       } catch (err) {
+        if (freshStart && isBeforeContentRemoved(err)) {
+          freshStart = false;
+          continue;
+        }
         if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
       }
     }
@@ -302,7 +357,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     const u = await usageOf(deps, id);
     // A new allowance can cross a line of the low storage mail either way: that workspace's own
     // account is mailed, or its mails armed again, after the answer.
-    storageMailSoon(deps, id);
-    return json(200, { workspace_id: id, allowance_bytes: u.allowance, storage_allowance_bytes: wanted, used_bytes: u.used, over: u.over });
+    if (changed) storageMailSoon(deps, id);
+    return json(200, { workspace_id: id, allowance_bytes: u.allowance, storage_allowance_bytes: wanted, used_bytes: u.used, over: u.over, changed });
   });
 }

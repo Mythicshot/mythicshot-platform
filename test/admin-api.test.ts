@@ -32,7 +32,7 @@ const LIST_KEYS = ["accounts", "current_terms", "next"];
 const ACCOUNT_KEYS = ["admin", "allowance_bytes", "counted", "created_at", "deleting", "email", "id", "over", "status", "storage_allowance_bytes", "terms", "tours", "used_bytes", "username", "workspace_id", "workspace_name"];
 const COUNTED_KEYS = ["gifs", "images", "logos", "pictures", "uploads_in_progress"];
 const SUMMARY_KEYS = ["accounts", "standard_allowance_bytes", "used_bytes"];
-const SET_KEYS = ["allowance_bytes", "over", "storage_allowance_bytes", "used_bytes", "workspace_id"];
+const SET_KEYS = ["allowance_bytes", "changed", "over", "storage_allowance_bytes", "used_bytes", "workspace_id"];
 
 /** The one answer every refusal of an admin route is. */
 const REFUSED = {
@@ -444,16 +444,20 @@ describe("setting a workspace's allowance", () => {
     expect(r.status, r.text).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys(r.json).sort()).toEqual(SET_KEYS);
-    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 12_345, storage_allowance_bytes: 12_345, used_bytes: usedB, over: usedB > 12_345 });
+    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 12_345, storage_allowance_bytes: 12_345, used_bytes: usedB, over: usedB > 12_345, changed: true });
     // The batches of the low storage mail that the new allowance set off after the answer (0.1.66) are its own.
     const own = batches.filter((b) => !b[0].sql.startsWith("UPDATE storage_mail"));
     expect(own).toHaveLength(1);
-    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(["UPDATE workspace SET", "INSERT INTO audit"]);
+    // A workspace that is not read-only: its mark is not touched (rework round 3, E3b); both clocks' warnings start over,
+    // as with every allowance change (round 4 G1, round 5 J1), each delete with its exact-count guard, also when the count
+    // read was 0 (round 6, M2: a warning claimed after the read fails the write, which reads again).
+    const warned = (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE event = 'allowance_set' AND json_extract(detail, '$.warnings_cleared') > 0"))!.n;
+    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(["UPDATE workspace SET", "INSERT INTO audit", "DELETE FROM billing_warning", "UPDATE workspace SET", "DELETE FROM dormant_warning", "UPDATE workspace SET"]);
 
     // Only that workspace's allowance changed, and one audit row was added.
     const after = await dumpOf(deps, w.keys, { files: true, touched });
     const audit = await deps.db.all<Json>("SELECT event, user_id, workspace_id, subject, detail FROM audit WHERE event = 'allowance_set'");
-    expect(audit).toEqual([{ event: "allowance_set", user_id: a.userId, workspace_id: b.workspaceId, subject: b.workspaceId, detail: '{"old_bytes":null,"new_bytes":12345}' }]);
+    expect(audit).toEqual([{ event: "allowance_set", user_id: a.userId, workspace_id: b.workspaceId, subject: b.workspaceId, detail: warned > 0 ? `{"old_bytes":null,"new_bytes":12345,"warnings_cleared":${JSON.parse(audit[0]!.detail as string).warnings_cleared},"actor":null}` : '{"old_bytes":null,"new_bytes":12345,"actor":null}' }]);
     // B now uses more than its allowance: its own account got the low storage mail (0.1.66). The new
     // record and audit row carry B's ids; A's records and audit rows are exactly as they were.
     const ofB = (x: Json) => x.workspace_id === b.workspaceId;
@@ -474,9 +478,13 @@ describe("setting a workspace's allowance", () => {
         storage_mail: (d.rows.storage_mail ?? []).filter((x) => !ofB(x)),
         audit: d.rows.audit.filter((x) => x.event !== "allowance_set" && !(x.event === "storage_mail_sent" && ofB(x))),
         workspace: d.rows.workspace.map((x) => ({ ...x, storage_allowance_bytes: null })),
+        // B's content warnings start over with the change (rework round 4, G1), A's stay; the record's own counter grows with each row (I1).
+        billing_warning: (d.rows.billing_warning ?? []).filter((x) => !ofB(x)),
+        audit_seq: [],
       },
     });
     expect(withoutAllowance(after)).toEqual(withoutAllowance(before));
+    expect((after.rows.billing_warning ?? []).filter(ofB)).toEqual([]);
     expect(after.rows.workspace.find((x) => x.id === b.workspaceId)!.storage_allowance_bytes).toBe(12_345);
     expect(after.rows.workspace.find((x) => x.id === a.workspaceId)!.storage_allowance_bytes).toBeNull();
     expect(w.writes()).toEqual([]);
@@ -490,7 +498,7 @@ describe("setting a workspace's allowance", () => {
       const again = await setAllowance(w, b.workspaceId, value);
       expect(again.json, String(value)).toMatchObject({ allowance_bytes: value, storage_allowance_bytes: value });
       const last = await deps.db.first<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' ORDER BY at DESC, rowid DESC LIMIT 1");
-      expect(JSON.parse(last!.detail)).toEqual({ old_bytes: old, new_bytes: value });
+      expect(JSON.parse(last!.detail)).toEqual({ old_bytes: old, new_bytes: value, actor: null });
     }
     expect((await deps.db.all("SELECT 1 AS x FROM audit WHERE event = 'allowance_set'")).length).toBe(4);
     // The admin's own workspace can be set too.
@@ -517,7 +525,7 @@ describe("setting a workspace's allowance", () => {
     expect((await usageOf(w, b)).allowance_bytes).toBe(SITE);
     expect((await list(w)).json.accounts[1]).toMatchObject({ allowance_bytes: SITE, storage_allowance_bytes: null });
     const last = await deps.db.first<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' ORDER BY at DESC, rowid DESC LIMIT 1");
-    expect(JSON.parse(last!.detail)).toEqual({ old_bytes: 100, new_bytes: null });
+    expect(JSON.parse(last!.detail)).toEqual({ old_bytes: 100, new_bytes: null, actor: null });
     expect(await deps.db.first("SELECT storage_allowance_bytes FROM workspace WHERE id = ?", [b.workspaceId])).toEqual({ storage_allowance_bytes: null });
 
     // On a site with no number of its own, null is no limit.
@@ -604,7 +612,8 @@ describe("setting a workspace's allowance", () => {
     expect(once()).toBe(1);
     expect(r.status, r.text).toBe(200);
     expect(r.json).toMatchObject({ allowance_bytes: 5000, storage_allowance_bytes: 5000 });
-    expect((await audit()).map((x) => JSON.parse(x.detail))).toEqual([{ old_bytes: 991, new_bytes: 5000 }]);
+    // (Its content's warnings started over with the change, and the row counts them: rework round 4, G1.)
+    expect((await audit()).map((x) => { const d = JSON.parse(x.detail); delete d.warnings_cleared; return d; })).toEqual([{ old_bytes: 991, new_bytes: 5000, actor: null }]);
     expect(await name()).toBe(b.workspaceName);
 
     // Overtaken on every try: it gives up with the server's one failure, and records nothing.
@@ -633,16 +642,20 @@ describe("setting a workspace's allowance", () => {
 
     const r = await setAllowance(w, b.workspaceId, 1);
     expect(r.status, r.text).toBe(200);
-    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 1, storage_allowance_bytes: 1, used_bytes: usage.used_bytes, over: true });
+    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 1, storage_allowance_bytes: 1, used_bytes: usage.used_bytes, over: true, changed: true });
 
     // Nothing of the workspace is gone or changed but its allowance: rows, files, tours, the page.
     const after = await snapshotOf(deps, b, w.keys);
     expect(w.writes()).toEqual([]);
     expect(after.files).toEqual(before.files);
-    // Its storage mail record (0.1.66) gains the full mail, which went to its own account: nothing else is touched.
-    const { workspace: _w1, audit: _a1, session: _s1, storage_mail: m1, ...rowsBefore } = before.rows;
-    const { workspace: _w2, audit: _a2, session: _s2, storage_mail: m2, ...rowsAfter } = after.rows;
+    // Its storage mail record (0.1.66) gains the full mail, which went to its own account; its content's warnings start
+    // over, as with every allowance change (rework round 4, G1), and the row counts them: nothing else is touched.
+    const { workspace: _w1, audit: _a1, session: _s1, storage_mail: m1, billing_warning: bw1, ...rowsBefore } = before.rows;
+    const { workspace: _w2, audit: _a2, session: _s2, storage_mail: m2, billing_warning: bw2, ...rowsAfter } = after.rows;
     expect(rowsAfter).toEqual(rowsBefore);
+    expect(bw2 ?? []).toEqual([]);
+    const cleared = (bw1 ?? []).length;
+    expect(JSON.parse((await deps.db.first<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' AND workspace_id = ? ORDER BY at DESC LIMIT 1", [b.workspaceId]))!.detail).warnings_cleared ?? 0).toBe(cleared);
     expect((m2 ?? []).length).toBe((m1 ?? []).length + 1);
     expect(await snapshotOf(deps, a, w.keys)).toEqual({ ...beforeA, rows: { ...beforeA.rows, audit: expect.any(Array), session: expect.any(Array) } });
     expect(await send(deps, "GET", "/api/v1/tours", { token: b.token })).toMatchObject({ status: 200, text: tours.text });

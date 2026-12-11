@@ -53,6 +53,7 @@ import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { JOBS, jobEndedStatement, jobRanStatement, type Job } from "./job-runs.ts";
 import { isBeforeJobs, readState, type ScheduleState } from "./jobs.ts";
 import { NO_MAIL } from "./mail.ts";
+import { settleDownClaims } from "./billing.ts";
 import { DAY, HOUR, ROUND_ONE_CHECKS, SIDES, dayStart, passedOn, safetyFacts, utcDay } from "./monitor-checks.ts";
 import { digestHasLines, digestLines } from "./monitor-digest.ts";
 import {
@@ -570,6 +571,13 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
       { sql: "DELETE FROM monitor_mail WHERE coalesce(sent_at, failed_at, claimed_at, 0) < ?", params: [now - 3 * HISTORY_MS] },
     ]);
   });
+  // The move down's stale claims (Plan 14 step 3, sandbox fixes rework 5 and 6): last, after the monitor's own work is
+  // stored and mailed, within what is left of the run's budget (`room` keeps CALLS_KEPT for the end below), so a claim
+  // Stripe does not answer never costs a result or an alert. Not while the billing sweep is paused on the Admin page
+  // (it makes Stripe writes); nothing with billing off; one query and no Stripe call when there is none. Never throws,
+  // and never counts as the run's error.
+  if (ctx.billing && !sweepPaused(ctx)) await settleDownClaims(deps, room);
+
   if (s.errors.length > 0) notes.set("run-error", s.errors.join(",").slice(0, 100), now);
   else notes.delete("run-error");
   const end: Stmt[] = [...notes.statements()];
@@ -962,6 +970,12 @@ async function pausedStep(ctx: CheckContext, send: Send, room: (cost: number) =>
   const today = dayStart(ctx.now);
   const monday = utcDay(today - ((new Date(today).getUTCDay() + 6) % 7) * DAY);
   await send(`paused:${monday}`, pausedJobsMail(paused.map((r) => ({ job: r.job, since: r.paused_at }))), { once: true });
+}
+
+/** The billing sweep paused on the Admin page, while the scheduled jobs are started (as pausedStep and the timer check read it). */
+function sweepPaused(ctx: CheckContext): boolean {
+  if (ctx.schedule?.startedAt == null) return false;
+  return (ctx.schedule.rows ?? []).some((r) => r.job === "billing-sweep" && r.enabled === 0);
 }
 
 /** What a run says, one line each. No line holds an address. The admin command prints these; the Worker logs them. */

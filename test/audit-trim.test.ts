@@ -72,7 +72,11 @@ function untouchableDb(): Db {
   return { all: used, first: used, run: used, batch: used };
 }
 
-/** The database with `hook` run after each DELETE FROM audit statement, which it is given the number of. */
+/**
+ * The database with `hook` run after each DELETE FROM audit statement, which it is given the number of
+ * and the rows it took. The trim writes each delete in one batch with its own record (rework round 2,
+ * D3), whose guard holds only when the delete took exactly the count it was given (its last value).
+ */
 function afterDeletes(db: Db, hook: (n: number, changes: number) => Promise<void>): Db {
   let n = 0;
   return {
@@ -83,7 +87,11 @@ function afterDeletes(db: Db, hook: (n: number, changes: number) => Promise<void
       if (sql.startsWith("DELETE FROM audit WHERE")) await hook(++n, r.changes);
       return r;
     },
-    batch: (stmts) => db.batch(stmts),
+    batch: async (stmts) => {
+      const r = await db.batch(stmts);
+      for (const st of stmts) if (st.sql.startsWith("DELETE FROM audit WHERE")) await hook(++n, Number(st.params![st.params!.length - 1]));
+      return r;
+    },
   };
 }
 
@@ -144,6 +152,40 @@ describe("what is deleted", () => {
     expect(await ids(w.deps)).toEqual([today]);
   });
 
+  it("a delete and its record are one write: a record that cannot be written leaves every row, and a hold set between the count and the write is kept (rework round 2, D3)", async () => {
+    const w = await world();
+    const a = await seedWorkspace(w.deps, "A");
+    await rows(w.deps, 10, T0 - 2 * YEAR, null);
+    await rows(w.deps, 6, T0 - 2 * YEAR, a.workspaceId);
+    await rows(w.deps, 30, T0 - DAY_MS, null);
+    await w.deps.db.run("CREATE TRIGGER dp_no_trim_record BEFORE INSERT ON audit WHEN NEW.event = 'audit_trimmed' BEGIN SELECT RAISE(ABORT, 'refused for the test'); END");
+    await expect(auditTrim(w.deps, on())).rejects.toThrow();
+    expect(await count(w.deps)).toBe(46);
+    await w.deps.db.run("DROP TRIGGER dp_no_trim_record");
+    // A's rows put on hold right after the trim counted them: its write is undone, it counts again, and takes the rest only.
+    const db = w.deps.db;
+    let held = false;
+    w.deps.db = {
+      ...db,
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: (stmts) => db.batch(stmts),
+      first: async (sql, params) => {
+        const r = await db.first(sql, params);
+        if (!held && sql.startsWith("SELECT count(*) AS n FROM (SELECT id FROM audit")) {
+          held = true;
+          await setAuditHold({ ...w.deps, db }, a.workspaceId, true);
+        }
+        return r;
+      },
+    } as Db;
+    const s = await auditTrim(w.deps, on());
+    w.deps.db = db;
+    expect([held, s.deleted]).toEqual([true, 10]);
+    expect(await count(w.deps, "SELECT count(*) AS n FROM audit WHERE event = 'signin' AND workspace_id = ?", [a.workspaceId])).toBe(6);
+    expect((await trimRows(w.deps)).filter((r) => r.event === "audit_trimmed").map((r) => r.detail)).toEqual(['{"rows":10,"keep_days":365,"admin_keep_days":2555}']);
+  });
+
   it("deletes in batches, oldest first, each one statement of at most the batch size", async () => {
     const w = await world();
     expect(TRIM_BATCH).toBe(500);
@@ -157,13 +199,14 @@ describe("what is deleted", () => {
     expect(sizes).toEqual([500, 500, 203]);
     expect([s.deleted, s.stoppedEarly]).toEqual([1203, false]);
     expect(await ids(w.deps)).toEqual(keep);
-    // The trim itself is recorded: counts only.
-    expect(await trimRows(w.deps)).toEqual([{ event: "audit_trimmed", workspace_id: null, detail: '{"rows":1203,"keep_days":365}' }]);
-    // Nothing more is due: one statement that takes nothing, and no second record.
+    // The trim itself is recorded, counts only: each batch by its own row, written with its delete (rework round 2, D3).
+    // (Written in the same millisecond, they come back in the order of their random ids.)
+    expect((await trimRows(w.deps)).sort((a, b) => String(a.detail).localeCompare(String(b.detail)))).toEqual([203, 500, 500].map((n) => ({ event: "audit_trimmed", workspace_id: null, detail: `{"rows":${n},"keep_days":365,"admin_keep_days":2555}` })));
+    // Nothing more is due: no delete, and no new record.
     sizes.length = 0;
     expect((await auditTrim(w.deps, on())).deleted).toBe(0);
-    expect(sizes).toEqual([0]);
-    expect((await trimRows(w.deps)).length).toBe(1);
+    expect(sizes).toEqual([]);
+    expect((await trimRows(w.deps)).length).toBe(3);
   });
 
   it("the oldest go first: a run cut short by its cap leaves the newest of the due rows", async () => {
@@ -191,7 +234,10 @@ describe("what is deleted", () => {
     const recent = await rows(w.deps, 3, T0 - 10 * DAY_MS, a.workspaceId);
     const before = await tables();
     expect((await auditTrim(w.deps, on())).deleted).toBe(20);
-    expect(await tables()).toEqual(before);
+    // Every other table as it was; the audit record's own counter only grows by the trim's own record (migration 0050, rework round 4 I1).
+    const after = await tables();
+    expect(after.audit_seq).toEqual([{ id: 1, next: (before.audit_seq as { next: number }[])[0]!.next + 1 }]);
+    expect({ ...after, audit_seq: before.audit_seq }).toEqual(before);
     expect(await ids(w.deps)).toEqual(recent);
   });
 });
@@ -262,8 +308,8 @@ describe("the hold", () => {
     }
     expect([r.status, r.json]).toEqual([200, { deleted: true }]);
     expect(await count(w.deps, "SELECT count(*) AS n FROM workspace WHERE id = ?", [target.workspaceId])).toBe(0);
-    // Its 4 old rows, and the hold's own record, the disable and the delete.
-    expect(await listAuditHolds(w.deps)).toEqual([{ workspaceId: target.workspaceId, heldSince: T0, exists: false, rows: 4 + 3 }]);
+    // Its 4 old rows, and the hold's own record, the disable, the delete's start and its end.
+    expect(await listAuditHolds(w.deps)).toEqual([{ workspaceId: target.workspaceId, heldSince: T0, exists: false, rows: 4 + 4 }]);
 
     const s = await auditTrim(w.deps, on());
     expect([s.deleted, s.held]).toEqual([2, 4]);
@@ -314,6 +360,7 @@ describe("off, the dry run, overlap and interruption", () => {
     expect(auditTrimLines(off)).toEqual([
       "Audit trim is off (AUDIT_TRIM is not on): nothing was deleted.",
       `Audit rows are kept for 365 days: rows from before ${new Date(T0 - YEAR).toISOString()} are due.`,
+      `Rows of the admin's and the server operator's actions are kept for 2555 days: those from before ${new Date(T0 - 2555 * DAY_MS).toISOString()} are due.`,
       "Audit rows that would be deleted: 8.",
       "Older audit rows kept because their workspace is on hold: 0 (workspaces on hold: 0).",
       `Oldest audit row kept: ${new Date(T0).toISOString()}.`,
@@ -669,11 +716,13 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     const a = await seedWorkspace(w.deps, "A");
     await rows(w.deps, 5, T0 - 2 * YEAR, a.workspaceId);
     await setAuditHold(w.deps, a.workspaceId, true);
-    // The last trim, a year and more ago: its own audit_trimmed row is now the only unheld row, and due.
-    await w.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_old', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 - 400 * DAY_MS]);
+    // The last trim, longer ago than an admin row is kept (AUDIT_ADMIN_KEEP_DAYS, 2555 days by default: the
+    // trim's own record is one of the server's actions): its own audit_trimmed row is now the only unheld row, and due.
+    await w.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_old', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 - 2600 * DAY_MS]);
     const s = await auditTrim(w.deps, on());
-    expect([s.refusal, s.deleted]).toEqual([null, 1]);
-    expect(await count(w.deps, "SELECT count(*) AS n FROM audit WHERE id = 'aud_trim_old'")).toBe(0);
+    // Never deleted (rework round 2, D3): the record keeps every deletion there ever was.
+    expect([s.refusal, s.deleted]).toEqual([null, 0]);
+    expect(await count(w.deps, "SELECT count(*) AS n FROM audit WHERE id = 'aud_trim_old'")).toBe(1);
     // Nothing new since, and the clock moves on: a daily run keeps going without a refusal.
     w.at(T0 + 400 * DAY_MS);
     expect((await auditTrim(w.deps, on())).refusal).toBeNull();
@@ -687,6 +736,32 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     const t = await auditTrim(v.deps, on());
     expect([t.refusal, t.deleted]).toEqual(["all_due", 0]);
     expect(await count(v.deps)).toBe(900);
+  });
+
+  it("old trim records, which are never deleted, never make the bound or AUDIT_TRIM_ALLOW_DUE refuse forever: both compare the rows it would delete, the count a refusal names (rework round 3, F3)", async () => {
+    const w = await world();
+    // 1,200 old rows of the trim's own (kept for good), 700 old sign-ins, 300 new ones.
+    await w.deps.db.run(
+      "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < 1200) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_e%023x', i), ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":1}' FROM k",
+      [T0 - 3000 * DAY_MS],
+    );
+    await rows(w.deps, 700, T0 - 2 * YEAR, null);
+    await rows(w.deps, 300, T0 - DAY_MS, null);
+    // 700 of 2,200 rows no hold keeps: under half, so no refusal, though 1,900 are old.
+    const s = await auditTrim(w.deps, on(DEFAULT_KEEP_DAYS, { batch: 1000 }));
+    expect([s.refusal, s.deleted]).toEqual([null, 700]);
+    // A larger share: the refusal names the rows it would delete, and that number lets the Worker's next run through.
+    const v = await world();
+    await v.deps.db.run(
+      "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < 600) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_e%023x', i), ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":1}' FROM k",
+      [T0 - 3000 * DAY_MS],
+    );
+    await rows(v.deps, 1000, T0 - 2 * YEAR, null);
+    await rows(v.deps, 300, T0 - DAY_MS, null);
+    const refused = await auditTrim(v.deps, on(DEFAULT_KEEP_DAYS, { batch: 1000 }));
+    expect([refused.refusal, refused.wouldDelete]).toEqual(["large", 1000]);
+    const allowed = await auditTrim(v.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 1000 }), allowLarge: refused.wouldDelete, target: "worker" });
+    expect([allowed.refusal, allowed.deleted]).toEqual([null, 1000]);
   });
 
   it("held rows do not dilute the bound: 2,000 held and 1,500 unheld rows all due refuse", async () => {

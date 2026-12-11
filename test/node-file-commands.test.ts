@@ -76,6 +76,10 @@ const BACK = ["files-copy", "--from", "r2", "--to", "disk", "--app-is-stopped"];
 const PASSED = "R2 check passed: both buckets are marked with their roles and can be written, read and deleted with this key.";
 const FAILED = "R2 check failed: put the settings or the token right before setting FILE_STORE=r2.";
 const DONE = "Done: every file of the source is at the destination, checked by size and SHA-256.";
+// These scratch sites have a data folder but no site database: each command that acted on the buckets says
+// that its row (buckets_checked, files_copied) could not be written to the audit record (src/node/admin.ts,
+// recordServerRow), its last line.
+const NOT_RECORDED = "This was not written to the audit record: there is no site database here.";
 
 type Extra = "left in place" | "removed" | "to be left in place" | "to be removed";
 /** The counts line of one pair: copied, already there, failed, never copyable, extra; and how many were replaced. */
@@ -95,6 +99,7 @@ describe("r2-check", () => {
         "public bucket: marked as the public bucket (r2-check/role.txt).",
         "public bucket: a probe file was written, read back the same and deleted.",
         PASSED,
+        NOT_RECORDED,
       ]);
       expect(first.code).toBe(0);
       expect([...s.priv().keys()]).toEqual([MARKER]);
@@ -111,6 +116,7 @@ describe("r2-check", () => {
         "public bucket: its marker says public, as it should.",
         "public bucket: a probe file was written, read back the same and deleted.",
         PASSED,
+        NOT_RECORDED,
       ]);
     }
     const s = site();
@@ -129,6 +135,7 @@ describe("r2-check", () => {
       "the private bucket is marked as the public one: R2_PRIVATE_BUCKET and R2_PUBLIC_BUCKET are swapped.",
       "the public bucket is marked as the private one: R2_PRIVATE_BUCKET and R2_PUBLIC_BUCKET are swapped.",
       FAILED,
+      NOT_RECORDED,
     ]);
     expect(st.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
@@ -144,6 +151,7 @@ describe("r2-check", () => {
       "private bucket: it holds public pictures (p/), so it may be the public bucket: check that R2_PRIVATE_BUCKET and R2_PUBLIC_BUCKET are not swapped. No marker was written.",
       "public bucket: it holds files that are not public pictures, so it may be the private bucket: check that R2_PRIVATE_BUCKET and R2_PUBLIC_BUCKET are not swapped. No marker was written.",
       FAILED,
+      NOT_RECORDED,
     ]);
     expect(s.priv().has(MARKER) || s.publ().has(MARKER)).toBe(false);
   });
@@ -172,6 +180,7 @@ describe("r2-check", () => {
       "private bucket: its marker could not be read: R2 refused the access key or its signature.",
       "public bucket: its marker could not be read: R2 refused the access key or its signature.",
       FAILED,
+      NOT_RECORDED,
     ]);
   });
 
@@ -179,7 +188,7 @@ describe("r2-check", () => {
     const s = site({ R2_PUBLIC_BUCKET: "no-such-public-bucket" });
     const r = await run(s.env, ["r2-check"]);
     expect(r.code).toBe(1);
-    expect(r.lines.slice(3)).toEqual(["public bucket: its marker could not be read: R2 has no such bucket.", FAILED]);
+    expect(r.lines.slice(3)).toEqual(["public bucket: its marker could not be read: R2 has no such bucket.", FAILED, NOT_RECORDED]);
   });
 
   it("a probe that comes back cut short fails at reading it back, and is still removed", async () => {
@@ -291,6 +300,7 @@ describe("files-copy", () => {
       "private files at the destination, by key prefix: m/ 1, u/ 1, v/ 1.",
       counts("public", [1, 0, 0, 0, 0]),
       "public files at the destination, by key prefix: p/ 1.",
+      NOT_RECORDED,
       DONE,
     ]);
     expect(r.code).toBe(0);
@@ -349,6 +359,7 @@ describe("files-copy", () => {
       "private files at the destination, by key prefix: m/ 1, u/ 1, v/ 2.",
       counts("public", [0, 1, 0, 0, 1]),
       "public files at the destination, by key prefix: p/ 2.",
+      NOT_RECORDED,
       PUBLIC_LEFT(1),
     ]);
     expect(again.code).toBe(1);
@@ -438,6 +449,7 @@ describe("files-copy", () => {
       "the data folder has no public folder: there is nothing to copy from it.",
       counts("public", [0, 0, 0, 0, 1]),
       "public files at the destination, by key prefix: p/ 1.",
+      NOT_RECORDED,
       "Not done: the data folder has no drafts and no public folder, so DATA_DIR may name the wrong folder. Check DATA_DIR in the settings file, then run the command again.",
       PUBLIC_LEFT(1),
     ]);
@@ -496,6 +508,7 @@ describe("files-copy", () => {
         counts("public", [0, 1, 0, 1, 0]),
         "public files: can never be copied: key u/stray/step-001.png, which the public side never holds.",
         "public files at the destination, by key prefix: p/ 1, u/ 1.",
+        NOT_RECORDED,
         "Not done: 2 files can never be copied (named above): a damaged object file in the data folder, or a key the app never writes in a bucket. Restore each from a backup or remove it by hand, then run the command again.",
       ]);
       expect(r.code).toBe(1);
@@ -520,6 +533,7 @@ describe("files-copy", () => {
       "private files at the destination, by key prefix: m/ 2, u/ 2, v/ 1.",
       counts("public", [1, 0, 0, 0, 0]),
       "public files at the destination, by key prefix: p/ 1.",
+      NOT_RECORDED,
       DONE,
     ]);
     expect(await fresh.drafts.get("m/med2/preview.claim.png")).toMatchObject({ contentType: "image/png", cacheControl: "private, max-age=60", size: 9 });
@@ -537,6 +551,7 @@ describe("files-copy", () => {
         "private files at the destination, by key prefix: m/ 1, u/ 1, v/ 1.",
         counts("public", [1, 0, 0, 0, 0]),
         "public files at the destination, by key prefix: p/ 1.",
+        NOT_RECORDED,
         "Not done: 1 file failed. Run the command again, and do not change FILE_STORE until it ends with 0 failed.",
       ]);
       expect(r.code).toBe(1);
@@ -572,6 +587,7 @@ describe("files-copy", () => {
       counts("public", [1, 0, 0, 1, 0]),
       "public files: can never be copied: key p/Bad Key.png.",
       "public files at the destination, by key prefix: p/ 2.",
+      NOT_RECORDED,
       "Not done: 3 files can never be copied (named above): a damaged object file in the data folder, or a key the app never writes in a bucket. Restore each from a backup or remove it by hand, then run the command again.",
     ]);
     expect(s.privKeys()).toEqual(["m/med1/part-000.claim", "u/up1/step-001.png", "v/0123456789abcdef0123456789abcdef.jpg"]);

@@ -99,7 +99,12 @@ describe("audit-trim", () => {
       }
     };
     walk(root);
-    expect(users.sort()).toEqual(["audit-trim.ts", "cloudflare/entry.ts", "node/admin.ts"]);
+    // The viewer reads whether a workspace is held, to give its card no period (rework round 4, H5): a read, never the trim.
+    expect(users.sort()).toEqual(["audit-trim.ts", "audit-view.ts", "cloudflare/entry.ts", "node/admin.ts"]);
+    const view = readFileSync(join(root, "audit-view.ts"), "utf8");
+    expect((view.match(/audit_hold\b/g) ?? []).length, "the viewer names the holds once, in its one read").toBe(1);
+    expect(view).toContain('SELECT 1 AS x FROM audit_hold WHERE workspace_id = ?');
+    expect(view).not.toMatch(/(INSERT|UPDATE|DELETE)[^;]*audit_hold|audit-trim\.ts"|DELETE FROM audit\b/);
     // In the Worker's entry it is the scheduled handler's alone: the fetch handler never calls it.
     const entry = readFileSync(join(root, "cloudflare/entry.ts"), "utf8");
     const fetchPart = entry.slice(entry.indexOf("  fetch(request: Request"));

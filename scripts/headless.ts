@@ -29,6 +29,8 @@ export type Page = {
   /** Chrome and Edge only: the page's size, and a PNG of what it shows. */
   setViewport?(width: number, height: number): Promise<void>;
   screenshot?(): Promise<Buffer>;
+  /** Chrome and Edge only: downloads saved into `dir` without asking (never the user's own Downloads folder). */
+  allowDownloads?(dir: string): Promise<void>;
   /** The browser's own process id, for measuring its memory. */
   pid: number | undefined;
   /** The profile folder, which names every process of this browser on its command line. */
@@ -140,6 +142,13 @@ async function launchChromium(exe: string, profile: string): Promise<Page> {
     async screenshot() {
       const r = await c.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
       return Buffer.from(r.data, "base64");
+    },
+    async allowDownloads(dir: string) {
+      try {
+        await c.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir });
+      } catch {
+        await c.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: dir });
+      }
     },
     async close() {
       c.close();

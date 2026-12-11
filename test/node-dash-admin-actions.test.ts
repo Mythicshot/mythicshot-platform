@@ -473,20 +473,20 @@ const ROOK = account(U4, W4, { username: "rook", email: "rook@example.com", stat
 const TESS = account(U2, W2, { username: "tess", email: "tess@example.com", workspace_name: "Tess", tours: 3, used_bytes: 210 * MB });
 
 describe("each account's More menu", () => {
-  it("holds Set allowance, then Disable or Enable, then Delete for a disabled account; the admin's own row and a row being deleted hold less", async () => {
+  it("holds Edit workspace (in place of Set allowance, the admin edits mockup), then Disable or Enable, then Delete for a disabled account; the admin's own row and a row being deleted hold less", async () => {
     const deleting = account(U5, W5, { username: "vale", status: "disabled", deleting: true });
     const odd = account("usr_x", "ws_" + "6".repeat(24), { username: "odd" });
     const otherAdmin = account(U3, W3, { username: "bram", admin: true });
     const tab = await opened(standard({ "GET /api/v1/admin/accounts": list([MOCKUP[0], TESS, ROOK, deleting, odd, otherAdmin]) }));
     expect(rows(tab).map((r) => [rowOf(r).name, rowOf(r).tags, entries(r)])).toEqual([
-      ["morgan", ["Admin"], ["Set allowance"]],
-      ["tess", [], ["Set allowance", "Disable"]],
-      ["rook", ["Disabled"], ["Set allowance", "Enable", "Delete"]],
+      ["morgan", ["Admin"], ["Edit workspace"]],
+      ["tess", [], ["Edit workspace", "Disable"]],
+      ["rook", ["Disabled"], ["Edit workspace", "Enable", "Delete"]],
       ["vale", ["Deleting"], ["Delete"]],
       // An id not of the API's shape never goes into an address: only the allowance, which goes by workspace.
-      ["odd", [], ["Set allowance"]],
+      ["odd", [], ["Edit workspace"]],
       // Another admin can be disabled; the API refuses the last one.
-      ["bram", ["Admin"], ["Set allowance", "Disable"]],
+      ["bram", ["Admin"], ["Edit workspace", "Disable"]],
     ]);
     expect(rows(tab)[3].all().find((e) => e.textContent === "Deleting")!.className).toBe("tag warn");
     // Delete is red; the others are not.
@@ -496,7 +496,7 @@ describe("each account's More menu", () => {
   it("with no account id of the API's shape in the session, no row offers Disable, Enable or Delete", async () => {
     for (const id of ["usr_1", null, 7]) {
       const tab = await opened(standard({ "GET /api/v1/session": session(true, "morgan", id), "GET /api/v1/admin/accounts": list([MOCKUP[0], TESS, ROOK]) }));
-      expect(rows(tab).map(entries), String(id)).toEqual([["Set allowance"], ["Set allowance"], ["Set allowance"]]);
+      expect(rows(tab).map(entries), String(id)).toEqual([["Edit workspace"], ["Edit workspace"], ["Edit workspace"]]);
     }
   });
 
@@ -610,7 +610,7 @@ describe("disabling and enabling an account", () => {
     // Re-read from the start, through both pages, with the cursor exactly as it came.
     expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/accounts")).map((f) => f.path)).toEqual(["/api/v1/admin/accounts", `/api/v1/admin/accounts?after=${U3}`, `/api/v1/admin/accounts/${U2}/disable`, "/api/v1/admin/accounts", `/api/v1/admin/accounts?after=${U3}`]);
     expect(tab.$("disable-dialog").hidden).toBe(true);
-    expect([rowOf(rows(tab)[1]).tags, rowOf(rows(tab)[1]).menu]).toEqual([["Disabled"], ["Set allowance", "Enable", "Delete"]]);
+    expect([rowOf(rows(tab)[1]).tags, rowOf(rows(tab)[1]).menu]).toEqual([["Disabled"], ["Edit workspace", "Enable", "Delete"]]);
     expect(rows(tab)).toHaveLength(3);
     expect(tab.doc.activeElement).toBe(more(rows(tab)[1]));
   });
@@ -621,7 +621,7 @@ describe("disabling and enabling an account", () => {
     choose(rows(tab)[1], "Disable");
     tab.$("disable-go").click();
     await tab.settle();
-    expect(rowOf(rows(tab)[1])).toEqual({ ...before, tags: ["Disabled"], menu: ["Set allowance", "Enable", "Delete"] });
+    expect(rowOf(rows(tab)[1])).toEqual({ ...before, tags: ["Disabled"], menu: ["Edit workspace", "Enable", "Delete"] });
     choose(rows(tab)[1], "Enable");
     expect(tab.$("disable-dialog").hidden).toBe(true);
     await tab.settle();
@@ -913,7 +913,7 @@ describe("deleting an account", () => {
     choose(rows(tab)[1], "Disable");
     tab.$("disable-go").click();
     await tab.settle();
-    expect([rowOf(rows(tab)[2]).tags, rowOf(rows(tab)[2]).menu]).toEqual([["Disabled"], ["Set allowance", "Enable", "Delete"]]);
+    expect([rowOf(rows(tab)[2]).tags, rowOf(rows(tab)[2]).menu]).toEqual([["Disabled"], ["Edit workspace", "Enable", "Delete"]]);
     choose(rows(tab)[2], "Delete");
     await tab.settle();
     // The name was confirmed here, but the list does not say the delete is under way: it asks again.
@@ -1107,8 +1107,8 @@ describe("invites and account actions against the real app", () => {
     const tab = openAdmin(real.respond);
     await tab.settle();
     expect(rows(tab).map((r) => [rowOf(r).name, rowOf(r).menu])).toEqual([
-      ["realadmin", ["Set allowance"]],
-      ["realmember", ["Set allowance", "Disable"]],
+      ["realadmin", ["Edit workspace"]],
+      ["realmember", ["Edit workspace", "Disable"]],
     ]);
     const before = rowOf(rows(tab)[1]);
     choose(rows(tab)[1], "Disable");
@@ -1136,7 +1136,7 @@ describe("invites and account actions against the real app", () => {
     expect(rows(tab).map((r) => rowOf(r).name)).toEqual(["realadmin"]);
     expect(noteOf(tab, "admin-note")?.[0]).toBe("realmember was deleted.");
     const audit = await deps.db.all<{ event: string }>("SELECT event FROM audit WHERE event LIKE 'account_%' ORDER BY rowid");
-    expect(audit.map((a) => a.event)).toEqual(["account_disabled", "account_enabled", "account_disabled", "account_deleted"]);
+    expect(audit.map((a) => a.event)).toEqual(["account_disabled", "account_enabled", "account_disabled", "account_delete_started", "account_deleted"]);
   });
 });
 
@@ -1247,8 +1247,8 @@ describe("the whole feature, through the real routes and pages", () => {
     const tab = openAdmin(adminBrowser.respond);
     await tab.settle();
     expect(rows(tab).map((r) => [rowOf(r).name, rowOf(r).tags, rowOf(r).workspace, rowOf(r).menu])).toEqual([
-      ["realadmin", ["Admin"], "Account", ["Set allowance"]],
-      ["mara", [], "mara", ["Set allowance", "Disable"]],
+      ["realadmin", ["Admin"], "Account", ["Edit workspace"]],
+      ["mara", [], "mara", ["Edit workspace", "Disable"]],
     ]);
     expect(tab.$("invites-empty").shown).toBe(true);
     const before = rowOf(rows(tab)[1]);
@@ -1293,6 +1293,6 @@ describe("the whole feature, through the real routes and pages", () => {
     expect(invRows(tab).map((r) => invOf(r).address)).toEqual(["mara@example.com"]);
     expect(mail.sent.filter((m) => m.to === "mara@example.com")).toHaveLength(2);
     const audit = await deps.db.all<{ event: string }>("SELECT event FROM audit WHERE event LIKE 'account_%' OR event LIKE 'invite_%' ORDER BY rowid");
-    expect(audit.map((a) => a.event)).toEqual(["invite_sent", "invite_accepted", "account_disabled", "account_enabled", "account_disabled", "account_deleted", "invite_sent"]);
+    expect(audit.map((a) => a.event)).toEqual(["invite_sent", "invite_accepted", "account_disabled", "account_enabled", "account_disabled", "account_delete_started", "account_deleted", "invite_sent"]);
   });
 });

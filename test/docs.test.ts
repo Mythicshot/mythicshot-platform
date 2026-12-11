@@ -100,6 +100,8 @@ const ALLOWED_HOSTS = new Set([
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
+  // Plan 14: the two pending-update events, whose names the scan reads up to the first underscore.
+  "customer.subscription",
   "invoice.paid",
   "charge.refunded",
   "charge.dispute.created",

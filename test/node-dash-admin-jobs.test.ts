@@ -6,7 +6,7 @@
 // string. Times are read in this machine's zone, as a browser reads them in its own.
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeElement } from "./pages-dom.ts";
-import { NO_JOBS, answers, checkTabs, drain, list, MOCKUP, openAdmin, session, summary, MOCKUP_USED, STANDARD, inviteList, type Answer, type Fetched } from "./node-admin-page.ts";
+import { NO_AUDIT, NO_JOBS, answers, checkTabs, drain, list, MOCKUP, openAdmin, session, summary, MOCKUP_USED, STANDARD, inviteList, type Answer, type Fetched } from "./node-admin-page.ts";
 
 afterEach(checkTabs);
 
@@ -61,7 +61,7 @@ const jobsAnswer = (jobs: Job[], over: Record<string, unknown> = {}): Answer => 
 function page(jobs: Job[] | Answer[], extra: Record<string, Answer | Answer[] | ((req: Fetched) => Answer)> = {}) {
   const given = (jobs as unknown[])[0];
   const list0 = given === "network" || (typeof given === "object" && given !== null && "status" in given) ? (jobs as Answer[]) : jobsAnswer(jobs as Job[]);
-  return openAdmin(answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": list0, ...extra }));
+  return openAdmin(answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/audit*": NO_AUDIT, "GET /api/v1/admin/jobs": list0, ...extra }));
 }
 
 const elements = (e: FakeElement) => e.children.filter((c): c is FakeElement => c instanceof FakeElement);
@@ -249,6 +249,16 @@ describe("the scheduled jobs card", () => {
     expect(rows[4][2]).toBe("4 minutes ago | 2 parts could not be removed, tried again next time");
     button(rowsOf(tab)[2], "Change").click();
     expect([tab.$("job-run").shown, tab.$("job-trial").shown]).toEqual([false, true]);
+  });
+
+  it("a trim that could not run names the setting it could not use: AUDIT_KEEP_DAYS, or AUDIT_ADMIN_KEEP_DAYS", async () => {
+    for (const [counts, says] of [[{ bad_setting: 1 }, "Could not run: AUDIT_KEEP_DAYS cannot be used"], [{ bad_admin_setting: 1 }, "Could not run: AUDIT_ADMIN_KEEP_DAYS cannot be used"]] as const) {
+      const jobs = allWell();
+      jobs[3] = job("audit-trim", { at_minute: 585, last_run: run(at(585) - DAY, counts), next_at: at(585) });
+      const tab = page(jobs);
+      await drain(tab);
+      expect(rowsOf(tab).map(cellsOf)[3]![2], says).toContain(says);
+    }
   });
 
   it("stays hidden on a site whose database does not have the schedule yet, and when the list cannot be read", async () => {

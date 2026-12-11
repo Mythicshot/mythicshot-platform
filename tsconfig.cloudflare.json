@@ -38,6 +38,7 @@
     "src/image/main.ts",
     "src/image/picker.ts",
     "src/draw/render.ts",
+    "test/draw-render.test.ts",
     "src/player/vendor/**",
     "src/docs/client/**",
     "test/node-*.test.ts",

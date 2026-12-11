@@ -506,6 +506,20 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .billing-strip-text { flex: 1 1 300px; min-width: 0; }
 .billing-strip .btn { flex: 0 0 auto; }
 .billing-strip .message { flex: 1 1 100%; margin: 0; }
+/* Change plan (Plan 14, the approved mockup): the box of plans, its confirmation step's lines (the total last, larger) and its note. */
+.pc-box { max-width: 520px; max-height: 100%; overflow-y: auto; }
+.pc-opts .tag { margin-left: 6px; }
+.pc-lines { margin: 4px 0 10px; }
+.pc-lines div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--border); font-size: 15px; }
+.pc-lines div:first-child { border-top: 0; }
+.pc-lines dt { color: var(--text-muted); }
+.pc-lines dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.pc-lines .total { border-top: 2px solid var(--border-strong); }
+.pc-lines .total dt { color: var(--text); font-weight: 700; }
+.pc-lines .total dd { font-size: 18px; font-weight: 800; }
+/* The Billing card's scheduled move and its undo (Plan 14 step 3, the approved mockup's .pc-sched). */
+.pc-sched { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); font-size: 14px; }
+.pc-note { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--caution-border); border-radius: var(--radius-md); background: var(--caution-tint); color: var(--caution-text); font-size: 14px; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
 /* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
 .checkout.mounted { width: 100%; max-width: 480px; margin-block: 16px; margin-inline: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
@@ -561,4 +575,26 @@ ${SETTINGS_SKETCH_CSS}/* The Embed box on the Tours page (Plan 11, its approved 
 .embed-box .corners label { margin: 0; font-weight: 400; }
 .inline .embed-width { flex: 0 1 120px; }
 .embed-dims { color: var(--text-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+/* The Admin page's Plan column and one workspace's page (the approved admin edits mockup, src/dash/admin-workspace.ts). */
+.accounts td.plan { min-width: 9em; }
+.accounts td.plan .tag { margin-left: 6px; }
+.back-line { margin: 0 0 12px; }
+.edit-rows .row .r { justify-content: flex-end; text-align: right; }
+.edit-rows .row .r .d { color: var(--text-muted); font-size: 13px; }
+.edit-rows .row > span:first-child { font-weight: 600; }
+.edit-box { max-height: calc(100vh - 32px); overflow: auto; }
+.dialog label.chk { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; font-size: 14px; font-weight: 400; line-height: 20px; cursor: pointer; }
+.dialog label.chk input { margin-top: 3px; flex: none; }
+.change-list { margin: 8px 0 0; padding-left: 20px; font-size: 14px; line-height: 20px; }
+.change-list li { margin: 0 0 4px; }
+.before-after { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); font-size: 14px; }
+.before-after dt { color: var(--text-muted); }
+.before-after dd { margin: 0; font-weight: 600; }
+.audit-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 0 0 12px; }
+.audit-tools > div { flex: 0 1 220px; }
+.audit-tools label { display: block; font-weight: 600; font-size: 13px; line-height: 18px; margin: 0 0 4px; }
+.accounts.audit td { vertical-align: top; }
+.accounts.audit .rec { display: block; margin-top: 4px; font: 12px/16px var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
+.accounts.audit .ba { white-space: normal; min-width: 7em; }
+.accounts.audit .ba s { color: var(--text-muted); }
 `;

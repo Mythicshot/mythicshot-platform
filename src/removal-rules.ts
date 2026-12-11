@@ -40,7 +40,14 @@
 // of that subscription runs again, and its removal sets a new mark.
 // A stored time ahead of the clock by more than CLOCK_SKEW_MS (the clock went back) stops both the
 // mails and the removal until the clock has caught up.
-import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, billingConfigured, isLapsed, isLive, standingOf, trialEndOf, trialEndSql, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+//
+// A plan the admin gave for free (migration 0050): never on either clock while it lasts. A grant that
+// ended is the trial's clock while the trial still has days, else the ended one, counted from the later
+// of the grant's end and the trial's (endedAtOf, src/billing-rules.ts), exactly as a lapsed
+// subscription: links up LINKS_GRACE_MS, then the three warnings and the removal day after REMOVAL_MS.
+// Warnings already sent name another removal day and no longer count. A grant whose end is after the
+// mark of a content removal makes the mark count for nothing, as a subscription ended after it does.
+import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, billingConfigured, endedAtOf, grantOf, grantSql, isLapsed, isLive, standingOf, trialEndOf, trialEndSql, type BillingRow, type BillingSettings, type WithEnd } from "./billing-rules.ts";
 
 const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
@@ -128,11 +135,6 @@ export type Clock = {
   removalDay: number;
 };
 
-/** The stored end of an ended subscription, as standingOf reads it, or null when none is stored. */
-function endedAtOf(row: BillingRow): number | null {
-  return row.ended_at ?? row.cancel_at ?? row.period_end;
-}
-
 /**
  * The clock of a workspace with billing on, or null when it is not on one (see the top of this
  * file). `site` is true for the workspace the site was set up with, `shared` for one with more than
@@ -143,12 +145,21 @@ export function clockOf(row: ClockRow, site: boolean, now: number, shared = fals
   // Its content is removed already: nothing more of it is on this clock, only the account's (dormantClockOf).
   if (contentRemovedOf(row) !== null) return null;
   const s = standingOf(row, now);
+  // A plan given for free that ended, back on its trial meanwhile: already on the ended clock, from the
+  // later of the grant's end and the trial's (the trial's), so nothing goes sooner than for a
+  // subscription that ended then, and the dates shown during the trial are the ones acted on.
+  if (s.kind === "trial" && grantOf(row) !== null) {
+    const ended = endedAtOf(row, now);
+    if (ended === null) return null;
+    const end = ended + REMOVAL_MS;
+    return { kind: "ended", from: ended, started: ended, end, linksDownAt: ended + LINKS_GRACE_MS, removalDay: removalDayOf(end) };
+  }
   if (s.kind === "trial" || s.kind === "trial_over") {
     const ends = trialEndOf(row);
     return { kind: "trial", from: row.created_at, started: ends, end: ends, linksDownAt: ends, removalDay: removalDayOf(ends) };
   }
   if (s.kind === "ended") {
-    const ended = endedAtOf(row);
+    const ended = endedAtOf(row, now);
     if (ended === null) return null;
     const end = ended + REMOVAL_MS;
     return { kind: "ended", from: ended, started: ended, end, linksDownAt: ended + LINKS_GRACE_MS, removalDay: removalDayOf(end) };
@@ -159,13 +170,19 @@ export function clockOf(row: ClockRow, site: boolean, now: number, shared = fals
 /**
  * When the workspace's content was removed, while that mark counts: null for one never removed, and
  * for one whose subscription is live or ended after the mark (it subscribed since: the subscription's
- * own clock runs). The next sweep clears a mark that no longer counts (CLEAR_STALE_MARKS_SQL).
+ * own clock runs), and for one given a plan for free since. The next sweep clears a mark that no longer
+ * counts (clearStaleMarks, src/billing-sweep.ts). An admin's trial end clears the mark itself (setTrialEnd).
  */
 export function contentRemovedOf(row: ClockRow): number | null {
   const at = row.content_removed_at ?? null;
   if (at === null || isLive(row.status)) return null;
-  const ended = endedAtOf(row);
+  const ended = row.ended_at ?? row.cancel_at ?? row.period_end;
   if (isLapsed(row.status) && ended !== null && ended > at) return null;
+  // A plan given for free since: one that lasts (no end, or an end after the mark), or ended after it.
+  const g = grantOf(row);
+  if (g !== null && (g.until === null || g.until > at)) return null;
+  // A trial end is never read as a reset (rework round 3, E1): the admin's setTrialEnd clears the mark
+  // itself, in its own write, and says so in its audit row.
   return at;
 }
 
@@ -218,22 +235,57 @@ export function accountRemovalDayOf(row: ClockRow, site: boolean, now: number, s
  * counts, as contentRemovedOf reads it: set, no live subscription, and no subscription ended after it.
  * Only on a database at 0047 or later.
  */
-export const CONTENT_REMOVED_SQL = (w: string) =>
+export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd) =>
   `(${w}.content_removed_at IS NOT NULL AND NOT coalesce(${w}.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0)` +
-  ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0)))`;
+  ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0))` +
+  // With migration 0050: no plan given for free since (one with no end, or an end after the mark).
+  (withEnd === true ? ` AND NOT coalesce(${grantSql(w, 0).given} AND (${w}.granted_until IS NULL OR ${w}.granted_until > ${w}.content_removed_at), 0)` : "") +
+  ")";
+
+/**
+ * Deletes every row of a warning table for the workspace `ws`, then fails the whole batch (the NOT NULL of
+ * workspace.name) unless exactly `n` rows went (rework round 4, H4): the count an audit row of the same
+ * batch records is the count deleted. Put after the batch's own guarded statements. Also for `n` 0 (rework
+ * round 6, M2): a warning claimed after the edit read none fails the batch, and the edit reads again, as for
+ * any other count. `present` false: a database before 0047, which has no dormant_warning, and nothing to do.
+ */
+export function deleteExactly(table: "billing_warning" | "dormant_warning", ws: string, n: number, present = true): { sql: string; params: (string | number)[] }[] {
+  if (!present) return [];
+  return [
+    { sql: `DELETE FROM ${table} WHERE workspace_id = ?`, params: [ws] },
+    { sql: "UPDATE workspace SET name = CASE WHEN changes() = ? THEN name ELSE NULL END WHERE id = ?", params: [n, ws] },
+  ];
+}
+
+/** The rows of each warning table a workspace has now, for deleteExactly; 0 for a table a database before 0047 lacks. */
+export async function warningCounts(db: { first<T>(sql: string, params?: (string | number | null)[]): Promise<T | null> }, ws: string): Promise<{ warnings: number; dormant: number; dormantTable: boolean }> {
+  const warnings = (await db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
+  let dormant = 0;
+  let dormantTable = true;
+  try {
+    dormant = (await db.first<{ n: number }>("SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
+  } catch (err) {
+    if (!isBeforeContentRemoved(err)) throw err;
+    dormantTable = false;
+  }
+  return { warnings, dormant, dormantTable };
+}
 
 /** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */
 export const STALE_CYCLE_MS = 14 * DAY;
 
 /**
- * True when every warning of the cycle went out but the newest is more than STALE_CYCLE_MS past the day
- * it named (as when they went while BILLING_REMOVAL was off, months ago): nothing is removed on them, and
- * the cycle starts over (the sweep forgets them, and the first warning names its own days after today).
+ * True when the cycle has a warning sent, complete or not, and the newest day any of them named is more
+ * than STALE_CYCLE_MS past (rework round 4, G1): the removal they announced did not happen, whatever held
+ * it (BILLING_REMOVAL off, an allowance, a disabled account, the workspace off the clock for months).
+ * Nothing is removed on them, and the cycle starts over: the sweep forgets them, and the first warning
+ * names its own days after today, so three fresh warnings go, the first at least 30 days before. A late
+ * warning moves the day it names (planOf), so a sweep a few days late never makes its own cycle stale.
  */
 export function staleCycle(clock: Clock, plan: Plan, now: number): boolean {
-  const stages = stagesOf(clock);
-  if (stages.some((stage) => plan.sent[stage] === undefined)) return false;
-  const named = Math.max(...stages.map((stage) => plan.sent[stage]!.named_at));
+  const sent = stagesOf(clock).map((stage) => plan.sent[stage]).filter((row): row is WarningRow => row !== undefined);
+  if (sent.length === 0) return false;
+  const named = Math.max(...sent.map((row) => row.named_at));
   return now > named + STALE_CYCLE_MS;
 }
 
@@ -335,10 +387,31 @@ export const ONE_ACCOUNT_SQL = (ws: string) =>
  * down from its first minute); `withEnd` false, on a database before 0044 (trialEndToo), at TRIAL_MS
  * after its creation, the text of before.
  */
-export function linksUpSql(config: { billing?: BillingSettings | null }, ws: string, now: number, withEnd = true): string {
+export function linksUpSql(config: { billing?: BillingSettings | null }, ws: string, now: number, withEnd: WithEnd = true): string {
   if (!billingConfigured(config)) return "";
   const at = Math.floor(now);
   if (!Number.isSafeInteger(at)) throw new Error("bad time");
+  if (withEnd === true) {
+    // With migration 0050: a grant that lasts keeps the links up; one that ended is the trial while it
+    // runs, else ended from the later of its end and the trial's (endedAtOf), as clockOf says.
+    const g = grantSql("bw", at);
+    const trialEnd = trialEndSql("bw", true);
+    const grantEnd = `CASE WHEN ${g.given} THEN bw.granted_until END`;
+    const subEnd = "coalesce(bw.subscription_ended_at, bw.subscription_cancel_at, bw.subscription_period_end)";
+    return (
+      ` AND NOT EXISTS (SELECT 1 FROM workspace bw WHERE bw.id = ${ws} AND bw.billing_trial = 1 AND bw.storage_allowance_bytes IS NULL` +
+      ` AND (bw.subscription_status IS NULL OR bw.subscription_status NOT IN (${quoted([...LIVE_STATUSES])}))` +
+      " AND NOT EXISTS (SELECT 1 FROM membership bm JOIN user bu ON bu.id = bm.user_id WHERE bm.workspace_id = bw.id AND bu.is_admin = 1)" +
+      " AND NOT EXISTS (SELECT 1 FROM setup bs WHERE bs.workspace_id = bw.id)" +
+      ` AND ${ONE_ACCOUNT_SQL("bw.id")}` +
+      // The trial's end named first, so a database before 0044 names its column before the grant's.
+      ` AND ${trialEnd} IS NOT NULL AND NOT coalesce(${g.active}, 0)` +
+      ` AND CASE WHEN bw.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
+      ` THEN CASE WHEN ${grantEnd} IS NULL THEN ${subEnd} WHEN ${subEnd} IS NULL THEN ${grantEnd} ELSE max(${subEnd}, ${grantEnd}) END + ${LINKS_GRACE_MS}` +
+      ` WHEN ${g.given} THEN max(bw.granted_until, ${trialEnd}) + ${LINKS_GRACE_MS}` +
+      ` ELSE ${trialEnd} END <= ${at})`
+    );
+  }
   return (
     ` AND NOT EXISTS (SELECT 1 FROM workspace bw WHERE bw.id = ${ws} AND bw.billing_trial = 1 AND bw.storage_allowance_bytes IS NULL` +
     ` AND (bw.subscription_status IS NULL OR bw.subscription_status NOT IN (${quoted([...LIVE_STATUSES])}))` +

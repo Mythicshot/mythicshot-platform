@@ -26,7 +26,7 @@ import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { JOBS, type Job } from "./job-runs.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
-import { priceMismatches } from "./monitor-digest.ts";
+import { priceAndPlanProblems } from "./monitor-digest.ts";
 import {
   BILLING_PRICE_LINES,
   priceMismatchLine,
@@ -488,9 +488,15 @@ export function passedOn(ctx: CheckContext, side: Side, day: string): boolean {
  * and its install marker first, or the next run sees them again.
  */
 export async function forgetSafetyCopy(db: { run(sql: string, params?: (string | number | null)[]): Promise<{ changes: number }> }): Promise<number> {
-  const keys = [...SAFETY_NOTES];
-  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%' OR key LIKE 'safety:held%' OR key LIKE 'safety:accounted%'`, keys);
+  const st = forgetSafetyCopyStatement();
+  const r = await db.run(st.sql, st.params);
   return r.changes;
+}
+
+/** forgetSafetyCopy's one statement, for a batch that records it in the same write (the server command's, rework B6). */
+export function forgetSafetyCopyStatement(): { sql: string; params: string[] } {
+  const keys = [...SAFETY_NOTES];
+  return { sql: `DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%' OR key LIKE 'safety:held%' OR key LIKE 'safety:accounted%'`, params: keys };
 }
 
 // ---- The checks ----
@@ -692,9 +698,20 @@ export const billingPricesCheck: Check = {
   intervalMs: HOUR,
   async run(ctx): Promise<Report> {
     if (!ctx.billing) return { result: "ok", text: BILLING_PRICE_LINES.off };
-    const found = await priceMismatches(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
-    if (found.length === 0) return { result: "ok", text: BILLING_PRICE_LINES.ok };
-    return { result: "failed", text: BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0])), key: found.map((f) => f.workspace).join(",") };
+    // One read for both (Plan 14 adds no call): the price differences, and a plan change's money problem (paid without
+    // the change, a paid overcharge not credited, paid after a refused card, or stuck at Stripe), which mails the operator
+    // on the same urgent check, one fixed line with the workspace (D3).
+    const both = await priceAndPlanProblems(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
+    const found = both.prices;
+    // Both lists in the text and the key (G2): a price difference never hides a plan change that needs a person.
+    const planText = both.plan.length > 0 ? BILLING_PRICE_LINES.planChange(both.plan.length, both.plan[0]!) : null;
+    const planKey = both.plan.map((w) => `plan_change:${w}`);
+    if (found.length === 0) {
+      if (planText !== null) return { result: "failed", text: planText, key: planKey.join(",") };
+      return { result: "ok", text: BILLING_PRICE_LINES.ok };
+    }
+    const priceText = BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0]));
+    return { result: "failed", text: planText === null ? priceText : `${priceText} ${planText}`, key: [...found.map((f) => f.workspace), ...planKey].join(",") };
   },
 };
 

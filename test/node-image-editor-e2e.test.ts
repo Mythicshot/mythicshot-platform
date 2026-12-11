@@ -14,8 +14,15 @@
 // stripes is left in the hidden part), and no address answers the old bytes. With chrome or edge it
 // also measures the layout at four widths and keeps a screenshot of each. Everything it writes is
 // under the OS temp folder, dp-i1-lab/e2e.
+//
+// The save dialog (card I3): its Format row starting at the image's type, Tab kept inside it in the
+// row's order, Cancel and Escape changing nothing, Download image saving a file (Chrome and Edge,
+// into a folder of its own in the OS temp folder, each file deleted by its exact name) whose pixels
+// are the screen's, hidden part destroyed, while the server sees no request at all and the page still
+// has its unsaved changes; a download while the page is stale on the site; a JPEG at a chosen quality
+// replacing the image at the same link; and the four buttons on one row at 1440 and 1024 pixels.
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +42,34 @@ const W = 800;
 const H = 500;
 /** The secret: one-pixel black and white columns in this box, which no hiding may leave readable. */
 const SECRET = { x: 560, y: 340, w: 200, h: 120 };
+
+/** Helpers run inside the page: picture points through the canvas's own box (its size changes with a crop), handles by their place on screen. */
+const PAGE_TOOLS = `(() => {
+  const c = document.getElementById("ie-pic");
+  const at = (x, y) => { const r = c.getBoundingClientRect(); return { clientX: r.left + x * r.width / c.width, clientY: r.top + y * r.height / c.height }; };
+  const fireC = (type, p) => c.dispatchEvent(new PointerEvent(type, { ...p, button: 0, buttons: type === "pointerup" ? 0 : 1, pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true }));
+  const dragC = (a, b) => { fireC("pointerdown", a); for (let i = 1; i <= 8; i++) fireC("pointermove", { clientX: a.clientX + (b.clientX - a.clientX) * i / 8, clientY: a.clientY + (b.clientY - a.clientY) * i / 8 }); fireC("pointerup", b); };
+  window.__drag = (x1, y1, x2, y2) => dragC(at(x1, y1), at(x2, y2));
+  window.__click = (x, y) => { fireC("pointerdown", at(x, y)); fireC("pointerup", at(x, y)); };
+  window.__key = (key, opts = {}) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
+  window.__handles = () => [...document.getElementById("ie-chrome").querySelectorAll("rect")].map((r) => r.getBoundingClientRect()).filter((b) => b.width > 0 && b.width < 20).map((b) => ({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+  window.__dragHandle = (dx, dy) => { const h = window.__handles().pop(); dragC(h, { clientX: h.clientX + dx, clientY: h.clientY + dy }); };
+  window.__url = () => c.toDataURL();
+  window.__chrome = () => document.getElementById("ie-chrome").querySelectorAll("rect").length;
+  window.__dbl = (x, y) => c.dispatchEvent(new MouseEvent("dblclick", { ...at(x, y), button: 0, bubbles: true, cancelable: true }));
+  window.__shaky = (x, y) => { fireC("pointerdown", at(x, y)); fireC("pointermove", at(x + 1, y + 0.5)); fireC("pointerup", at(x + 1, y + 0.5)); };
+  window.__msg = () => document.getElementById("ie-msg").textContent;
+  window.__state = () => ({ undo: !document.getElementById("ie-undo").disabled, pressed: [...document.querySelectorAll("#ie-rail [aria-pressed=true]")].map((b) => b.dataset.tool), handles: window.__handles().length, size: document.getElementById("ie-size").textContent, w: c.width, h: c.height });
+  window.__hex = (cls, hex) => { document.querySelector(".ie-toolbar " + cls).click(); const h = document.getElementById("ie-hex"); h.focus(); h.value = hex; h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); h.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); };
+  window.__type = (s) => { const t = document.getElementById("ie-text-in"); t.value = s; t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); };
+  return true;
+})()`;
+
+/**
+ * Clears the remembered tool styles (src/image/remember.ts) of the page now open, before the next load, so a
+ * block starts from the tools' own styles whatever an earlier block left; nothing on a page of no origin yet.
+ */
+const CLEAR_STYLES = `(() => { try { localStorage.removeItem("image-editor:styles:v1"); } catch {} return true; })()`;
 
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -76,6 +111,31 @@ function sourcePng(): Uint8Array {
   ihdr[8] = 8;
   ihdr[9] = 2;
   return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+
+/** A PNG with transparency (8-bit RGBA): its left half fully transparent, its right half opaque blue. */
+function alphaPng(w: number, h: number): Uint8Array {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(x < w / 2 ? [0, 0, 0, 0] : [20, 60, 200, 255], y * (w * 4 + 1) + 1 + x * 4);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+
+/** A JPEG's own width and height, from its start-of-frame segment. */
+function jpegSize(b: Uint8Array): { width: number; height: number } {
+  let at = 2;
+  while (at + 9 < b.length) {
+    if (b[at] !== 0xff) throw new Error("not a JPEG segment");
+    const marker = b[at + 1];
+    const len = (b[at + 2] << 8) | b[at + 3];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { height: (b[at + 5] << 8) | b[at + 6], width: (b[at + 7] << 8) | b[at + 8] };
+    at += 2 + len;
+  }
+  throw new Error("no start of frame");
 }
 
 /** A PNG's pixels as RGBA (8-bit RGB or RGBA, no interlace: what a browser's canvas writes). */
@@ -131,13 +191,37 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
     mkdirSync(OUT, { recursive: true });
     const report: Record<string, unknown> = { browser: BROWSER };
     const { deps } = await makeDeps();
-    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    /** Every request the server received, in order: a download must add none. */
+    const requests: string[] = [];
+    const server = serve({
+      fetch: (req) => {
+        requests.push(`${req.method} ${new URL(req.url).pathname}`);
+        return app.fetch(req);
+      },
+      hostname: "127.0.0.1",
+      port: 0,
+    });
     await new Promise<void>((r) => server.once("listening", () => r()));
     const port = (server.address() as AddressInfo).port;
     const site = `http://localhost:${port}`;
     deps.config = { ...deps.config, siteHost: `localhost:${port}` };
     const app = createApp(deps);
     const page = await launch(BROWSER!);
+    /** The folder downloads go to (Chrome and Edge), and the files the test saw there, each deleted by its exact name. */
+    const downloads = page.allowDownloads !== undefined ? mkdtempSync(join(process.env.DP_TEST_REAL_TMPDIR ?? tmpdir(), "dp-i3-dl-")) : null;
+    const downloaded: string[] = [];
+    if (downloads !== null) await page.allowDownloads!(downloads);
+    /** Waits for the download of exactly `name` to finish, and answers its bytes. */
+    const fileNamed = async (name: string): Promise<Uint8Array> => {
+      const full = join(downloads!, name);
+      for (let i = 0; i < 200; i++) {
+        if (existsSync(full) && !readdirSync(downloads!).some((f) => f.endsWith(".crdownload") || f.endsWith(".tmp"))) break;
+        await wait(100);
+      }
+      expect(readdirSync(downloads!), "the download's file").toContain(name);
+      downloaded.push(name);
+      return new Uint8Array(readFileSync(full));
+    };
     try {
       await seedAccount(deps, { admin: true });
       const a = await seedAccount(deps);
@@ -184,10 +268,10 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       const afterRect = await ev<{ pressed: string[]; handles: number; msg: string; undo: boolean }>(`__state()`);
       expect(afterRect).toMatchObject({ pressed: ["rect"], handles: 2 + 16, msg: "Unsaved changes", undo: true });
       expect(await ev<number[]>(`__px(190, 80)`)).toEqual([229, 72, 77, 255]);
-      // Arrow (A): only its two end handles, no outline.
+      // Arrow (A): its two end handles, and the outline every selected item shows.
       await ev(`(__key("a"), __drag(360, 260, 480, 150), true)`);
       await frame();
-      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(4);
+      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(2 + 4);
       // Text (T): click, type, Enter.
       await ev(`(__key("t"), __click(100, 230), true)`);
       for (let i = 0; i < 20 && !(await ev<boolean>(`!document.getElementById("ie-textpop").hidden`)); i++) await wait(50);
@@ -248,7 +332,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await ev(`(__key("r"), __drag(420, 330, 520, 420), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
       await ev(`(__key("a"), __drag(470, 380, 540, 470), true)`);
       await frame();
-      expect(await ev(`__state()`)).toMatchObject({ pressed: ["arrow"], handles: 4 });
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["arrow"], handles: 2 + 4 });
       // A click (no drag) with a drawing tool on an item selects it and switches to Select; Step on an item still drops a step.
       await ev(`__click(440, 340)`);
       await frame();
@@ -262,9 +346,51 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       report.dialog = await ev(`({ open: !document.getElementById("ie-dialog").hidden, title: document.getElementById("ie-dialog-title").textContent, caution: document.getElementById("ie-dialog-caution").hidden ? null : document.getElementById("ie-dialog-caution").textContent, focus: document.activeElement.textContent })`);
       expect(report.dialog).toEqual({ open: true, title: "Save this image?", caution: "What you hid cannot be brought back once saved.", focus: "Replace this image" });
       expect(await ev(`document.getElementById("ie-dialog-new").hidden ? null : document.getElementById("ie-dialog-new").textContent`)).toBe("Save as a new image leaves the original as it is, at its link.");
-      // "Keep editing" first: nothing is made.
-      await ev(`(document.querySelector("#ie-dialog [data-save=keep]").click(), true)`);
+      expect(await ev(`document.getElementById("ie-dialog-download").hidden ? null : document.getElementById("ie-dialog-download").textContent`)).toBe("Download image saves a copy on this computer. The image on the site stays as it is.");
+      // The Format row starts at the image's own type (a PNG): PNG chosen, the quality slider hidden.
+      const formatRow = `({ png: document.querySelector("#ie-dialog input[value=png]").checked, jpg: document.querySelector("#ie-dialog input[value=jpg]").checked, quality: getComputedStyle(document.getElementById("ie-q")).display === "none" ? null : document.getElementById("ie-quality-out").textContent })`;
+      expect(await ev(formatRow)).toEqual({ png: true, jpg: false, quality: null });
+      // Tab stays inside the dialog in the row's order: from the primary button to the Format row, then the four buttons.
+      const tabs = await ev<string[]>(`(() => { const out = []; for (let i = 0; i < 5; i++) { document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); const a = document.activeElement; out.push(a.tagName === "INPUT" ? a.type + ":" + a.value : a.textContent); } document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })); out.push(document.activeElement.textContent); return out; })()`);
+      expect(tabs).toEqual(["radio:png", "Save as a new image", "Download image", "Cancel", "Replace this image", "Cancel"]);
+      // Cancel first: the dialog closes, the focus goes back where it was (the picture), nothing is made, the edits stay as they were and still unsaved.
+      const picBefore = await ev<string>(`document.getElementById("ie-pic").toDataURL()`);
+      const mediaRows = async () => (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media"))?.n;
+      const rowsBefore = await mediaRows();
+      await ev(`(document.querySelector("#ie-dialog [data-save=cancel]").click(), true)`);
+      expect(await ev(`({ open: !document.getElementById("ie-dialog").hidden, msg: document.getElementById("ie-msg").textContent, focus: document.activeElement.id })`)).toEqual({ open: false, msg: "Unsaved changes", focus: "ie-pic" });
+      // Escape does the same.
+      await ev(`(document.getElementById("ie-save").click(), document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+      expect(await ev(`({ open: !document.getElementById("ie-dialog").hidden, msg: document.getElementById("ie-msg").textContent })`)).toEqual({ open: false, msg: "Unsaved changes" });
+      expect(await ev<string>(`document.getElementById("ie-pic").toDataURL()`)).toBe(picBefore);
+      expect(await mediaRows()).toBe(rowsBefore);
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE replaces IS NOT NULL"))?.n).toBe(0);
+      // Download image (Chrome and Edge, which can be told where downloads go): a PNG named after the title, its pixels the
+      // screen's (the hidden part destroyed in it), no request of any kind, the file's address let go, and still unsaved.
+      if (downloads !== null) {
+        // What the status line says while the file is encoded: the existing "Saving…".
+        await ev(`(window.__during = [], window.__toBlob = HTMLCanvasElement.prototype.toBlob, HTMLCanvasElement.prototype.toBlob = function (...a) { window.__during.push(document.getElementById("ie-msg").textContent); return window.__toBlob.apply(this, a); }, true)`);
+        await ev(`(window.__urls = [], window.__made = URL.createObjectURL, window.__let = URL.revokeObjectURL, URL.createObjectURL = (b) => { const u = window.__made(b); window.__urls.push("made " + b.type); return u; }, URL.revokeObjectURL = (u) => { window.__urls.push("let go"); return window.__let(u); }, true)`);
+        const sentBefore = requests.length;
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const got = await fileNamed("Customers table & notes.png");
+        const shot = decodePng(got);
+        const screen = decodePng(Buffer.from((await ev<string>(`document.getElementById("ie-pic").toDataURL("image/png")`)).split(",")[1], "base64"));
+        expect([shot.width, shot.height]).toEqual([W, H]);
+        expect(sha(shot.rgba), "the downloaded pixels are the screen's").toBe(sha(screen.rgba));
+        let dlFlips = 0;
+        for (let y = SECRET.y; y < SECRET.y + SECRET.h; y++) for (let x = SECRET.x + 1; x < SECRET.x + SECRET.w; x++) if (Math.abs(shot.rgba[(y * W + x) * 4] - shot.rgba[(y * W + x - 1) * 4]) > 128) dlFlips++;
+        expect(dlFlips).toBe(0);
+        for (let i = 0; i < 40 && (await ev<string[]>(`window.__urls`)).length < 2; i++) await wait(500);
+        expect(await ev(`window.__urls`)).toEqual(["made image/png", "let go"]);
+        expect(requests.slice(sentBefore), "a download sends nothing").toEqual([]);
+        report.download = await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent, save: !document.getElementById("ie-save").disabled, undo: !document.getElementById("ie-undo").disabled })`);
+        expect(report.download).toEqual({ msg: "Unsaved changes", toast: "Downloaded a copy. The image on the site stays as it is.", save: true, undo: true });
+        expect(await mediaRows()).toBe(rowsBefore);
+        expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(file));
+        expect(await ev<string[]>(`window.__during`)).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d – Saving…$/)]);
+        await ev(`(URL.createObjectURL = window.__made, URL.revokeObjectURL = window.__let, HTMLCanvasElement.prototype.toBlob = window.__toBlob, true)`);
+      }
       await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       let msg = "";
       for (let i = 0; i < 300; i++) {
@@ -383,9 +509,26 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
       expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
       expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items).toHaveLength(2);
+      // Download image from the same stale page still works (the user's own pixels), as a JPEG at quality 80, sends nothing,
+      // and leaves the refusal's line in the status line as it was.
+      if (downloads !== null) {
+        const refusal = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        expect(refusal).toMatch(/Reload the page to see it\.$/);
+        const sentBefore = requests.length;
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[value=jpg]").click(), (() => { const q = document.getElementById("ie-quality"); q.value = "80"; q.dispatchEvent(new Event("input", { bubbles: true })); })(), true)`);
+        expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "80" });
+        await ev(`(document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const jpg = await fileNamed("Customers table & notes.jpg");
+        expect([...jpg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+        for (let i = 0; i < 50 && (await ev<string>(`document.getElementById("ie-toast").textContent`)) !== "Downloaded a copy. The image on the site stays as it is."; i++) await wait(100);
+        expect(await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent })`)).toEqual({ msg: refusal, toast: "Downloaded a copy. The image on the site stays as it is." });
+        expect(requests.slice(sentBefore), "a download sends nothing").toEqual([]);
+        expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(elsewhere));
+      }
 
       // The page never saves from a picture older than the image's file. A fresh page on the current version first.
       const fresh = async () => {
+        await page.evaluate(CLEAR_STYLES);
         await page.navigate(`${site}/images/${id}/edit?again=${Date.now()}`);
         for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
         expect(await ready()).toBe(true);
@@ -438,6 +581,58 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
       await fresh();
 
+      // A JPEG at a chosen quality replaces the image at the same link: the row starts at PNG (the image's type), JPEG shows
+      // the slider at 90, moved to 70; the item is a JPEG now, and the next time the row starts at JPEG, at 90 again.
+      const beforeJpeg = await lastNow();
+      await ev(`(__key("r"), __drag(100, 100, 260, 220), document.getElementById("ie-save").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: true, jpg: false, quality: null });
+      await ev(`(document.querySelector("#ie-dialog input[value=jpg]").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "90" });
+      await ev(`(() => { const q = document.getElementById("ie-quality"); q.value = "70"; q.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "70" });
+      await ev(`(document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let jpegLine = "";
+      for (let i = 0; i < 300; i++) {
+        jpegLine = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/The image is replaced\.$|Nothing was|nothing was/.test(jpegLine)) break;
+        await wait(100);
+      }
+      expect(jpegLine).toMatch(/– The image is replaced\.$/);
+      const asJpeg = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json;
+      expect([asJpeg.link_id, asJpeg.content_type, asJpeg.width, asJpeg.height]).toEqual([link, "image/jpeg", W, H]);
+      expect(asJpeg.last_replace).not.toBe(beforeJpeg);
+      const jpegFile = (await send(deps, "GET", `/i/${link}.jpg`)).bytes;
+      expect([...jpegFile.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+      // The quality used: the first quantisation table's first value, 10 for quality 70 by the standard tables' scaling.
+      const dqt = Buffer.from(jpegFile).indexOf(Buffer.from([0xff, 0xdb]));
+      report.jpegQuality = { firstQuant: jpegFile[dqt + 5] };
+      expect(jpegFile[dqt + 5]).toBe(10);
+      for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
+      await ev(`(document.getElementById("ie-save").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "90" });
+      await ev(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+      expect(await lastNow()).toBe(asJpeg.last_replace);
+
+      // The save dialog's four buttons on one row, none wrapping, at 1440 and 1024 pixels wide (Chrome and Edge).
+      if (page.setViewport !== undefined && page.screenshot !== undefined) {
+        const rows: Record<string, unknown> = {};
+        for (const width of [1440, 1024]) {
+          await page.setViewport(width, 900);
+          await wait(300);
+          await ev(`(document.getElementById("ie-save").click(), true)`);
+          rows[width] = await ev(`(() => { const d = document.querySelector("#ie-dialog .ie-dialog").getBoundingClientRect(); const bs = [...document.querySelectorAll("#ie-dialog .ie-dlgrow button")]; return { labels: bs.map((b) => b.textContent), tops: [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top)))].length, heights: bs.map((b) => Math.round(b.getBoundingClientRect().height)), fits: bs.every((b) => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= d.right && b.getBoundingClientRect().left >= d.left), iconFirst: (() => { const b = bs[1]; const i = b.querySelector("svg").getBoundingClientRect(); const r = document.createRange(); r.selectNodeContents(b.lastChild); return i.right <= r.getBoundingClientRect().left; })(), scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }; })()`);
+          writeFileSync(join(OUT, `save-dialog-${width}-${BROWSER}.png`), await page.screenshot());
+          await ev(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+        }
+        report.saveDialogRows = rows;
+        for (const [w, r] of Object.entries(rows) as [string, { labels: string[]; tops: number; heights: number[]; fits: boolean; iconFirst: boolean; scrollWidth: number; clientWidth: number }][]) {
+          expect(r.labels, w).toEqual(["Save as a new image", "Download image", "Cancel", "Replace this image"]);
+          expect([r.tops, r.fits, r.iconFirst], `one row at ${w}`).toEqual([1, true, true]);
+          expect(new Set(r.heights).size, `no button wraps at ${w}`).toBe(1);
+          expect(r.scrollWidth, w).toBeLessThanOrEqual(r.clientWidth);
+        }
+      }
+
       // The layout at four widths (Chrome and Edge, which can set the page's size): under 1,000 the note, and never a sideways scroll.
       if (page.setViewport !== undefined && page.screenshot !== undefined) {
         const layout: Record<string, unknown> = {};
@@ -457,6 +652,512 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       writeFileSync(join(OUT, `report-${BROWSER}.json`), JSON.stringify(report, null, 2));
       await page.close();
       server.close();
+      // Only what this test downloaded, each by its exact name, then its own folder if nothing else is in it.
+      if (downloads !== null) {
+        for (const name of downloaded) if (existsSync(join(downloads, name))) unlinkSync(join(downloads, name));
+        if (readdirSync(downloads).length === 0) rmdirSync(downloads);
+        else report.leftInDownloads = readdirSync(downloads);
+      }
+    }
+  }, 300_000);
+  it("draws, selects, moves, resizes, restyles and undoes each of the slice-2 tools; crops with shapes kept and undoes it; saves what is shown; hides under every see-through shape", async () => {
+    mkdirSync(OUT, { recursive: true });
+    const report: Record<string, unknown> = { browser: BROWSER };
+    const { deps } = await makeDeps();
+    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const site = `http://localhost:${port}`;
+    deps.config = { ...deps.config, siteHost: `localhost:${port}` };
+    const app = createApp(deps);
+    const page = await launch(BROWSER!);
+    try {
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge", null);
+      const file = sourcePng();
+      const created = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: file.length, width: W, height: H, title: "Tools" }), headers: { "content-type": "application/json" } });
+      const id = created.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      const link = (await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token })).json.link_id as string;
+      await page.setCookie(SESSION_COOKIE, made!.secret, site);
+      if (page.setViewport !== undefined) await page.setViewport(1440, 900);
+      const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
+      // Helpers: picture points through the canvas's own box (its size changes with a crop), handles by their place on screen.
+      const HELPERS = PAGE_TOOLS;
+      const ev = <T,>(s: string) => page.evaluate<T>(s);
+      const frame = () => ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      const open = async () => {
+        await page.evaluate(CLEAR_STYLES);
+        await page.navigate(`${site}/images/${id}/edit?t=${Date.now()}`);
+        for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+        expect(await ready()).toBe(true);
+        await page.evaluate(HELPERS);
+      };
+      const textOpen = async () => {
+        for (let i = 0; i < 20 && !(await ev<boolean>(`!document.getElementById("ie-textpop").hidden`)); i++) await wait(50);
+        return ev<boolean>(`!document.getElementById("ie-textpop").hidden`);
+      };
+      const undoes = async (target: string, most: number) => {
+        for (let n = 1; n <= most; n++) {
+          await ev(`(document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), true)`);
+          await frame();
+          if ((await ev<string>(`__url()`)) === target) return n;
+        }
+        return -1;
+      };
+      await open();
+      // The highlight's Fill starts from its own yellow, not white (the rectangle's starts from white, as on the desktop).
+      const fillStart = (key: string) => ev<string>(`(() => { __key("${key}"); const f = document.querySelector(".ie-toolbar .ie-c-fill"); f.click(); const c = getComputedStyle(document.querySelector(".ie-toolbar .ie-c-fillc .ie-sw-c")).backgroundColor; f.click(); return c; })()`);
+      // Circle's Fill is on from the start (its see-through red); switched off and on again, it starts from that red, not white.
+      await ev(`(__key("o"), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
+      report.fillStart = { highlight: await fillStart("h"), rect: await fillStart("r"), circle: await fillStart("o") };
+      expect(report.fillStart).toEqual({ highlight: "rgb(255, 230, 0)", rect: "rgb(255, 255, 255)", circle: "rgba(229, 72, 77, 0.43)" });
+      await ev(`(__key("o"), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
+
+      // Each tool: drawn (selected, with its handles), selected again with Select by a point on it, moved, resized by its last handle
+      // where it has handles, restyled, and undone step by step back to the picture before it. Each a cell of its own on the picture.
+      type Spec = { tool: string; key: string; from: [number, number]; to: [number, number]; on: [number, number]; handles: number; text?: string; restyle: string };
+      const specs: Spec[] = [
+        { tool: "line", key: "l", from: [60, 60], to: [160, 110], on: [110, 85], handles: 4, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "ellipse", key: "e", from: [200, 60], to: [300, 120], on: [200, 90], handles: 16, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "freehand", key: "w", from: [340, 60], to: [440, 110], on: [390, 85], handles: 0, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "highlight", key: "h", from: [60, 150], to: [160, 200], on: [110, 175], handles: 16, restyle: `(document.querySelector(".ie-toolbar .ie-c-fill").click(), __hex(".ie-c-fillc", "#00ffffff"))` },
+        { tool: "bubble", key: "s", from: [200, 150], to: [300, 190], on: [250, 170], handles: 18, text: "Hi", restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "circle", key: "o", from: [340, 150], to: [400, 210], on: [370, 180], handles: 16, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "group", key: "g", from: [60, 230], to: [160, 290], on: [110, 260], handles: 16, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "cone", key: "c", from: [200, 230], to: [300, 290], on: [205, 233], handles: 4, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+        { tool: "slice", key: "u", from: [340, 230], to: [440, 290], on: [345, 233], handles: 4, restyle: `__hex(".ie-c-stroke", "#00a000ff")` },
+      ];
+      const tools: Record<string, unknown> = {};
+      for (const t of specs) {
+        const start = await ev<string>(`__url()`);
+        await ev(`(__key("${t.key}"), __drag(${t.from[0]}, ${t.from[1]}, ${t.to[0]}, ${t.to[1]}), true)`);
+        await frame();
+        if (t.text !== undefined) {
+          // A bubble opens its text box when drawn, as on the desktop.
+          expect(await textOpen(), t.tool).toBe(true);
+          await ev(`(__type(${JSON.stringify(t.text)}), true)`);
+          await frame();
+        }
+        const drawn = await ev<{ undo: boolean; pressed: string[]; handles: number }>(`__state()`);
+        expect(drawn.pressed, t.tool).toEqual([t.tool]);
+        expect(drawn.undo, t.tool).toBe(true);
+        const afterDraw = await ev<string>(`__url()`);
+        expect(afterDraw, `${t.tool} draws`).not.toBe(start);
+        // Select it again by a point on it (nothing selected first: Escape).
+        await ev(`(__key("v"), __key("Escape"), __click(${t.on[0]}, ${t.on[1]}), true)`);
+        await frame();
+        const picked = await ev<{ handles: number; pressed: string[] }>(`__state()`);
+        expect(picked.pressed, t.tool).toEqual(["select"]);
+        expect(picked.handles, `${t.tool} handles`).toBe(t.handles);
+        // Moved by 20 x 12.
+        await ev(`__drag(${t.on[0]}, ${t.on[1]}, ${t.on[0] + 20}, ${t.on[1] + 12})`);
+        await frame();
+        const afterMove = await ev<string>(`__url()`);
+        expect(afterMove, `${t.tool} moves`).not.toBe(afterDraw);
+        let afterResize = afterMove;
+        if (t.handles > 0) {
+          await ev(`__dragHandle(14, 10)`);
+          await frame();
+          afterResize = await ev<string>(`__url()`);
+          expect(afterResize, `${t.tool} resizes`).not.toBe(afterMove);
+        }
+        await ev(`(${t.restyle}, true)`);
+        await frame();
+        const afterStyle = await ev<string>(`__url()`);
+        expect(afterStyle, `${t.tool} restyles`).not.toBe(afterResize);
+        // Undone: first the style, then the resize (when there was one), and on back to the picture before it.
+        const stepsBack = await undoes(start, 8);
+        expect(stepsBack, `${t.tool} undoes to the start`).toBeGreaterThan(0);
+        tools[t.tool] = { handles: picked.handles, stepsBack };
+        // Redone all the way, so the next tool draws over the picture with this one on it.
+        for (let n = 0; n < stepsBack; n++) await ev(`(__key("y", { ctrlKey: true }), true)`);
+        await frame();
+        expect(await ev<string>(`__url()`), `${t.tool} redoes`).toBe(afterStyle);
+        await ev(`(__key("Escape"), true)`);
+      }
+      report.tools = tools;
+
+      // Crop with shapes on the picture: the shapes stay objects and keep their place on the picture; Undo brings back the whole picture and them.
+      await ev(`(__key("v"), __key("Escape"), true)`);
+      await frame();
+      const beforeCrop = await ev<string>(`__url()`);
+      const pxBefore = await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(250, 170, 1, 1).data)`);
+      await ev(`(__key("k"), __drag(100, 50, 700, 450), true)`);
+      await frame();
+      expect(await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`)).toBe(true);
+      await ev(`(__key("Enter"), true)`);
+      await frame();
+      report.cropped = await ev(`__state()`);
+      expect(report.cropped).toMatchObject({ size: "600 × 400", w: 600, h: 400, undo: true });
+      expect(await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(150, 120, 1, 1).data)`)).toEqual(pxBefore);
+      // A shape inside the crop is still an object: Select picks the bubble at its new place.
+      await ev(`(__key("v"), __click(170, 125), true)`);
+      await frame();
+      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(18);
+      await ev(`(__key("Escape"), document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ size: "800 × 500", w: 800, h: 500 });
+      expect(await ev<string>(`__url()`)).toBe(beforeCrop);
+      await ev(`(__key("y", { ctrlKey: true }), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ w: 600, h: 400 });
+
+      // Save after the crop: the saved file is what the screen shows, pixel for pixel, at the crop's size.
+      const shown = await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(0, 0, 600, 400).data)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let msg = "";
+      for (let i = 0; i < 300; i++) {
+        msg = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/The image is replaced|Nothing was|not saved/.test(msg)) break;
+        await wait(100);
+      }
+      expect(msg).toMatch(/– The image is replaced\.$/);
+      const item = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json;
+      expect([item.width, item.height]).toEqual([600, 400]);
+      const saved = decodePng((await send(deps, "GET", `/i/${link}.png`)).bytes);
+      writeFileSync(join(OUT, `cropped-${BROWSER}.png`), Buffer.from((await send(deps, "GET", `/i/${link}.png`)).bytes));
+      let most = 0;
+      for (let i = 0; i < shown.length; i++) most = Math.max(most, Math.abs(shown[i] - saved.rgba[i]));
+      report.cropSave = { width: saved.width, height: saved.height, mostDiff: most };
+      expect([saved.width, saved.height, most]).toEqual([600, 400, 0]);
+
+      // Hidden under every see-through shape: the secret obfuscated first, then each new shape over it, see-through (Pen and the
+      // shapes at half opacity, the highlight multiplied, the mockup shapes' red at 110): not one stripe column is left, on screen or in the file.
+      // The full picture again first (replaced through the API), then a fresh page on it.
+      const again = await send(deps, "POST", `/api/v1/media/${id}/replace`, { token: a.token, body: JSON.stringify({ content_type: "image/png", bytes: file.length, width: W, height: H }), headers: { "content-type": "application/json" } });
+      expect((await send(deps, "PUT", `/api/v1/media/${again.json.id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${again.json.id}/commit`, { token: a.token })).status).toBe(200);
+      await open();
+      expect(await ev(`__state()`)).toMatchObject({ w: W, h: H });
+      await ev(`(__key("b"), __drag(${SECRET.x - 4}, ${SECRET.y - 4}, ${SECRET.x + SECRET.w + 4}, ${SECRET.y + SECRET.h + 4}), true)`);
+      const half = `__hex(".ie-c-stroke", "#ffffff80")`;
+      const over: [string, string, [number, number], [number, number], string][] = [
+        ["w", "freehand", [SECRET.x + 5, SECRET.y + 10], [SECRET.x + 190, SECRET.y + 30], half],
+        ["h", "highlight", [SECRET.x + 5, SECRET.y + 35], [SECRET.x + 190, SECRET.y + 60], ""],
+        ["l", "line", [SECRET.x + 5, SECRET.y + 65], [SECRET.x + 190, SECRET.y + 70], half],
+        ["e", "ellipse", [SECRET.x + 5, SECRET.y + 75], [SECRET.x + 90, SECRET.y + 115], `(${half}, document.querySelector(".ie-toolbar .ie-c-fill").click(), __hex(".ie-c-fillc", "#ffffff60"))`],
+        ["o", "circle", [SECRET.x + 100, SECRET.y + 75], [SECRET.x + 140, SECRET.y + 115], ""],
+        ["g", "group", [SECRET.x + 145, SECRET.y + 75], [SECRET.x + 195, SECRET.y + 115], ""],
+        ["c", "cone", [SECRET.x + 10, SECRET.y + 5], [SECRET.x + 100, SECRET.y + 60], ""],
+        ["u", "slice", [SECRET.x + 110, SECRET.y + 5], [SECRET.x + 190, SECRET.y + 60], ""],
+        ["s", "bubble", [SECRET.x + 20, SECRET.y + 20], [SECRET.x + 120, SECRET.y + 50], `(${half}, document.querySelector(".ie-toolbar .ie-c-fill").click(), __hex(".ie-c-fillc", "#ffffff60"))`],
+      ];
+      for (const [key, tool, f, t, style] of over) {
+        await ev(`(__key("${key}"), __drag(${f[0]}, ${f[1]}, ${t[0]}, ${t[1]}), true)`);
+        // The bubble left empty (it keeps its box): no glyph of its own in the box measured.
+        if (tool === "bubble" && (await textOpen())) await ev(`(__type(""), true)`);
+        if (style !== "") await ev(`(${style}, true)`);
+        await frame();
+        expect((await ev<{ pressed: string[] }>(`__state()`)).pressed, tool).toEqual([tool]);
+      }
+      // A stripe left readable shows as a pixel that differs from both neighbours, up then down (a shape's own edge is one
+      // step, never that). Under a half-transparent white stroke a stripe's columns differ by about 127, so a difference of
+      // 64 counts: not one such pixel in the secret's box.
+      const flipsOn = (rgba: ArrayLike<number>, width: number, x0: number, y0: number, rows = SECRET.h, from = 0) => {
+        let flips = 0;
+        // Brightness, as the stripes are black and white: a coloured shape's thin edge in one channel is no stripe.
+        const r = (x: number, y: number) => {
+          const i = (y * width + x) * 4;
+          return 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+        };
+        for (let y = y0 + from; y < y0 + from + rows; y++) {
+          for (let x = x0 + 1; x < x0 + SECRET.w - 1; x++) {
+            const left = r(x, y) - r(x - 1, y);
+            const right = r(x + 1, y) - r(x, y);
+            if (Math.abs(left) > 64 && Math.abs(right) > 64 && Math.sign(left) !== Math.sign(right)) flips++;
+          }
+        }
+        return flips;
+      };
+      const screenNow = () => ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(0, 0, ${W}, ${H}).data)`);
+      const redraw = async () => {
+        await ev(`(document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), __key("y", { ctrlKey: true }), true)`);
+        await frame();
+      };
+      // The negative control: the hiding bypassed on the page's own canvas (its pixels never put back), then the check over the
+      // rows of the half-transparent pen stroke must find the stripes; with the hiding back, it finds none.
+      await ev(`(document.getElementById("ie-pic").getContext("2d").putImageData = () => {}, true)`);
+      await redraw();
+      const bypassed = flipsOn(await screenNow(), W, SECRET.x, SECRET.y, 16, 12);
+      await ev(`(delete document.getElementById("ie-pic").getContext("2d").putImageData, true)`);
+      await redraw();
+      const screen = await screenNow();
+      const onScreen = flipsOn(screen, W, SECRET.x, SECRET.y);
+      report.control = { bypassed, penRowsHidden: flipsOn(screen, W, SECRET.x, SECRET.y, 16, 12) };
+      expect(bypassed, "the check sees stripes under the half-transparent pen when hiding is bypassed").toBeGreaterThan(100);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      for (let i = 0; i < 300; i++) {
+        msg = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/The image is replaced|Nothing was|not saved/.test(msg)) break;
+        await wait(100);
+      }
+      expect(msg).toMatch(/– The image is replaced\.$/);
+      const hiddenFile = await send(deps, "GET", `/i/${link}.png`);
+      writeFileSync(join(OUT, `see-through-${BROWSER}.png`), Buffer.from(hiddenFile.bytes));
+      const pic = decodePng(hiddenFile.bytes);
+      const inFile = flipsOn(pic.rgba, pic.width, SECRET.x, SECRET.y);
+      report.seeThrough = { onScreen, inFile };
+      expect([onScreen, inFile]).toEqual([0, 0]);
+    } finally {
+      writeFileSync(join(OUT, `report-tools-${BROWSER}.json`), JSON.stringify(report, null, 2));
+      await page.close();
+      server.close();
+    }
+  }, 300_000);
+  it("rework: a shaky pen click, Text on a bubble and double-clicks, the line's outline, styles kept across loads, a waiting crop's keys and Save, crop at 200% then hide then undo, hiding blocks kept after a crop", async () => {
+    mkdirSync(OUT, { recursive: true });
+    const report: Record<string, unknown> = { browser: BROWSER };
+    const { deps } = await makeDeps();
+    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const site = `http://localhost:${port}`;
+    deps.config = { ...deps.config, siteHost: `localhost:${port}` };
+    const app = createApp(deps);
+    const page = await launch(BROWSER!);
+    // Downloads (Chrome and Edge): a folder of this test's own, each file read and deleted by its exact name at once.
+    const downloads = page.allowDownloads !== undefined ? mkdtempSync(join(process.env.DP_TEST_REAL_TMPDIR ?? tmpdir(), "dp-i2-dl-")) : null;
+    if (downloads !== null) await page.allowDownloads!(downloads);
+    const takeFile = async (name: string): Promise<Uint8Array> => {
+      const full = join(downloads!, name);
+      for (let i = 0; i < 200; i++) {
+        if (existsSync(full) && !readdirSync(downloads!).some((f) => f.endsWith(".crdownload") || f.endsWith(".tmp"))) break;
+        await wait(100);
+      }
+      expect(readdirSync(downloads!), "the download's file").toContain(name);
+      const bytes = new Uint8Array(readFileSync(full));
+      unlinkSync(full);
+      return bytes;
+    };
+    try {
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge", null);
+      const file = sourcePng();
+      const created = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: file.length, width: W, height: H, title: "Rework" }), headers: { "content-type": "application/json" } });
+      const id = created.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      const link = (await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token })).json.link_id as string;
+      await page.setCookie(SESSION_COOKIE, made!.secret, site);
+      if (page.setViewport !== undefined) await page.setViewport(1440, 900);
+      const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
+      const ev = <T,>(s: string) => page.evaluate<T>(s);
+      const frame = () => ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      // A fresh page; its remembered styles cleared first unless the block checks that they last (keep).
+      const open = async (keepStyles = false) => {
+        if (!keepStyles) await page.evaluate(CLEAR_STYLES);
+        await page.navigate(`${site}/images/${id}/edit?t=${Date.now()}`);
+        for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+        expect(await ready()).toBe(true);
+        await page.evaluate(PAGE_TOOLS);
+      };
+      const textOpen = async () => {
+        for (let i = 0; i < 20 && !(await ev<boolean>(`!document.getElementById("ie-textpop").hidden`)); i++) await wait(50);
+        return ev<boolean>(`!document.getElementById("ie-textpop").hidden`);
+      };
+      const typed = () => ev<string>(`document.getElementById("ie-text-in").value`);
+      const swatch = () => ev<string>(`getComputedStyle(document.querySelector(".ie-toolbar .ie-c-stroke .ie-sw-c")).backgroundColor`);
+      await open();
+
+      // Pen: a shaky click (1.5 pixels) draws nothing; a click on an item selects it and switches to Select.
+      const before = await ev<string>(`__url()`);
+      await ev(`(__key("w"), __shaky(100, 100), true)`);
+      await frame();
+      expect([await ev<string>(`__url()`), (await ev<{ undo: boolean }>(`__state()`)).undo]).toEqual([before, false]);
+      await ev(`(__key("r"), __drag(60, 60, 200, 150), __key("Escape"), __key("w"), __click(60, 100), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["select"], handles: 16 });
+
+      // A selected line shows the outline as every item, with only its two end handles.
+      await ev(`(__key("l"), __drag(250, 60, 350, 120), true)`);
+      await frame();
+      expect([await ev<number>(`__chrome()`), (await ev<{ handles: number }>(`__state()`)).handles]).toEqual([2 + 4, 4]);
+
+      // Text on a bubble: a click starts a new text; a double-click edits the bubble; its text kept as typed; emptied, it keeps its box.
+      await ev(`(__key("s"), __drag(400, 60, 520, 110), true)`);
+      expect(await textOpen()).toBe(true);
+      await ev(`(__type("Hi"), true)`);
+      await frame();
+      await ev(`(__key("t"), __click(460, 80), true)`);
+      expect([await textOpen(), await typed()]).toEqual([true, ""]);
+      // Tool keys do nothing while typing.
+      await ev(`(document.getElementById("ie-text-in").dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true })), true)`);
+      expect((await ev<{ pressed: string[] }>(`__state()`)).pressed).toEqual(["text"]);
+      await ev(`(__type(""), true)`);
+      await frame();
+      await ev(`__dbl(460, 80)`);
+      expect([await textOpen(), await typed()]).toEqual([true, "Hi"]);
+      await ev(`(__type("Hi there  "), true)`);
+      await frame();
+      await ev(`(__key("v"), __dbl(460, 80), true)`);
+      expect([await textOpen(), await typed()]).toEqual([true, "Hi there  "]);
+      await ev(`(__type(""), true)`);
+      await frame();
+      await ev(`__dbl(460, 80)`);
+      expect([await textOpen(), await typed()], "an emptied bubble keeps its box").toEqual([true, ""]);
+      await ev(`(__type(""), true)`);
+      await frame();
+
+      // Restyling a selected item keeps its whole style as its tool's, across page loads too.
+      await ev(`(__key("v"), __key("Escape"), __click(300, 90), true)`);
+      await frame();
+      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(4);
+      await ev(`(__hex(".ie-c-stroke", "#0000ffff"), __key("Escape"), __key("l"), true)`);
+      expect(await swatch()).toBe("rgb(0, 0, 255)");
+      report.stored = await ev(`JSON.parse(localStorage.getItem("image-editor:styles:v1")).styles.line`);
+      expect(report.stored).toMatchObject({ stroke: "#0000ffff" });
+      await open(true);
+      await ev(`(__key("l"), true)`);
+      expect(await swatch()).toBe("rgb(0, 0, 255)");
+
+      // A waiting crop frame: Esc removes it; Enter on a focused button is the button's own; Save removes it and says so.
+      await ev(`(__key("k"), __drag(50, 50, 700, 450), true)`);
+      await frame();
+      expect(await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`)).toBe(true);
+      await ev(`(__key("Escape"), true)`);
+      await frame();
+      expect([await ev<boolean>(`document.getElementById("ie-cropbar").hidden`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([true, "800 × 500"]);
+      await ev(`(__drag(50, 50, 700, 450), document.getElementById("ie-props").focus(), document.getElementById("ie-props").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })), true)`);
+      await frame();
+      expect([await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([true, "800 × 500"]);
+      await ev(`(document.getElementById("ie-save").click(), true)`);
+      await frame();
+      report.saveWithFrame = { msg: await ev<string>(`__msg()`), dialog: await ev<boolean>(`!document.getElementById("ie-dialog").hidden`), frame: await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`) };
+      expect(report.saveWithFrame).toMatchObject({ dialog: true, frame: false });
+      expect((report.saveWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\.$/);
+      await ev(`(document.querySelector("#ie-dialog [data-save=cancel]").click(), true)`);
+      if (downloads !== null) {
+        // The same before Download: a waiting frame is removed when the dialog opens, so the file is the whole picture.
+        await ev(`(__key("k"), __drag(50, 50, 700, 450), true)`);
+        await frame();
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const whole = await takeFile("Rework.jpg");
+        expect([whole[0], whole[1]]).toEqual([0xff, 0xd8]);
+        expect(jpegSize(whole)).toEqual({ width: 800, height: 500 });
+        for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(50);
+        report.downloadWithFrame = { msg: await ev<string>(`__msg()`), frame: await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`), size: (await ev<{ size: string }>(`__state()`)).size };
+        expect(report.downloadWithFrame).toMatchObject({ frame: false, size: "800 × 500" });
+        expect((report.downloadWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\.$/);
+        // The format chosen is never stored with the styles.
+        const stored = await ev<string>(`localStorage.getItem("image-editor:styles:v1") ?? ""`);
+        expect(stored).not.toMatch(/jpg|jpeg|png|quality|format/i);
+      }
+
+      // Crop at 200%, then hide inside it, then undo: the hiding goes first, then the crop.
+      await ev(`(() => { const z = document.querySelector(".ie-zoom"); z.value = "200"; z.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+      await frame();
+      await ev(`(__key("k"), __drag(100, 50, 700, 450), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ size: "600 × 400", w: 600, h: 400 });
+      const cropped = await ev<string>(`__url()`);
+      await ev(`(__key("b"), __drag(455, 285, 600, 400), true)`);
+      await frame();
+      expect(await ev<string>(`__url()`)).not.toBe(cropped);
+      await ev(`(document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), true)`);
+      await frame();
+      expect([await ev<string>(`__url()`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([cropped, "600 × 400"]);
+      await ev(`(__key("z", { ctrlKey: true }), true)`);
+      await frame();
+      expect((await ev<{ size: string }>(`__state()`)).size).toBe("800 × 500");
+      await ev(`(() => { const z = document.querySelector(".ie-zoom"); z.value = "fit"; z.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+
+      // Hiding blocks keep the loaded picture's size after a crop: pixelate the secret, crop small around it (alone it would
+      // give blocks of 8), save: the saved blocks are still 13 wide (a fortieth of 500).
+      await ev(`(__key("b"), __drag(${SECRET.x - 4}, ${SECRET.y - 4}, ${SECRET.x + SECRET.w + 4}, ${SECRET.y + SECRET.h + 4}), __key("k"), __drag(${SECRET.x - 20}, ${SECRET.y - 20}, ${SECRET.x + SECRET.w + 20}, ${SECRET.y + SECRET.h + 20}), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ w: SECRET.w + 40, h: SECRET.h + 40 });
+      // Download first, as PNG: the same picture Save makes (checked against the saved file below).
+      let downloadedPng: ReturnType<typeof decodePng> | null = null;
+      if (downloads !== null) {
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=png]").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        downloadedPng = decodePng(await takeFile("Rework.png"));
+        for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(50);
+        // A download never marks the page saved.
+        expect(await ev<string>(`__msg()`)).toBe("Unsaved changes");
+      }
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let msg = "";
+      for (let i = 0; i < 300; i++) {
+        msg = await ev<string>(`__msg()`);
+        if (/The image is replaced|Nothing was|not saved/.test(msg)) break;
+        await wait(100);
+      }
+      expect(msg).toMatch(/– The image is replaced\.$/);
+      const saved = decodePng((await send(deps, "GET", `/i/${link}.png`)).bytes);
+      const blockOf = (pic: ReturnType<typeof decodePng>) => {
+        const runs = new Map<number, number>();
+        for (let y = 30; y < 30 + SECRET.h - 20; y++) {
+          let run = 1;
+          for (let x = 17; x < 16 + SECRET.w + 8; x++) {
+            const i = (y * pic.width + x) * 4;
+            const same = pic.rgba[i] === pic.rgba[i - 4] && pic.rgba[i + 1] === pic.rgba[i - 3] && pic.rgba[i + 2] === pic.rgba[i - 2];
+            if (same) run++;
+            else {
+              runs.set(run, (runs.get(run) ?? 0) + 1);
+              run = 1;
+            }
+          }
+        }
+        return [...runs.entries()].sort((p, q) => q[1] - p[1])[0][0];
+      };
+      const common = blockOf(saved);
+      report.blocks = { width: saved.width, common, downloaded: downloadedPng === null ? null : { width: downloadedPng.width, height: downloadedPng.height, common: blockOf(downloadedPng) } };
+      expect(common).toBe(13);
+      if (downloadedPng !== null) {
+        // The cropped download is the cropped save, pixel for pixel, its hidden blocks the same size.
+        expect([downloadedPng.width, downloadedPng.height, blockOf(downloadedPng)]).toEqual([saved.width, saved.height, 13]);
+        let most = 0;
+        for (let i = 0; i < saved.rgba.length; i++) most = Math.max(most, Math.abs(saved.rgba[i] - downloadedPng.rgba[i]));
+        expect(most).toBe(0);
+      }
+
+      // A picture with transparency, cropped, as JPEG: the download is the crop's size on white, and after a JPEG Replace whose
+      // read-back fails the page shows the picture on white too, never a transparency the saved file does not have.
+      const clear = alphaPng(200, 100);
+      const alphaItem = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: clear.length, width: 200, height: 100, title: "Alpha" }), headers: { "content-type": "application/json" } });
+      const alphaId = alphaItem.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${alphaId}/parts/0`, { token: a.token, body: clear as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${alphaId}/commit`, { token: a.token })).status).toBe(200);
+      await page.evaluate(CLEAR_STYLES);
+      await page.navigate(`${site}/images/${alphaId}/edit?t=${Date.now()}`);
+      for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+      expect(await ready()).toBe(true);
+      await page.evaluate(PAGE_TOOLS);
+      await ev(`(__key("k"), __drag(10, 10, 190, 90), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ w: 180, h: 80 });
+      const pxAt = (x: number, y: number) => ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(${x}, ${y}, 1, 1).data)`);
+      expect(await pxAt(20, 40)).toEqual([0, 0, 0, 0]);
+      if (downloads !== null) {
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const jpg = await takeFile("Alpha.jpg");
+        expect(jpegSize(jpg)).toEqual({ width: 180, height: 80 });
+        const b64 = Buffer.from(jpg).toString("base64");
+        const onWhite = await ev<number[]>(`(async () => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob("${b64}"), (c) => c.charCodeAt(0))], { type: "image/jpeg" })); const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext("2d"); x.drawImage(bm, 0, 0); return Array.from(x.getImageData(20, 40, 1, 1).data); })()`);
+        report.alphaDownload = { size: jpegSize(jpg), px: onWhite };
+        for (const v of onWhite.slice(0, 3)) expect(v).toBeGreaterThan(245);
+        for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(50);
+      }
+      await ev(`(window.__fetch = window.fetch, window.fetch = (u, i) => String(u).includes("/file") ? Promise.resolve({ status: 200, headers: new Headers({ etag: '"x"' }), blob: () => Promise.reject(new TypeError("offline")) }) : window.__fetch(u, i), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let alphaMsg = "";
+      for (let i = 0; i < 300; i++) {
+        alphaMsg = await ev<string>(`__msg()`);
+        if (/loaded again|Nothing was|nothing was/.test(alphaMsg)) break;
+        await wait(100);
+      }
+      expect(alphaMsg).toMatch(/– The image is replaced, but it could not be loaded again\. Reload the page to see it\.$/);
+      expect(await ev(`__state()`)).toMatchObject({ w: 180, h: 80 });
+      report.alphaShown = await pxAt(20, 40);
+      expect(report.alphaShown).toEqual([255, 255, 255, 255]);
+    } finally {
+      writeFileSync(join(OUT, `report-rework-${BROWSER}.json`), JSON.stringify(report, null, 2));
+      await page.close();
+      server.close();
+      // This test's own download folder, only when nothing else is in it (each file was deleted by its name when read).
+      if (downloads !== null && readdirSync(downloads).length === 0) rmdirSync(downloads);
     }
   }, 300_000);
 });

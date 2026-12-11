@@ -101,8 +101,8 @@ describe("the engine's items", () => {
   it("holds a drag within 50 pixels of the picture and measures its length as the desktop does (x plus y)", () => {
     expect(DRAG_MARGIN).toBe(50);
     expect(clampPoint({ x: -100, y: 2000 }, 800, 600)).toEqual({ x: -50, y: 650 });
-    expect(dragLength(rect(0, 0, -3, 2))).toBe(5);
-    expect(dragLength({ id: 1, kind: "arrow", x1: 0, y1: 0, x2: 1, y2: -2, style })).toBe(3);
+    expect(dragLength(rect(0, 0, -3, 2), { x: 0, y: 0 }, { x: -3, y: 2 })).toBe(5);
+    expect(dragLength({ id: 1, kind: "arrow", x1: 0, y1: 0, x2: 1, y2: -2, style }, { x: 0, y: 0 }, { x: 1, y: -2 })).toBe(3);
   });
 
   it("numbers a step one past the highest, and deleting one renumbers nothing", () => {
@@ -122,7 +122,7 @@ describe("the engine's items", () => {
 });
 
 describe("the engine's tools", () => {
-  it("lists all seventeen desktop tools in its groups and order, with its default keys; six work in this slice", () => {
+  it("lists all seventeen desktop tools in its groups and order, with its default keys; all but Picture work (slice 2)", () => {
     expect(RAIL.map((g) => [g.group, g.tools.map((t) => t.id)])).toEqual([
       [null, ["select"]],
       ["draw", ["freehand", "arrow", "line"]],
@@ -130,17 +130,17 @@ describe("the engine's tools", () => {
       ["more", ["bubble", "step", "picture", "highlight", "obfuscate", "crop"]],
     ]);
     expect(TOOLS.map((t) => t.key).join("")).toBe("VWALOGCRETUSNHBK");
-    expect(TOOLS.filter((t) => isLive(t.id)).map((t) => t.id)).toEqual(["select", "arrow", "rect", "text", "step", "obfuscate"]);
-    expect(["v", "R", "a", "t", "n", "b"].map(toolForKey)).toEqual(["select", "rect", "arrow", "text", "step", "obfuscate"]);
-    // A dimmed tool takes no key, and no other key is a tool.
-    expect(["w", "l", "o", "k", "x", "Enter", ""].map(toolForKey)).toEqual([null, null, null, null, null, null, null]);
+    expect(TOOLS.filter((t) => !isLive(t.id)).map((t) => t.id)).toEqual(["picture"]);
+    expect([..."VWALOGCRETUSNHBK"].map((k) => toolForKey(k.toLowerCase()))).toEqual(["select", "freehand", "arrow", "line", "circle", "group", "cone", "rect", "ellipse", "text", "slice", "bubble", "step", "highlight", "obfuscate", "crop"]);
+    // No other key is a tool (Picture has none).
+    expect(["x", "p", "Enter", ""].map(toolForKey)).toEqual([null, null, null, null]);
   });
 
   it("starts and grows a drag for the box and line tools, with the tool's style and the chosen way of hiding", () => {
     const a = startDrag("arrow", { x: 10, y: 10 }, 100, 100, style, 1, "pixelate")!;
-    expect(dragTo(a, { x: 500, y: 40 }, 100, 100)).toMatchObject({ kind: "arrow", x1: 10, y1: 10, x2: 150, y2: 40 });
+    expect(dragTo(a, { x: 10, y: 10 }, { x: 500, y: 40 }, 100, 100)).toMatchObject({ kind: "arrow", x1: 10, y1: 10, x2: 150, y2: 40 });
     const o = startDrag("obfuscate", { x: 10, y: 10 }, 100, 100, style, 2, "blur")!;
-    expect(dragTo(o, { x: 30, y: 5 }, 100, 100)).toMatchObject({ kind: "obfuscate", mode: "blur", x: 10, y: 10, w: 20, h: -5 });
+    expect(dragTo(o, { x: 10, y: 10 }, { x: 30, y: 5 }, 100, 100)).toMatchObject({ kind: "obfuscate", mode: "blur", x: 10, y: 10, w: 20, h: -5 });
     expect(startDrag("text", { x: 0, y: 0 }, 100, 100, style, 3, "pixelate")).toBeNull();
     // The item gets its own copy of the style.
     expect(a.style).not.toBe(style);
@@ -169,9 +169,9 @@ describe("the engine's tools", () => {
     expect([degenerate(rect(0, 0, 0, 40)), degenerate(rect(0, 0, 3, 3)), degenerate({ id: 3, kind: "arrow", x1: 4, y1: 4, x2: 4, y2: 4, style }), degenerate({ id: 4, kind: "step", x: 0, y: 0, n: 1, style })]).toEqual([true, false, true, false]);
   });
 
-  it("drops an empty text, and cuts trailing white space", () => {
+  it("drops an empty text, and keeps a text as typed, trailing white space too (the desktop's)", () => {
     expect(textAt({ x: 1, y: 2 }, "  \n ", style, 1)).toBeNull();
-    expect(textAt({ x: 1, y: 2 }, "Click here\nthen here \n", style, 1)).toMatchObject({ kind: "text", text: "Click here\nthen here" });
+    expect(textAt({ x: 1, y: 2 }, "Click here\nthen here \n", style, 1)).toMatchObject({ kind: "text", text: "Click here\nthen here \n" });
   });
 });
 

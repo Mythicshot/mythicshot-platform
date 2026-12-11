@@ -2,6 +2,74 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.123 (2026-12-11)
+
+- Changing plan, after a trial in Stripe's sandbox: the move down to Mythicshot Personal is now set up the way Stripe accepts it, and the Personal year is charged on the day of the move from a monthly plan as well as a yearly one.
+- Before a move down counts as scheduled, the site asks Stripe what it will charge on the day; if that is not exactly the Personal price shown, the move is cancelled and the subscriber is told the amount changed.
+- A move down is not offered in the last 3 hours of the paid time, and one whose amount could not be confirmed is cancelled before its day instead of running unchecked.
+- The hourly monitor finishes move-downs that Stripe left unanswered, after its own checks and mails.
+- Deleting an account releases any schedule on the subscription before cancelling it.
+
+## 0.1.122 (2026-12-11)
+
+- Changing plan: the Billing card shows a scheduled move, "Keep my current plan" and its explanations whatever prices the site has loaded, so they no longer vanish right after a restart.
+- A scheduled move that is still open a day after its date, or whose schedule was changed by hand in Stripe, is held for a person: the card says the move is being checked, the operator is told, and the site never releases a schedule it did not make.
+- Operators: `plan-change clear` needs `--paid-handled` for an overcharge over the cap too, and checks Stripe for any schedule still attached.
+- A signed notice from Stripe that the site refuses for its shape now records what kind of notice it was in the audit record.
+
+## 0.1.121 (2026-12-11)
+
+- Changing plan, second part: an Essentials subscriber can schedule a move to Mythicshot Personal for the end of the time already paid, and undo it with "Keep my current plan" until then. Nothing is charged or sent back when it is scheduled. Like the move up, it is offered only on a site that sells both plans.
+- If a scheduled move falls through, the Billing card says so; if it cannot be undone from the site, the card says that and the operator is told.
+- The move up to Essentials: an overcharge above the small automatic credit is kept for a person and mailed to the operator; a change paid from account credit is counted as paid; deleting an account voids a change's open invoice and releases a scheduled move first.
+- Operators: `plan-change show` and `plan-change clear` handle a scheduled move, refuse to clear while Stripe still holds an invoice that can be paid or a schedule, and need `--paid-handled` after a payment was taken. The restricted Stripe key needs "Subscription schedules: write" before the move down is switched on.
+
+## 0.1.120 (2026-12-11)
+
+- Changing plan, first part: a Mythicshot Personal subscriber can move up to Mythicshot Essentials, yearly or monthly, from the Billing card, with the exact figures from Stripe shown before anything is charged. It is offered only on a site that sells both Personal and Essentials
+- The plan changes when Stripe confirms the payment. A card that fails or a bank approval left unfinished leaves the subscriber on Personal, and what the attempt left at Stripe is cleaned up
+- If Stripe charges a rounding cent more than the figure confirmed, the difference goes back as credit on the customer's account
+- The operator is told by the monitor's mail when a plan change needs a person, and has two commands for it: `plan-change show` and `plan-change clear`
+- Stripe setup for this: the restricted key needs Invoices: write, Subscriptions: write, PaymentIntents: read, PaymentMethods: read, Customers: read and Customer balance transactions: write, and the listener needs `customer.subscription.pending_update_expired` and `customer.subscription.pending_update_applied`
+- Deleting an account reserves one more call for each subscription it reads at Stripe, and `files-copy` has its own line for a start that could not be recorded
+
+## 0.1.119 (2026-12-10)
+
+- Deleting an account always finishes its clean-up at Stripe before anything is deleted: a cancel that was already recorded no longer skips voiding open invoices and closing open checkouts
+- The audit record gets an entry (`action_started`) before the site cancels a subscription, closes a checkout, voids invoices or copies files, so a step that was started and never answered leaves a trace; if that entry cannot be written, Stripe is asked to change nothing
+- A delete reserves every database and Stripe call it makes, so a request stays inside its limit on Cloudflare
+- Only a duplicate of an entry's own id counts as "already written" in the audit record
+- `files-copy` says once, at the end, when it could not write to the audit record
+- Tests: the order walk is split into eight files that walk the same 15,960 paths in less than half the time
+
+## 0.1.118 (2026-12-09)
+
+- Admin page: "Edit workspace" (More, on a workspace). An admin can give a plan for free, with or without an end date, and take it back; move a trial's end; rename a workspace; change an account's username, reserved names included; and set the storage allowance. Each change asks first and shows the value before and after.
+- An allowance set by hand always makes a workspace usable, also one whose subscription ended.
+- The customer's Billing card shows a free plan: "Free until" its last free day, and "Free plan ended" afterwards. The warning mails say when a free plan ended, and a trial ended early from the Admin page gets mails that name the trial's end and the real removal day.
+- Audit record on the Admin page: read-only, for the whole site and per workspace, newest first, "Admin actions" or "Everything", with a CSV download in parts. Every admin edit writes a row with who, when, before and after; the server's own commands are recorded too.
+- Admin actions that were not recorded before now are: disable, enable, delete and its undo, invites, scheduled jobs, and what a deletion did at the payment provider.
+- Admin rows are kept for `AUDIT_ADMIN_KEEP_DAYS` days (7 years unless set), longer than the rest of the record, also after an account is deleted. The audit record now keeps usernames and renamed workspace names for admin actions; see the README.
+- Server commands: `audit --admin [--workspace <id>] [--csv]`, and giving or taking back a free plan from the command line.
+- Migration 0050 (`granted_plan`): run the migrations before the update serves requests. On Cloudflare, apply it before deploying.
+
+## 0.1.117 (2026-12-04)
+
+- A tour with one chapter no longer mentions chapters: no chapter name under the title, no "Chapters" button, no "Watch a chapter again" on the end card. A tour with two or more chapters is unchanged.
+- A one-chapter tour whose end card would have no button shows "Replay".
+- A tour's own page no longer scrolls by the height of the lines under the player: where such a line shows, a picture limited by the window's height is drawn that much shorter (14 px for the "Made with Mythicshot" line). Embedded tours keep their size.
+- No migration.
+
+## 0.1.116 (2026-12-03)
+
+- The image editor's remaining tools: Line, Ellipse, Pen, Highlight, Bubble, Circle, Group, Cone and Slice, with the Windows app's keys, defaults and handles, and Crop, which keeps shapes editable and is undone with Undo. Each tool remembers its colour, width, fill and shadow between visits, in the browser.
+- The save dialog has a Format row (PNG, or JPEG with a quality from 40 to 100) and a "Download image" button, which saves a copy on the computer and sends nothing to the site. "Cancel" replaces "Keep editing".
+- A hidden area's blocks are sized from the picture as it was opened, so cropping never makes them finer.
+- A selected line or arrow shows the selection outline, a text keeps trailing spaces, and handles are easier to grab.
+- `POST /api/v1/media/{id}/commit`: a body that names `if_last_replace` but cannot be honoured is refused with `400`; only the first 65536 bytes of a body are read.
+- The clip editor says truthfully when a clip was replaced but could not be loaded again, and "Start again" works after the worker failed to open a clip.
+- No migration.
+
 ## 0.1.115 (2026-12-03)
 
 - An image editor in the dashboard, first part: "Edit" next to a PNG or JPEG on the Images page opens it in the browser with the Windows app's editor layout. Select, Rectangle, Arrow, Text, Step and Obfuscate work, with colour, fill, width, text size and shadow, and undo and redo. "Replace this image" keeps the link; "Save as a new image" adds one. The other tools are shown and not available yet.

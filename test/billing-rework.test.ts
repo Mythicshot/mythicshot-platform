@@ -283,14 +283,15 @@ describe("M1, M2, M3: exempt workspaces and the admin-set allowance", () => {
     expect((await createUpload(deps, after.token)).status).toBe(402);
   });
 
-  it("an admin-set allowance exempts only a workspace that never had a subscription; once one ended it is read-only, and the number still sizes it", async () => {
+  // Since rework round 6, M6 (the owner's decision): exempt whatever the subscription's state, a canceled one included.
+  it("an admin-set allowance exempts a workspace whatever its subscription's state: after one ended it is still usable, and the number sizes it", async () => {
     const s = await site();
     await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1000000 WHERE id IN (?, ?)", [s.a.workspaceId, s.b.workspaceId]);
     await subscribed(s.deps, s.stripe, s.a.workspaceId, s.a.userId, "cus_A", "sub_A");
     s.stripe.subscription("sub_A", "cus_A", "canceled", { endedAt: 1_800_000_000 });
     await notify(s.deps, eventOf("customer.subscription.deleted", { id: "sub_A", customer: "cus_A" }));
     s.advance(TRIAL_MS + DAY);
-    expect((await createUpload(s.deps, s.a.token)).status).toBe(402);
+    expect((await createUpload(s.deps, s.a.token)).status).toBe(201);
     expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(1_000_000);
     expect((await createUpload(s.deps, s.b.token)).status).toBe(201);
   });

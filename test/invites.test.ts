@@ -209,7 +209,7 @@ describe("sending an invite", () => {
     const stored = await rows(deps);
     expect(stored).toEqual([{ id: r.json.id, email: MARA, code_hash: expect.stringMatching(/^[0-9a-f]{64}$/), invited_by: admin.userId, created_at: NOW, expires_at: NOW + INVITE_MS }]);
     expect(JSON.stringify(stored)).not.toContain(code.slice(4));
-    expect(await audits(deps, "invite%")).toEqual([{ event: "invite_sent", user_id: admin.userId, workspace_id: admin.workspaceId, subject: r.json.id, detail: '{"replaced":0}' }]);
+    expect(await audits(deps, "invite%")).toEqual([{ event: "invite_sent", user_id: admin.userId, workspace_id: admin.workspaceId, subject: r.json.id, detail: '{"replaced":0,"actor":"morgan"}' }]);
   });
 
   it("mails a sentence without a name when the admin has no username", async () => {
@@ -232,8 +232,8 @@ describe("sending an invite", () => {
     expect((await check(deps, code)).status).toBe(200);
     expect(await countOf(deps, "invite")).toBe(1);
     expect((await audits(deps, "invite%")).map((a) => [a.event, a.subject, a.detail])).toEqual([
-      ["invite_sent", first.id, '{"replaced":0}'],
-      ["invite_sent", first.id, '{"replaced":1}'],
+      ["invite_sent", first.id, '{"replaced":0,"actor":"morgan"}'],
+      ["invite_sent", first.id, '{"replaced":1,"actor":"morgan"}'],
     ]);
     expect((await audits(deps, "invite%")).every((a) => a.user_id === admin.userId)).toBe(true);
   });

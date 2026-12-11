@@ -569,7 +569,8 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     // left out and the answer says false, which is what is stored.
     let mark = stampedAsked.value;
     let stored = false;
-    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+    // With a plan the admin gave read at this moment: its clauses are marked, so beforeBrandBytes makes the statement again without them on a database before migration 0050.
+    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id", true, { now, withEnd: true })} & 1, 0)`;
     const insertOf = (flag: boolean): Stmt => ({
       sql: `INSERT INTO upload (id, workspace_id, tour_id, manifest, created_at, replaces_chapter_id, base_revision, logo_declared_bytes, reserved_bytes${flag ? ", stamped" : ""})
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, r.reserved${flag ? `, ${stampNow}` : ""}

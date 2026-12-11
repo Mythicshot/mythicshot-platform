@@ -43,6 +43,8 @@
 // state's `price`, migration 0045); before a read-back stored it, its plan and period. Every sentence beyond the mockup's and the plan's constants is
 // marked UNAPPROVED wording.
 import { PERSONAL_PLAN_NAME, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "../billing-rules.ts";
+import { PLAN_CHANGE_MORE_WORDS, PLAN_CHANGE_WORDS, TARGET_NAMES } from "../plan-change-rules.ts";
+import { DOWN_WORDS } from "../plan-change-down.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -165,6 +167,36 @@ export const CONTENT_REMOVED_WORDS = {
   afterThat: "Your content is removed, your account is kept",
 } as const;
 
+/**
+ * A plan the admin gave for free (migration 0050), as the holder sees it: the Billing card and, from 14
+ * days before an end date, the notice and Subscribe (new-wording.md, approved with the design). Never
+ * who gave it.
+ */
+export const FREE_PLAN_WORDS = {
+  free: ", free",
+  price: "Price",
+  priceFree: "Free",
+  freeUntil: "Free until",
+  noEnd: "No end date",
+  noEndText: "This plan is free for you. There is nothing to pay.",
+  untilBefore: "This plan is free for you until ",
+  untilAfter: ". There is nothing to pay before then.",
+  soonBefore: "Your free plan ends in ",
+  days: " days.",
+  day: " day.",
+  soonRest1: " After ",
+  soonRest2: " you can view, download and delete, but not publish, unless you subscribe. Nothing is removed that day.",
+  soonTrial: " your trial continues until ",
+  stop: ".",
+  ended: "Your free plan has ended.",
+  endedRow: "Free plan ended",
+  afterThat: "After that",
+  until: ", free, until ",
+} as const;
+
+/** How many days before a free plan's end the notice and Subscribe appear (decision 4). */
+export const FREE_PLAN_NOTICE_DAYS = 14;
+
 /** The approved words of the notices and the Billing card (mockup sections 2 and 3). */
 const WORDS = {
   trialLead: "Trial:",
@@ -242,6 +274,525 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }`;
 
 /**
+ * The box of plans' words for the plans on sale (Plan 14): each plan's name, and its note with the price Stripe gives
+ * ("$36 a year. 1 GB."); the yearly plan's note says its free months (the approved ", two months free" for two).
+ */
+/**
+ * The Billing card's own words for a plan change in hand (round 5 O1): the scheduled move and its undo, its refusals,
+ * and the held, checking and dropped lines. Built whenever the billing script is (a site with billing), whatever the
+ * prices kept: only the offer of moves (the Change plan button and its box, changeBoxWords) needs the prices.
+ */
+function cardChangeWords() {
+  return {
+    stuck: PLAN_CHANGE_MORE_WORDS.stuck,
+    // Plan 14 step 3: the Billing card's scheduled move and its undo (the mockup's #bc-sched), word for word.
+    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept, dropped: DOWN_WORDS.dropped, checking: DOWN_WORDS.checking, footBefore: DOWN_WORDS.footBefore, goBefore: DOWN_WORDS.goBefore, personal: PERSONAL_PLAN_NAME, refused: { plan_change_too_late: DOWN_WORDS.tooLate, plan_change_not_scheduled: DOWN_WORDS.notScheduled, plan_change_undo_unavailable: DOWN_WORDS.undoUnavailable, plan_change_no_answer: DOWN_WORDS.noAnswer, plan_change_busy: DOWN_WORDS.busy } },
+  };
+}
+
+function changeBoxWords(offer: Offer) {
+  const w = PLAN_CHANGE_WORDS;
+  const free = offer.monthsFree === undefined ? "" : offer.monthsFree === 2 ? w.twoMonthsFree : PLAN_CHANGE_MORE_WORDS.monthsFree(offer.monthsFree);
+  return {
+    w,
+    essentials: PLAN_NAME,
+    waiting: PLAN_CHANGE_MORE_WORDS.waiting,
+    amountChanged: PLAN_CHANGE_MORE_WORDS.amountChanged,
+    processing: PLAN_CHANGE_MORE_WORDS.processing,
+    blocked: PLAN_CHANGE_MORE_WORDS.blocked,
+    cardNeeded: PLAN_CHANGE_MORE_WORDS.cardNeeded,
+    failedOpen: PLAN_CHANGE_MORE_WORDS.failedOpen,
+    paidUnapplied: PLAN_CHANGE_MORE_WORDS.paidUnapplied,
+    paidTitle: PLAN_CHANGE_MORE_WORDS.paidTitle,
+    stuck: PLAN_CHANGE_MORE_WORDS.stuck,
+    noAnswer: PLAN_CHANGE_MORE_WORDS.noAnswer,
+    names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
+    notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
+  };
+}
+
+/**
+ * Change plan (Plan 14, the approved mockup): the Billing card's button for the moves the state answer offers
+ * (`change_plan`), and its box, made with createElement and textContent only. The box of plans with the current one
+ * marked; Continue asks POST /api/v1/billing/plan-change/preview and shows Stripe's figures in the confirmation step;
+ * its button asks POST /api/v1/billing/plan-change with the preview's token. Changed: the card says so once Stripe's
+ * notice moved the plan (GET /api/v1/billing, a few times); the bank: the step for finishing the payment on Stripe's
+ * page (only an https://invoice.stripe.com/ address); the card refused: the failed payment. A preview out of date or
+ * whose amount changed is asked again and shown with a note. Only the moves of this build exist: the scheduled change
+ * and its undo are later steps (the mockup's #bc-sched), added beside these.
+ */
+const PLAN_CHANGE_PART = `
+  // ---- Change plan (Plan 14) ----
+  var ORDER = ["personal", "monthly", "yearly"];
+  // The moves this page offers: the server's that the box can state, for a subscriber to Mythicshot Personal.
+  // Set once a change was made on this page: the card is never offered it again before the page is loaded anew.
+  var changeDone = false;
+  function changeMoves(s) {
+    if (changeDone || CHANGE === null || !Array.isArray(s.change_plan)) return [];
+    // A Personal subscriber moves up (step 2); an Essentials subscriber moves down to Personal, scheduled (step 3).
+    var up = s.plan === W.personalName;
+    if (!up && s.plan !== CHANGE.essentials) return [];
+    return s.change_plan.filter(function (p) { return (up ? p === "monthly" || p === "yearly" : p === "personal") && typeof CHANGE.notes[p] === "string"; });
+  }
+  // The plan the box marks as current: Personal, or Essentials by its period.
+  function currentOf(s) {
+    return s.plan === W.personalName ? "personal" : s.interval === "year" ? "yearly" : "monthly";
+  }
+  // The Billing card's scheduled move (step 3, the mockup's #bc-sched): "Changes to Mythicshot Personal on <date>." and
+  // "Keep my current plan", which releases it (POST /api/v1/billing/plan-change/undo) and draws the card again.
+  // A day in the viewer's own time (rework M1): the move's day as the person's calendar has it.
+  function localDay(ms) {
+    var d = new Date(ms);
+    return d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear();
+  }
+  // The undo's last day (rework 3 item 20), a promise always kept: the viewer's day of the moment a day before the move,
+  // or today when less than a day is left.
+  function undoUntil(ms) {
+    // Never later than the move's own day, also with a viewer's clock ahead (rework 4 item 15).
+    return localDay(Math.min(ms, Math.max(ms - 86400000, Date.now())));
+  }
+  // A line on the card, shown and focused, as step 2's message line is (rework 2 P2).
+  function sayOn(line, said) {
+    line.textContent = said;
+    line.hidden = false;
+    line.tabIndex = -1;
+    line.focus();
+  }
+  // A move down's confirmation step, its days written in the viewer's own time from the moment the server gives (ends).
+  function localDown(d) {
+    if (d.plan !== "personal" || typeof d.ends !== "number" || !isFinite(d.ends) || d.lines.length === 0) return d;
+    var lines = d.lines.slice();
+    lines[0] = [lines[0][0], localDay(d.ends)];
+    return { token: d.token, plan: d.plan, ends: d.ends, title: d.title, lines: lines, total: d.total, foot: CARD.down.footBefore + undoUntil(d.ends) + CARD.down.stop, go: CARD.down.goBefore + localDay(d.ends), warn: d.warn };
+  }
+  function schedLine(s, line) {
+    var sc = s.scheduled_change;
+    if (sc === null || typeof sc !== "object" || typeof sc.plan !== "string" || typeof sc.at !== "number") return null;
+    var p = el("p", "pc-sched");
+    p.id = "bc-sched";
+    var t = el("span", "", CARD.down.changesTo + sc.plan + CARD.down.on + localDay(sc.at) + CARD.down.stop);
+    t.id = "bc-sched-text";
+    p.appendChild(t);
+    // Held: the undo could not be done and a person was told; said under the line on every load (rework 3 item 15).
+    if (sc.held === true) {
+      var h = el("span", "hint", CARD.down.refused.plan_change_undo_unavailable);
+      h.id = "bc-held";
+      p.appendChild(document.createTextNode(" "));
+      p.appendChild(h);
+      return p;
+    }
+    // No undo while a confirmation or an undo is still in hand (the server says when it may be pressed).
+    if (sc.undo !== true) return p;
+    var u = button("btn sm quiet", CARD.down.undo, "bc-undo");
+    var giveBack = function (said) {
+      u.disabled = false;
+      sayOn(line, said);
+    };
+    u.addEventListener("click", function () {
+      u.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change/undo", {}).then(function (res) {
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
+        var d = res.data;
+        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CARD.down.kept, function () { giveBack(CARD.down.kept); }); return; }
+        // A refusal of the undo: its own line, on the card drawn again from the state (or on this one if that cannot be read).
+        var said = d !== null && typeof d === "object" && typeof d.error === "string" && Object.prototype.hasOwnProperty.call(CARD.down.refused, d.error) ? CARD.down.refused[d.error] : null;
+        if (said !== null && d.error !== "plan_change_no_answer" && d.error !== "plan_change_busy") { redraw(said, function () { giveBack(said); }); return; }
+        giveBack(said !== null ? said : Dash.failure(res));
+      }, function () {
+        giveBack(Dash.failure(null));
+      });
+    });
+    p.appendChild(document.createTextNode(" "));
+    p.appendChild(u);
+    return p;
+  }
+  // The card drawn again from the state now, with the words given in its message line (focused, so the focus never falls
+  // to the page's body); when the state cannot be read, \`failed\` says so on the card of before (rework 14).
+  function redraw(said, failed) {
+    var fail = function () { if (typeof failed === "function") failed(); };
+    Dash.api("GET", "/api/v1/billing").then(function (res) {
+      var s = res.data;
+      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") { fail(); return; }
+      var l = card(s);
+      // One message at a time (rework 3 item 16): a line said now takes the dropped hint's place.
+      var hint = $("bc-dropped");
+      if (said !== null && hint !== null && hint.parentNode !== null) hint.parentNode.removeChild(hint);
+      // The held line already says it (an undo refused as unavailable): focused, nothing said twice (rework 4 item 12).
+      var heldLine = $("bc-held");
+      if (said !== null && heldLine !== null && heldLine.textContent === said) { heldLine.tabIndex = -1; heldLine.focus(); return; }
+      if (said !== null && l) { sayOn(l, said); return; }
+      var focus = $("bc-sched-text") || l;
+      if (focus) { focus.tabIndex = -1; focus.focus(); }
+    }, fail);
+  }
+  function two() {
+    var d = el("div", "two");
+    for (var i = 0; i < arguments.length; i++) d.appendChild(arguments[i]);
+    return d;
+  }
+  function button(cls, text, id) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    if (id) b.id = id;
+    return b;
+  }
+  function screenOk(d) {
+    if (d === null || typeof d !== "object" || typeof d.token !== "string" || typeof d.title !== "string" || typeof d.foot !== "string" || typeof d.go !== "string") return false;
+    if (!Array.isArray(d.lines) || !Array.isArray(d.total) || typeof d.total[0] !== "string" || typeof d.total[1] !== "string") return false;
+    return d.lines.every(function (l) { return Array.isArray(l) && typeof l[0] === "string" && typeof l[1] === "string"; });
+  }
+  var box = null;
+  // The dashboard's modal rules, as Dash.question keeps them: the page behind is inert and hidden from assistive
+  // technology while the box is open, Tab and Shift+Tab go round the box's own enabled controls, and Escape closes it.
+  function setBehind(on, keep) {
+    Array.prototype.forEach.call(document.body.children, function (e) {
+      if (e === keep) return;
+      if (on) {
+        e.setAttribute("inert", "");
+        e.setAttribute("aria-hidden", "true");
+      } else {
+        e.removeAttribute("inert");
+        e.removeAttribute("aria-hidden");
+      }
+    });
+  }
+  function closeBox() {
+    if (box === null) return;
+    var b = box;
+    box = null;
+    document.removeEventListener("keydown", b.keys, true);
+    setBehind(false, b.el);
+    if (b.el.parentNode !== null) b.el.parentNode.removeChild(b.el);
+    if (b.opener !== null && b.opener.isConnected && typeof b.opener.focus === "function") b.opener.focus();
+  }
+  function changeButton(moves, line, current) {
+    var b = button("btn", CHANGE.w.change, "bc-change");
+    b.addEventListener("click", function () { openBox(moves, line, b, current); });
+    return b;
+  }
+  // After Stripe changed the price: the plan moves when its notice comes; the card is drawn again then.
+  function waitForPlan(plan, line, first) {
+    changeDone = true;
+    // The card of before keeps no working Change plan while Stripe's notice is awaited (P9).
+    var old = $("bc-change");
+    if (old !== null) old.disabled = true;
+    var interval = plan === "yearly" ? "year" : "month";
+    var tries = 0;
+    var waiting = first || CHANGE.waiting;
+    // The message, focused, so the focus never falls to the page's body when the card is drawn again.
+    function say(l, t) {
+      if (l === null || l === undefined) return;
+      l.textContent = t;
+      l.hidden = false;
+      l.tabIndex = -1;
+      l.focus();
+    }
+    say(line, waiting);
+    function look() {
+      tries += 1;
+      Dash.api("GET", "/api/v1/billing").then(function (res) {
+        var s = res.data;
+        var ok = res.status === 200 && s !== null && typeof s === "object" && typeof s.state === "string";
+        if (ok && s.plan === CHANGE.essentials && s.interval === interval && (s.state === "subscribed" || s.state === "past_due")) {
+          say(card(s), CHANGE.w.nowIs + CHANGE.names[plan] + CHANGE.w.stop);
+          return;
+        }
+        if (tries < 15) setTimeout(look, 2000);
+        // Stripe's notice not here yet: the card drawn again without Change plan, still saying it is on its way.
+        else if (ok) say(card(s), waiting);
+      }, function () {
+        if (tries < 15) setTimeout(look, 2000);
+      });
+    }
+    setTimeout(look, 1000);
+  }
+  // The card drawn again from the state now; "Your plan is now …" when it says the plan is Essentials (G1).
+  function refreshCard(line) {
+    Dash.api("GET", "/api/v1/billing").then(function (res) {
+      var s = res.data;
+      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") return;
+      var l = card(s);
+      var plan = s.interval === "year" ? "yearly" : s.interval === "month" ? "monthly" : null;
+      if (l && s.plan === CHANGE.essentials && plan !== null) {
+        l.textContent = CHANGE.w.nowIs + CHANGE.names[plan] + CHANGE.w.stop;
+        l.hidden = false;
+        l.tabIndex = -1;
+        l.focus();
+      }
+    }, function () {});
+  }
+  function openBox(moves, line, opener, current) {
+    closeBox();
+    var chosen = null;
+    var token = null;
+    var busy = false;
+    var bankUrl = null;
+    var back = el("div", "backdrop");
+    back.id = "pc-dialog";
+    var dlg = el("div", "dialog pc-box");
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+    dlg.setAttribute("aria-labelledby", "pc-title");
+    back.appendChild(dlg);
+    // The box of plans, the current one marked.
+    var pick = el("div");
+    pick.id = "pc-pick";
+    var h = el("h2", "", CHANGE.w.title);
+    h.id = "pc-title";
+    h.tabIndex = -1;
+    pick.appendChild(h);
+    var fs = el("fieldset", "opts pc-opts");
+    fs.appendChild(el("legend", "field-label", CHANGE.w.legend));
+    var next = button("btn", CHANGE.w.next, "pc-next");
+    next.disabled = true;
+    ORDER.forEach(function (p) {
+      if (p !== current && moves.indexOf(p) < 0) return;
+      var label = el("label", "opt");
+      var input = el("input");
+      input.type = "radio";
+      input.name = "plan";
+      input.value = p;
+      input.checked = p === current;
+      input.addEventListener("change", function () {
+        chosen = p;
+        next.disabled = p === current;
+      });
+      var text = el("span", "opt-text");
+      var name = el("span", "opt-name", CHANGE.names[p]);
+      if (p === current) {
+        name.appendChild(document.createTextNode(" "));
+        name.appendChild(el("span", "tag", CHANGE.w.current));
+      }
+      text.appendChild(name);
+      text.appendChild(el("span", "opt-d", CHANGE.notes[p]));
+      label.appendChild(input);
+      label.appendChild(text);
+      fs.appendChild(label);
+    });
+    pick.appendChild(fs);
+    pick.appendChild(el("p", "hint", CHANGE.w.hint));
+    var cancel = button("btn quiet", CHANGE.w.cancel);
+    cancel.addEventListener("click", dismiss);
+    pick.appendChild(two(cancel, next));
+    // The confirmation step: Stripe's figures, as the server words them.
+    var conf = el("div");
+    conf.id = "pc-confirm";
+    var ct = el("h2");
+    ct.id = "pc-c-title";
+    ct.tabIndex = -1;
+    var dl = el("dl", "pc-lines");
+    dl.id = "pc-lines";
+    var warn = el("p", "pc-note");
+    warn.id = "pc-warn";
+    warn.hidden = true;
+    var foot = el("p", "hint");
+    foot.id = "pc-foot";
+    var backButton = button("btn quiet", CHANGE.w.back, "pc-back");
+    var go = button("btn", "", "pc-go");
+    conf.appendChild(ct);
+    conf.appendChild(dl);
+    conf.appendChild(warn);
+    conf.appendChild(foot);
+    conf.appendChild(two(backButton, go));
+    // Finishing the payment at Stripe.
+    var bank = el("div");
+    bank.id = "pc-bank";
+    var bh = el("h2", "", CHANGE.w.bankTitle);
+    bh.tabIndex = -1;
+    bank.appendChild(bh);
+    bank.appendChild(el("p", "sub", CHANGE.w.bankText));
+    var notNow = button("btn quiet", CHANGE.w.notNow);
+    notNow.addEventListener("click", dismiss);
+    var toStripe = button("btn", CHANGE.w.goToStripe, "pc-stripe");
+    toStripe.addEventListener("click", function () {
+      if (typeof bankUrl === "string" && bankUrl.indexOf("https://invoice.stripe.com/") === 0) location.assign(bankUrl);
+    });
+    bank.appendChild(two(notNow, toStripe));
+    // The failed payment.
+    var failed = el("div");
+    failed.id = "pc-failed";
+    var fh = el("h2", "", CHANGE.w.failedTitle);
+    fh.tabIndex = -1;
+    failed.appendChild(fh);
+    var failedText = el("p", "sub", CHANGE.w.failedText);
+    failed.appendChild(failedText);
+    var closeButton = button("btn quiet", CHANGE.w.close);
+    closeButton.addEventListener("click", dismiss);
+    failed.appendChild(two(closeButton));
+    // Money taken without the change (D1, D2): its own step and heading, never the failed payment's.
+    var paid = el("div");
+    paid.id = "pc-paid";
+    var ph = el("h2", "", CHANGE.paidTitle);
+    ph.tabIndex = -1;
+    paid.appendChild(ph);
+    paid.appendChild(el("p", "sub", CHANGE.paidUnapplied));
+    var paidClose = button("btn quiet", CHANGE.w.close);
+    paidClose.addEventListener("click", dismiss);
+    paid.appendChild(two(paidClose));
+    var panes = [pick, conf, bank, failed, paid];
+    panes.forEach(function (x) { dlg.appendChild(x); });
+    var said = message();
+    said.id = "pc-message";
+    dlg.appendChild(said);
+    var shown = pick;
+    var heading = h;
+    function pane(p, focus) {
+      panes.forEach(function (x) { x.hidden = x !== p; });
+      said.hidden = true;
+      shown = p;
+      heading = focus;
+      focus.focus();
+    }
+    // Escape, Cancel, Not now and Close: nothing while a request runs, so its outcome is never lost.
+    function dismiss() {
+      if (busy) return;
+      closeBox();
+    }
+    function fail(res) {
+      var d = res !== null && typeof res === "object" ? res.data : null;
+      var error = d !== null && typeof d === "object" ? d.error : null;
+      said.textContent = error === "plan_change_blocked" ? CHANGE.blocked : error === "payment_processing" ? CHANGE.processing : error === "plan_change_card_needed" ? CHANGE.cardNeeded : error === "plan_change_stuck" ? CHANGE.stuck : error === "plan_change_no_answer" ? CHANGE.noAnswer : Dash.failure(res);
+      said.hidden = false;
+    }
+    function toBank(url) {
+      bankUrl = url;
+      pane(bank, bh);
+    }
+    // What the confirmation step showed last: a new preview is said to have changed only when these differ (P7).
+    var shownTotal = null;
+    var shownGo = null;
+    function show(d, again) {
+      var changed = again && shownTotal !== null && (d.total[1] !== shownTotal || d.go !== shownGo);
+      shownTotal = d.total[1];
+      shownGo = d.go;
+      token = d.token;
+      ct.textContent = d.title;
+      dl.textContent = "";
+      d.lines.concat([d.total]).forEach(function (l, i, all) {
+        var div = el("div", i === all.length - 1 ? "total" : "");
+        div.appendChild(el("dt", "", l[0]));
+        div.appendChild(el("dd", "", l[1]));
+        dl.appendChild(div);
+      });
+      // The amount changed since the last preview, or (a move down) the workspace holds more than Personal's allowance.
+      var note = changed ? CHANGE.amountChanged : typeof d.warn === "string" ? d.warn : "";
+      warn.textContent = note;
+      warn.hidden = note === "";
+      foot.textContent = d.foot;
+      go.textContent = d.go;
+      go.disabled = false;
+      backButton.disabled = false;
+      pane(conf, ct);
+    }
+    function preview(changed) {
+      if (busy || chosen === null) return;
+      busy = true;
+      next.disabled = true;
+      go.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change/preview", { plan: chosen }).then(function (res) {
+        busy = false;
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
+        next.disabled = chosen === null || chosen === current;
+        var d = res.data;
+        if (res.status === 200 && screenOk(d)) { show(localDown(d), changed); return; }
+        // A move to Personal scheduled (another tab): the card drawn again with it (rework 15).
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_scheduled") { closeBox(); redraw(null, function () { line.textContent = Dash.failure(res); line.hidden = false; }); return; }
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "payment_pending" && typeof d.url === "string") { toBank(d.url); return; }
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_paid_unapplied") { pane(paid, ph); return; }
+        // Not offered (any more): the card drawn again from the state, which says "Your plan is now …" when the change
+        // went through after all (G1).
+        // Not offered (any more): for a Personal subscriber the card drawn again, which says "Your plan is now …" if the move
+        // up went through after all (G1); for anyone else the card drawn again with no such claim (rework 2 P4).
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_not_offered") { closeBox(); if (current === "personal") refreshCard(line); else redraw(Dash.failure(res), function () { sayOn(line, Dash.failure(res)); }); return; }
+        // A preview that failed leaves no figures to pay against (D8): back to the plans, never a step with no way out (G1).
+        token = null;
+        pane(pick, h);
+        fail(res);
+      }, function () {
+        busy = false;
+        next.disabled = false;
+        token = null;
+        pane(pick, h);
+        fail(null);
+      });
+    }
+    next.addEventListener("click", function () { if (chosen !== current) preview(false); });
+    backButton.addEventListener("click", function () { pane(pick, h); });
+    go.addEventListener("click", function () {
+      if (busy || token === null) return;
+      busy = true;
+      go.disabled = true;
+      backButton.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change", { token: token }).then(function (res) {
+        busy = false;
+        var d = res.data;
+        var error = d !== null && typeof d === "object" ? d.error : null;
+        var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
+        if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
+        // A move down scheduled (step 3): the card drawn again with its date and "Keep my current plan".
+        // Scheduled: the card drawn again with it; if the state cannot be read, the move said from this answer (rework 2 P5).
+        if (outcome === "scheduled") {
+          closeBox();
+          var at = typeof d.at === "number" ? d.at : null;
+          redraw(null, function () {
+            var old = $("bc-change");
+            if (old !== null) old.disabled = true;
+            // The Next payment row of the card of before written in the same day (rework 3 item 18).
+            var next = $("bc-next");
+            if (at !== null && next !== null) next.textContent = localDay(at);
+            sayOn(line, at === null ? Dash.failure(res) : CARD.down.changesTo + CARD.down.personal + CARD.down.on + localDay(at) + CARD.down.stop);
+          });
+          return;
+        }
+        if (res.status === 409 && error === "plan_change_scheduled") { closeBox(); redraw(null, function () { line.textContent = Dash.failure(res); line.hidden = false; }); return; }
+        // Money taken without the change (P1, D2): its own step, never "Nothing was charged".
+        if (outcome === "paid_unapplied") { pane(paid, ph); return; }
+        if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
+        // A refused card; while Stripe has not confirmed the attempt closed, never "Nothing was charged".
+        if (outcome === "failed") { failedText.textContent = d.closed === false ? CHANGE.failedOpen : CHANGE.w.failedText; pane(failed, fh); return; }
+        // Out of date, or the amount changed: the new figures; the note only when what is shown changed (P7).
+        if (res.status === 409 && (error === "plan_change_changed" || error === "plan_change_stale")) { preview(true); return; }
+        // The request refused, or the payment service not answering: this preview is spent; back to the plans (P9).
+        if (error === "stripe_unavailable") { token = null; pane(pick, h); fail(res); return; }
+        // Stripe's answer lost (D5): the token kept, the button on again, to send the same confirmation (never made twice).
+        if (error === "plan_change_no_answer") { go.disabled = false; backButton.disabled = false; said.textContent = CHANGE.noAnswer; said.hidden = false; return; }
+        go.disabled = false;
+        backButton.disabled = false;
+        fail(res);
+      }, function () {
+        busy = false;
+        go.disabled = false;
+        backButton.disabled = false;
+        fail(null);
+      });
+    });
+    function keys(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismiss();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        // While a request runs the focus stays on the step's heading; otherwise it goes round the step's enabled controls.
+        var all = busy ? [] : Array.prototype.filter.call(shown.querySelectorAll("button, input"), function (x) { return !x.disabled; });
+        if (all.length === 0) { heading.focus(); return; }
+        var at = all.indexOf(document.activeElement);
+        var to = e.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at < 0 || at === all.length - 1 ? 0 : at + 1);
+        all[to].focus();
+      }
+    }
+    box = { el: back, opener: opener, keys: keys };
+    pane(pick, h);
+    document.body.appendChild(back);
+    setBehind(true, back);
+    document.addEventListener("keydown", keys, true);
+    h.focus();
+  }
+`;
+
+/**
  * The billing script, made per request from the plans on sale (`offer`, null when the prices are
  * not known right now): the trial's sentence names their prices (trialTextOf). The plan's title
  * follows the answer's `plan` and `interval` on every site, so a Personal or yearly subscription
@@ -249,6 +800,8 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
  */
 export function billingScript(offer: Offer | null): string {
   const words = { ...WORDS, trialText: trialTextOf(offer), personalName: PERSONAL_PLAN_NAME };
+  // Plan 14: the box of plans, with each plan's price as Stripe gives it (none while the prices are not known: no box).
+  const change = offer === null || offer.personal === undefined ? null : changeBoxWords(offer);
   // A subscription's title names its plan and what it pays (the state's `price`, from Stripe's read-back: "Mythicshot Essentials, $70 a year"); before a read-back stored it, its plan and period.
   const planTitle = 'typeof s.price === "string" && typeof s.plan === "string" ? s.plan + ", " + s.price : s.plan === W.personalName ? W.planTitlePersonal : s.interval === "year" ? W.planTitleYearly : W.planTitle';
   return `(function () {
@@ -257,6 +810,21 @@ export function billingScript(offer: Offer | null): string {
   var OVER = ${JSON.stringify(TRIAL_OVER_WORDS)};
   var REMOVAL = ${JSON.stringify(TRIAL_REMOVAL_WORDS)};
   var GONE = ${JSON.stringify(CONTENT_REMOVED_WORDS)};
+  var FREE = ${JSON.stringify(FREE_PLAN_WORDS)};
+  var FREE_NOTICE_DAYS = ${FREE_PLAN_NOTICE_DAYS};
+  var CHANGE = ${JSON.stringify(change)};
+  // The card's own words for a plan change in hand, whatever the prices kept (round 5 O1).
+  var CARD = ${JSON.stringify(cardChangeWords())};
+  // A free plan's last free day from its stored end, the one convention the card uses while it runs and once it
+  // ended, as the warning mail does (Alex's approved wording): the day of the moment just before the end.
+  function lastFree(end) { return end - 1; }
+  // A free plan that ends within the notice's days: its last free day, and the days left; else null.
+  function freeSoon(s) {
+    var until = num(s.granted_until);
+    var days = num(s.days_left);
+    if (s.state !== "granted" || until === null || days === null || days > FREE_NOTICE_DAYS || s.then === "same") return null;
+    return { last: lastFree(until), days: days };
+  }
   var CUT = ${JSON.stringify(DOWNLOAD_SENTENCE.split("Account page"))};
   // "You can download everything from your Account page.", its "Account page" a link to the download card.
   function downloadParts() {
@@ -329,6 +897,12 @@ ${COMMON}
       var cut = OVER.strip.indexOf(". ") + 1;
       text = [[OVER.strip.slice(0, cut), true], [OVER.strip.slice(cut), false]];
       action = subscribeLink(W.subscribe);
+    } else if (freeSoon(s) !== null) {
+      // A free plan that ends within 14 days: what comes after it, and Subscribe.
+      var soon = freeSoon(s);
+      kind = "warn";
+      text = [[FREE.soonBefore + soon.days + (soon.days === 1 ? FREE.day : FREE.days), true], [s.then === "trial" && num(s.trial_ends_at) !== null ? FREE.soonRest1 + dateOf(soon.last) + FREE.soonTrial + dateOf(s.trial_ends_at) + FREE.stop : FREE.soonRest1 + dateOf(soon.last) + FREE.soonRest2, false]];
+      action = subscribeLink(W.subscribe);
     } else if (s.state === "past_due") {
       kind = "warn";
       text = [[W.lastPayment, true], [W.tryAgain, false]];
@@ -337,9 +911,11 @@ ${COMMON}
       kind = "bad";
       // An ended workspace on no removal clock (an allowance set by hand) has no dates: the
       // sentence ends before them (0.1.62), in the same approved words.
+      // A free plan that ended, not a subscription: its own lead, then the same words.
+      var lead = num(s.free_plan_ended_at) !== null ? FREE.ended : W.ended;
       text = num(s.links_until) !== null && num(s.removed_at) !== null
-        ? [[W.ended, true], [W.endedRest + dateOf(s.links_until) + W.endedAnd + dateOf(s.removed_at) + W.stop + GONE.accountKept, false]]
-        : [[W.ended, true], [W.endedRest.slice(0, W.endedRest.indexOf(" Your links")), false]];
+        ? [[lead, true], [W.endedRest + dateOf(s.links_until) + W.endedAnd + dateOf(s.removed_at) + W.stop + GONE.accountKept, false]]
+        : [[lead, true], [W.endedRest.slice(0, W.endedRest.indexOf(" Your links")), false]];
       action = subscribeLink(W.subscribeAgain);
     } else {
       return;
@@ -364,10 +940,12 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
   }
 
   // ---- The Billing card on the Account page (section 3) ----
-  function row(label, value) {
+  function row(label, value, valueId) {
     var r = el("div", "row");
     r.appendChild(el("span", "", label));
-    r.appendChild(el("span", "r", value));
+    var v = el("span", "r", value);
+    if (valueId) v.id = valueId;
+    r.appendChild(v);
     return r;
   }
 
@@ -388,6 +966,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     var details = $("h-details");
     var after = details !== null ? details.parentNode : null;
     if (after === null || after.parentNode === null) return;
+    // Drawn again after a plan change: the card of before goes.
+    var was = $("billing-card");
+    if (was !== null && was.parentNode !== null) was.parentNode.removeChild(was);
     var c = el("div", "card billing-card");
     c.id = "billing-card";
     var line = message();
@@ -411,20 +992,64 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     } else if (s.state === "subscribed" || s.state === "past_due") {
       title.textContent = ${planTitle};
       meter(c, s);
-      c.appendChild(row(W.nextPayment, dateOf(s.next_payment_at)));
+      // While a move is scheduled its moment is written in the viewer's own time, so one card never shows two days for it (rework 2 P3).
+      var schedAt = s.scheduled_change !== null && typeof s.scheduled_change === "object" && typeof s.scheduled_change.at === "number" ? s.scheduled_change.at : null;
+      c.appendChild(row(W.nextPayment, schedAt !== null && schedAt === num(s.next_payment_at) ? localDay(schedAt) : dateOf(s.next_payment_at), "bc-next"));
       c.appendChild(row(W.soldBy, W.link));
       c.appendChild(el("p", "hint", W.subscribedText));
+      // Plan 14: Change plan, only for the moves the server offers this workspace now and the box can state.
+      // A move down scheduled: its line and undo, and no other move until it is undone (step 3); a move dropped without
+      // the customer's undo, said (rework 17).
+      var sched = schedLine(s, line);
+      if (sched !== null) c.appendChild(sched);
+      if (sched === null && s.plan_change_dropped === true) {
+        var dh = el("p", "hint", CARD.down.dropped);
+        dh.id = "bc-dropped";
+        c.appendChild(dh);
+      }
+      // A move-down record waiting for a person for another reason: step 2's approved line (rework 3 item 15).
+      if (s.plan_change_held === true) c.appendChild(el("p", "hint", CARD.stuck));
+      // A move whose schedule was edited in Stripe: being checked (round 5 R5).
+      if (s.plan_change_checking === true) c.appendChild(el("p", "hint", CARD.down.checking));
+      var moves = sched !== null ? [] : changeMoves(s);
+      if (moves.length > 0) acts.appendChild(changeButton(moves, line, currentOf(s)));
       if (s.manage === true) acts.appendChild(manageButton(line));
+    } else if (s.state === "granted") {
+      // A plan given for free: nothing to pay, never who gave it; Subscribe only from 14 days before its end.
+      title.textContent = s.plan + FREE.free;
+      meter(c, s);
+      var until = num(s.granted_until);
+      c.appendChild(row(FREE.price, FREE.priceFree));
+      c.appendChild(row(FREE.freeUntil, until === null ? FREE.noEnd : dateOf(lastFree(until))));
+      c.appendChild(el("p", "hint", until === null ? FREE.noEndText : FREE.untilBefore + dateOf(lastFree(until)) + FREE.untilAfter));
+      // A move down scheduled before the plan was given still acts at Stripe on its day: its line and undo stay; a move
+      // dropped, or a record held for a person, is said here too (rework 4 item 17).
+      var gsched = schedLine(s, line);
+      if (gsched !== null) c.appendChild(gsched);
+      if (gsched === null && s.plan_change_dropped === true) {
+        var gdh = el("p", "hint", CARD.down.dropped);
+        gdh.id = "bc-dropped";
+        c.appendChild(gdh);
+      }
+      if (s.plan_change_held === true) c.appendChild(el("p", "hint", CARD.stuck));
+      // A move whose schedule was edited in Stripe: being checked (round 5 R5).
+      if (s.plan_change_checking === true) c.appendChild(el("p", "hint", CARD.down.checking));
+      if (freeSoon(s) !== null) acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "ending") {
       title.textContent = ${planTitle};
       c.appendChild(row(W.ends, dateOf(s.ends_at)));
-      c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
-      c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
+      // A free plan that waits under the subscription follows it (migration 0050).
+      var freeAfter = s.granted_after !== null && typeof s.granted_after === "object" && typeof s.granted_after.plan === "string" ? s.granted_after : null;
+      if (freeAfter !== null) c.appendChild(row(FREE.afterThat, num(freeAfter.until) !== null ? freeAfter.plan + FREE.until + dateOf(lastFree(freeAfter.until)) : freeAfter.plan + FREE.free));
+      else {
+        c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
+        c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
+      }
       c.appendChild(el("p", "hint", W.endingText));
       if (s.manage === true) acts.appendChild(manageButton(line));
     } else if (s.state === "ended") {
       title.textContent = W.noSubscription;
-      c.appendChild(row(W.endedRow, dateOf(s.ended_at)));
+      c.appendChild(num(s.free_plan_ended_at) !== null ? row(FREE.endedRow, dateOf(lastFree(s.free_plan_ended_at))) : row(W.endedRow, dateOf(s.ended_at)));
       // Without the removal's dates (no clock: an allowance set by hand) the two rows are left out.
       if (num(s.links_until) !== null) c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
       if (num(s.removed_at) !== null) c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
@@ -436,8 +1061,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     c.appendChild(line);
     c.appendChild(acts);
     after.parentNode.insertBefore(c, after.nextSibling);
+    return line;
   }
-
+${PLAN_CHANGE_PART}
   // The two billing pages draw their own content.
   if (location.pathname === "${SUBSCRIBE_PATH}" || location.pathname === "${RETURN_PATH}") return;
   Dash.api("GET", "/api/v1/billing").then(function (res) {

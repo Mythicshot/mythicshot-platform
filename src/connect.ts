@@ -67,7 +67,7 @@ import { LIMITS_CONNECT, accountKey, hitLimit, hitLimitRefundable, networkKey, r
 import { sessionCookiePresent } from "./sessions.ts";
 import { ownJsonBody, withHeader } from "./signin.ts";
 import { VERSION } from "./version.ts";
-import { billingConfigured } from "./billing-rules.ts";
+import { billingConfigured, isBeforeGrantedPlan } from "./billing-rules.ts";
 import { CONTENT_REMOVED_SQL, isBeforeContentRemoved } from "./removal-rules.ts";
 
 /** How long a request lives: 10 minutes. */
@@ -478,7 +478,13 @@ export function connectRoutes(app: Hono, deps: Deps): void {
   /** Whether the workspace's mark of migration 0047 counts (CONTENT_REMOVED_SQL); false on a database before it. */
   const contentRemovedFor = async (d: Deps, ws: string): Promise<boolean> => {
     try {
-      return (await d.db.first(`SELECT 1 AS x FROM workspace w WHERE w.id = ? AND ${CONTENT_REMOVED_SQL("w")}`, [ws])) !== null;
+      // With migration 0050 a plan given for free since the mark lifts it; a database before 0050 has no such plan.
+      try {
+        return (await d.db.first(`SELECT 1 AS x FROM workspace w WHERE w.id = ? AND ${CONTENT_REMOVED_SQL("w", true)}`, [ws])) !== null;
+      } catch (err) {
+        if (!isBeforeGrantedPlan(err)) throw err;
+        return (await d.db.first(`SELECT 1 AS x FROM workspace w WHERE w.id = ? AND ${CONTENT_REMOVED_SQL("w", false)}`, [ws])) !== null;
+      }
     } catch (err) {
       if (isBeforeContentRemoved(err)) return false;
       throw err;

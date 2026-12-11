@@ -95,7 +95,7 @@ import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts"
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { trialEndToo } from "./billing-rules.ts";
+import { trialEndToo, type WithEnd } from "./billing-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
@@ -950,7 +950,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // On one 0033 has not reached, without the own stamp (brandLevels, src/brand-db.ts).
   // On one 0038 has not reached, without the item's stamp flag (src/stamped.ts), around all of these.
   const lookup = (level: ItemLevel, column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
-    `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
+    `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column, { now: deps.now(), withEnd })} AS credit, ${brandSql(deps.config, "m.workspace_id", brand, { now: deps.now(), withEnd })} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now(), withEnd)}`,
@@ -958,7 +958,8 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   );
   const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
   // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
-  let withEnd = true;
+  // With migration 0050 the credit and the brand read a plan the admin gave as well (GrantAt).
+  let withEnd: WithEnd = true;
   const item = await trialEndToo((w) => {
     withEnd = w;
     return atItemLevel(levels);
@@ -1118,22 +1119,97 @@ const changedSince = () => apiError(409, "changed", "the item's file was replace
 /** How much of a commit's body is read for if_last_replace: far more than it needs. */
 const COMMIT_BODY_READ = 65_536;
 
+/** The name of the commit's one field, as its bytes, to find in a body that cannot be read as JSON. */
+const PRECONDITION_NAME = new TextEncoder().encode("if_last_replace");
+
+/** Whether `bytes` holds `name` (byte for byte). */
+function holds(bytes: Uint8Array, name: Uint8Array): boolean {
+  outer: for (let i = 0; i + name.length <= bytes.length; i++) {
+    for (let k = 0; k < name.length; k++) if (bytes[i + k] !== name[k]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The body of a commit, up to COMMIT_BODY_READ bytes. A longer body is read no further than that plus
+ * the few bytes that finish a name begun inside it, then the rest is cancelled unread, as every route
+ * caps what it reads: of an over-long body only whether those bytes name if_last_replace is kept.
+ */
+export async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array } | { over: true; names: boolean }> {
+  if (req.body === null) return { raw: new Uint8Array(0) };
+  const most = COMMIT_BODY_READ + PRECONDITION_NAME.length - 1;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+    if (total > COMMIT_BODY_READ) break;
+  }
+  const kept = new Uint8Array(Math.min(total, most));
+  let at = 0;
+  for (const c of chunks) {
+    if (at >= kept.length) break;
+    const part = c.subarray(0, kept.length - at);
+    kept.set(part, at);
+    at += part.byteLength;
+  }
+  if (total <= COMMIT_BODY_READ) return { raw: kept };
+  // Over the cap: more of a name begun inside the cap may still be on its way; read only what finishes it.
+  let have = total;
+  let extra = kept;
+  if (have < most) {
+    const tail: Uint8Array[] = [kept];
+    while (have < most) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      tail.push(value.subarray(0, most - have));
+      have += Math.min(value.byteLength, most - have);
+    }
+    extra = new Uint8Array(have);
+    let k = 0;
+    for (const c of tail) {
+      extra.set(c, k);
+      k += c.byteLength;
+    }
+  }
+  await reader.cancel().catch(() => {});
+  return { over: true, names: holds(extra, PRECONDITION_NAME) };
+}
+
+const UNREADABLE_PRECONDITION = "the body names if_last_replace but is no JSON object of at most 65536 bytes (of a longer body, only a name starting within its first 65536 bytes is seen), so it cannot be honoured; send {\"if_last_replace\": <the item's last_replace or null>}";
+
 /**
  * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body
- * at all, so everything else is ignored as it always was: an empty body, one that is no JSON object,
- * any other field, and a body longer than COMMIT_BODY_READ (no client sends one; it is not read). Only
- * if_last_replace, when present, is checked: a replace's id or null, else 400.
+ * at all, so a body that does not name that field is ignored as it always was: an empty body, one that
+ * is no JSON object, any other field, a nested key of that name in a JSON object. Of a longer body only
+ * the first COMMIT_BODY_READ bytes are looked at, and the few that finish a name starting in them: the
+ * name written as is starting there is refused; otherwise (escaped, or later) the body is ignored, and
+ * what lies past the cap is never read. A body that names it is honoured or refused, never dropped: if_last_replace must be a replace's
+ * id or null, in a JSON object of at most COMMIT_BODY_READ bytes, else 400 before anything changes.
+ * "Names" is the field's name in the body as sent (in a body read as JSON, after its escapes).
  */
 async function readCommitBody(req: Request): Promise<CommitPrecondition | Response> {
-  const raw = await readCapped(req, COMMIT_BODY_READ);
-  if (raw === "too_large" || raw.byteLength === 0) return { given: false };
+  const read = await readCommitBytes(req);
+  if ("over" in read) return read.names ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
+  const raw = read.raw;
+  if (raw.byteLength === 0) return { given: false };
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
   } catch {
-    return { given: false };
+    // Not JSON: refused when it names the field anyway, escaped or not.
+    const text = new TextDecoder("utf-8").decode(raw).replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+    return holds(raw, PRECONDITION_NAME) || text.includes("if_last_replace") ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
   }
-  if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "if_last_replace")) return { given: false };
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    // A JSON value that is no object but names the field (a string or a list holding it) is refused too.
+    return JSON.stringify(body).includes("if_last_replace") ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
+  }
+  if (!Object.hasOwn(body, "if_last_replace")) return { given: false };
   const v = (body as { if_last_replace: unknown }).if_last_replace;
   if (v !== null && (typeof v !== "string" || !ITEM_ID.test(v))) return apiError(400, "bad_request", "if_last_replace must be the item's last_replace as read (a replace's id) or null");
   return { given: true, lastReplace: v };
@@ -1279,7 +1355,8 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
   // out and the answer says false, which is what is stored. A replace's commit gives the item
   // the flag its replacement stored, absent being false.
   let mark = d.stamped.value;
-  const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+  // With a plan the admin gave read at this moment: its clauses are marked, so beforeBrandBytes makes the statement again without them on a database before migration 0050.
+  const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id", true, { now, withEnd: true })} & 1, 0)`;
   const onTarget =
     target === null
       ? ""

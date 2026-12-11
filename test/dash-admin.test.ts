@@ -86,6 +86,8 @@ const ADMIN_WORDING = [
   "Accounts",
   "Account",
   "Workspace",
+  // The approved admin edits mockup (2026-12-03): the Plan column, shown only on a site with billing.
+  "Plan",
   "Tours",
   // Proposed: the names a screen reader gives the bar's column and the buttons' column; the eye does not see them.
   "Share",
@@ -97,6 +99,23 @@ const ADMIN_WORDING = [
   "Actions",
   "Show more",
   "You see totals only. What is in another person's workspace is never shown here.",
+  // The approved admin edits mockup: the site's audit record, read-only, under the Accounts card.
+  "Audit record",
+  "Show",
+  "Admin actions",
+  "Everything",
+  "Download as CSV",
+  "When",
+  "Who",
+  "What",
+  "Before",
+  "After",
+  "No entries yet.",
+  // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
+  "Download this part again",
+  "Download the next part",
+  // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
+  "Show older entries",
   // Plan 7c's approved mockup: the scheduled jobs card. The intro names the viewer's own time zone after it, as the browser reports it.
   "Scheduled jobs",
   "What the service does by itself, and when. Times are in your time zone.",
@@ -109,11 +128,33 @@ const ADMIN_WORDING = [
   "Next run",
   "Actions",
   "Every change made here is written to the audit record, with who made it.",
+  // The approved admin edits mockup: one workspace's page, its Edit card.
+  "Back to accounts",
+  "Edit",
+  "Every change here goes into the audit record: who made it, when, and the value before and after.",
+  // And the workspace's own audit record.
+  "Audit record",
+  "Show",
+  "Admin actions",
+  "Everything",
+  "Download as CSV",
+  "When",
+  "Who",
+  "What",
+  "Before",
+  "After",
+  "No entries yet.",
+  // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
+  "Download this part again",
+  "Download the next part",
+  // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
+  "Show older entries",
   "Page not found",
   "Back to Tours",
   "Allowance",
   "Cancel",
-  "Save",
+  // The allowance question's first step now goes on to a confirmation (the approved admin edits mockup).
+  "Continue",
   "The link in the mail stops working. You can invite the same address again later.",
   "Keep it",
   "Cancel invite",
@@ -127,6 +168,9 @@ const ADMIN_WORDING = [
   "Storage freed",
   "Keep it",
   "Delete account",
+  // The approved admin edits mockup: the Edit card's question, its first step.
+  "Cancel",
+  "Continue",
   // Plan 7c's approved mockup: the Change dialog.
   "How often",
   "At",
@@ -142,6 +186,174 @@ const ADMIN_WORDING = [
 
 /** Every text the Admin page's script puts on the page. */
 const ADMIN_TEXT: Record<string, string> = {
+  // The approved admin edits mockup (2026-12-03, new-wording.md): the Plan column, one workspace's page and its questions. allowanceByHand and endedWord are UNAPPROVED wording.
+  plan: "Plan",
+  editWorkspace: "Edit workspace",
+  hasEverything: "Has everything",
+  adminsWorkspace: "The admin's workspace",
+  allowanceByHand: "Free, allowance set by hand",
+  trialWord: "Trial",
+  endsBefore: "Ends ",
+  trialEnded: "Trial ended",
+  essentials: "Essentials",
+  personal: "Personal",
+  free: "Free",
+  noEnd: "No end date",
+  untilBefore: "Until ",
+  endsIn: "Ends in ",
+  daysAfter: " days",
+  dayAfter: " day",
+  paysMonthly: "Pays monthly",
+  paysYearly: "Pays yearly",
+  freeWaits: " · free plan waits",
+  freeEnded: "Free plan ended",
+  readOnlySince: "Read-only since ",
+  endedWord: "Ended",
+  backToAccounts: "Back to accounts",
+  joinedBefore: " · joined ",
+  rowPlan: "Plan",
+  rowTrial: "Trial ends",
+  rowName: "Workspace name",
+  rowUsername: "Username",
+  rowAllowance: "Storage allowance",
+  rowAccount: "Account",
+  rowComputers: "Connected computers",
+  rowEmail: "Email address",
+  trialComma: "Trial, ends ",
+  trialEndedSpace: "Trial ended ",
+  paysComma: ", pays ",
+  monthly: "monthly",
+  yearly: "yearly",
+  freeComma: ", free, ",
+  noEndLower: "no end date",
+  untilLower: "until ",
+  freeEndedSpace: "Free plan ended ",
+  overSuffix: " (over)",
+  trialHint: "Changing it moves the day their content would be removed.",
+  noTrial: "No trial: they pay, or have a free plan",
+  noUsername: "No username",
+  planDefault: "What their plan gives",
+  setByHand: "Set by hand",
+  active: "Active",
+  computersHint: "They manage these on their Connections page.",
+  emailHint: "Only they can change it, from their Account page. It is how they sign in.",
+  ownHasAll: "Your own workspace has everything already.",
+  beforeBilling: "This workspace was made before billing was switched on, so it has everything already.",
+  savedBefore: "Saved. ",
+  savedColon: ": ",
+  savedOf: " of ",
+  savedEnd: ".",
+  cont: "Continue",
+  back: "Back",
+  before: "Before",
+  after: "After",
+  saveChange: "Save change",
+  nothing: "Nothing would change. Pick another plan or date.",
+  // UNAPPROVED wording: the approved sentence's first half, for a name, a username or an allowance (no plan or date to pick).
+  nothingSame: "Nothing would change.",
+  planFor: "Plan for ",
+  nowBefore: "Now: ",
+  nowAfter: ".",
+  optNone: "No free plan (their trial or their own subscription)",
+  optEssentials: "Mythicshot Essentials, free",
+  optPersonal: "Mythicshot Personal, free",
+  howLong: "How long",
+  optForever: "No end date",
+  optUntil: "Until a date",
+  lastDay: "Last free day",
+  lastDayHint: "The plan lasts to the end of this day (UTC). Up to 5 years ahead.",
+  badDay: "Pick a day from tomorrow up to 5 years ahead.",
+  paysWarn: "They pay for a subscription now. The free plan only starts if that subscription ends. Their subscription is not cancelled: they keep paying until they cancel it themselves.",
+  giveBefore: "Give ",
+  giveMiddle: " Mythicshot ",
+  giveAfter: " for free?",
+  changeFreeBefore: "Change the free plan of ",
+  takeBackBefore: "Take back the free plan from ",
+  question: "?",
+  give: "Give plan",
+  takeBack: "Take back",
+  getList: "While it lasts they get:",
+  getEssOne: "5 GB of storage and 3 connected computers",
+  getEssTwo: "No trial stamp; they can switch off the Made with Mythicshot line",
+  getEssThree: "The web editors, and their own logo and stamp on shared pages",
+  getPerOne: "1 GB of storage and 3 connected computers",
+  getPerTwo: "No trial stamp; the Made with Mythicshot line stays",
+  getPerThree: "The web editors (their own logo is not part of Personal)",
+  getBothFour: "Nothing is ever removed while the plan lasts",
+  getBothFive: "Nothing to pay, and no card asked for",
+  backTrialBefore: "They go back to their trial, which ends on ",
+  backTrialAfter: ". Uploads stay as they are.",
+  backEndedA: "Their workspace becomes read-only now: they can view, download and delete, but not publish. Their links stay up until ",
+  backEndedB: ". Their tours, images and clips are removed on ",
+  backEndedC: " after three warning mails, unless they subscribe.",
+  backPaying: "They keep their own subscription. Nothing changes for them now.",
+  noneWord: "none",
+  trialFor: "Trial end for ",
+  newTrialEnd: "New last day of the trial",
+  trialRange: "From 7 days ahead up to 1 year ahead.",
+  trialBad: "Pick a day from 7 days ahead up to 1 year ahead.",
+  returning: "This address had a trial before. Setting a date gives it another one.",
+  trialConfirmBefore: "Change the trial end of ",
+  trialMovesA: "Their content would be removed on ",
+  trialMovesB: " instead, after three new warning mails. Warning mails already sent no longer count.",
+  trialBackOn: "Their trial runs again: they can upload and publish, and their links work again.",
+  nameFor: "Workspace name for ",
+  nameHint: "1 to 80 characters. They see it on their Account page and in Mythicshot for Windows. It is never shown on a public page.",
+  nameBad: "Write 1 to 80 characters.",
+  renameTitle: "Rename the workspace?",
+  renameWhat: "Their links do not change. They get a mail that says so. Mythicshot for Windows shows the new name the next time it checks in; a profile they named themselves keeps its own name.",
+  userFor: "Username for ",
+  userHint: "3 to 30 lowercase letters, digits and single hyphens, starting with a letter.",
+  allowReserved: "Allow a name the site holds back, such as one with \"mythicshot\" in it",
+  userShape: "Use 3 to 30 lowercase letters, digits and single hyphens, starting with a letter.",
+  userReserved: "The site holds this name back. Tick the box below to give it anyway.",
+  userTaken: "Another account has this name (hyphens do not count).",
+  userTitle: "Change the username?",
+  userWhat: "They still sign in with their email address. Their links do not change. They get a mail that says so. To delete this account later, you type the new name.",
+  reservedWarn: "This name is held back for the site itself. Give it only to an account the site runs.",
+  allowHintPlan: "Write a size such as 500 MB or 10 GB. Leave it empty for what their plan gives.",
+  allowConfirm: "Change the storage allowance?",
+  allowWhat: "An allowance set here wins over their plan's storage. Nothing is deleted if it is below what they use; their new uploads are refused until they are under it.",
+  removalFirst: "Finish or undo the removal first.",
+  paymentPending: "A payment is being confirmed for this workspace. Try again in a few minutes.",
+  // The audit record's rows: who and what, as the mockup's wording has them; the five words for who acted (rework round 4, H1c) and " UTC" are UNAPPROVED wording.
+  auditAdminSuffix: " (admin)",
+  auditDeleted: "Deleted account",
+  // UNAPPROVED wording (rework round 2, D6): beside a Before name the record altered.
+  beforeCleaned: "(cleaned)",
+  beforeWithheld: "(withheld)",
+  beforeShortened: "(shortened)",
+  beforeBlank: "(blank)",
+  // UNAPPROVED wording (rework round 4, I2): the CSV part asked for, by the numbers of its first and last entry.
+  csvAskedBefore: "Part asked for: ",
+  csvAskedEntries: " entries, numbered ",
+  csvAskedEntry: " entry, numbered ",
+  csvAskedMiddle: " to ",
+  csvAskedAfter: " in the record's own order.",
+  csvLater: " Entries written later can be downloaded as a next part.",
+  csvNoNewer: "No newer entries yet.",
+  auditServer: "The site",
+  auditVisitor: "A visitor",
+  auditProvider: "Payment notice",
+  auditApp: "A connected app",
+  auditViaApp: " through a connected app",
+  auditUtc: " UTC",
+  auditWhatPlan: "Plan",
+  auditWhatTrial: "Trial end",
+  auditWhatName: "Workspace name",
+  auditWhatUser: "Username",
+  auditWhatAllow: "Storage allowance",
+  auditWhatDisable: "Account disabled",
+  auditWhatEnable: "Account enabled",
+  auditWhatSignin: "Signed in",
+  // The sentence under the record, true for the site: UNAPPROVED wording for two periods; the approved sentence's words for one.
+  keepUnknown: "Entries cannot be changed or deleted from this page.",
+  keepBefore: "Entries cannot be changed or deleted from this page. They are kept for ",
+  keepAfter: ", also after an account is deleted.",
+  keepAllBefore: "Entries cannot be changed or deleted from this page. Admin actions are kept for ",
+  keepAllMiddle: " and the rest for ",
+  twelveMonths: "12 months",
+  yearsAfter: " years",
   oneAccount: "1 account",
   accounts: " accounts",
   dot: " · ",
@@ -151,7 +363,6 @@ const ADMIN_TEXT: Record<string, string> = {
   admin: "Admin",
   over: "Over",
   none: "None",
-  setAllowance: "Set allowance",
   tours: "Tours",
   used: "Used",
   allowance: "Allowance",
@@ -168,8 +379,6 @@ const ADMIN_TEXT: Record<string, string> = {
   warnEqualBefore: "That is exactly what this workspace uses. Nothing is deleted, but its new uploads are refused until it is under ",
   zero: "An allowance of 0 refuses every upload from this workspace.",
   badSize: "Write a size such as 500 MB or 10 GB.",
-  save: "Save",
-  saveAnyway: "Save anyway",
   saving: "Saving…",
   notFound: "Page not found",
   disabled: "Disabled",
@@ -407,6 +616,8 @@ const ADMIN_TEXT: Record<string, string> = {
   monitorNotSentOne: "1 monitor mail not sent",
   monitorNotSentMany: " monitor mails not sent",
   trimBadSetting: "Could not run: AUDIT_KEEP_DAYS cannot be used",
+  // UNAPPROVED wording: the same sentence for the admin rows' setting.
+  trimBadAdminSetting: "Could not run: AUDIT_ADMIN_KEEP_DAYS cannot be used",
   trimNoRoom: "Could not run: too little of its call budget was left; it goes on at the next tick",
   didNotFinish: "Did not finish",
   noTick: "The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.",
@@ -418,7 +629,7 @@ const ADMIN_TEXT: Record<string, string> = {
 };
 
 /** The strings with a space in the script that are not words for a person: class names and lists of ids. */
-const CLASS_NAMES = ["accounts", "accounts no-terms", "btn sm quiet", "btn sm danger", "tag warn", "tag ok", "btn sm", "two left", "n tours", "n used", "n allowance", "mini over", "allow-warn allow-message", "allow-hint allow-message", "d name", "ws name", "t name", "d narrow-only", "note plain", "delete-text delete-warn"];
+const CLASS_NAMES = ["accounts", "accounts no-terms", "select, input", "btn danger", "btn sm ", "edit-allowance", "edit-account", "edit-plan", "edit-trial", "edit-name", "edit-username", "btn sm quiet", "btn sm danger", "tag warn", "tag ok", "btn sm", "two left", "n tours", "n used", "n allowance", "mini over", "allow-warn allow-message", "allow-hint allow-message", "d name", "ws name", "t name", "d narrow-only", "note plain", "delete-text delete-warn"];
 
 /** A script's TEXT object, read from the script's own text. */
 function scriptText(js: string): Record<string, string> {
@@ -587,6 +798,9 @@ describe("the Admin page and its script", () => {
     expect(requests.sort()).toEqual(
       [
         'GET "/api/v1/admin/summary"',
+        // One workspace's page (src/dash/admin-workspace.ts): its read, and its edits, each a PUT of its own path.
+        "GET WORKSPACES + encodeURIComponent(ws",
+        "PUT path",
         "GET path",
         "PATCH WORKSPACES + encodeURIComponent(id",
         "GET INVITES",
@@ -603,6 +817,10 @@ describe("the Admin page and its script", () => {
         'POST JOBS + "/" + encodeURIComponent(j.job',
         'GET JOBS + "/" + encodeURIComponent(j.job',
         'POST JOBS + "/start"',
+        // The audit record's read (src/dash/admin-workspace.ts), for both cards; its CSV file is a plain download (Dash.saveFile).
+        "GET AUDIT + auditQuery(parts",
+        // The plan of a CSV part, from the start or after the part before (rework round 4, I1).
+        'GET AUDIT + query + "&csv_part=1" + (after !== null ? "&after=" + encodeURIComponent(after',
       ].sort(),
     );
     expect(ADMIN_JS).toContain('var ACCOUNTS = "/api/v1/admin/accounts";');
@@ -686,12 +904,12 @@ describe("the Admin page and its script", () => {
     const all = doc.root.all();
     for (const b of all.filter((e) => e.tagName === "button")) expect(b.getAttribute("type"), `#${b.id}`).toBe("button");
     const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
-    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "disable-message", "invite-message", "invites-message", "job-message", "jobs-message"]);
+    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "detail-message", "disable-message", "ed-message", "invite-message", "invites-message", "job-message", "jobs-message", "audit-message", "site-audit-message"].sort());
     for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
     // A message line takes no room until it has a message; nor does a note.
     for (const m of messages.filter((e) => e.id !== "dash-load")) expect(m.hidden, `#${m.id}`).toBe(true);
     const notes = all.filter((e) => /\bnote\b/.test(e.className));
-    expect(notes.map((n) => n.id)).toEqual(["invite-note", "invites-note", "admin-note"]);
+    expect(notes.map((n) => n.id)).toEqual(["invite-note", "invites-note", "admin-note", "detail-note"]);
     for (const n of notes) expect([n.getAttribute("role"), n.getAttribute("aria-live"), n.hidden], `#${n.id}`).toEqual(["status", "polite", true]);
     // The page behind a question, made inert while it is open: the bar and the admin screen.
     expect(ADMIN_JS).toContain('var BEHIND = ["dash-top", "admin"];');
@@ -702,6 +920,7 @@ describe("the Admin page and its script", () => {
       ["cancel-box", "alertdialog", "true", "cancel-title", "cancel-text"],
       ["disable-box", "alertdialog", "true", "disable-title", "disable-text disable-warn"],
       ["delete-box", "alertdialog", "true", "delete-title", "delete-text delete-warn"],
+      ["edit-box", "dialog", "true", "ed-title", "ed-body"],
       ["job-box", "dialog", "true", "job-title", "job-what"],
     ]);
     const input = doc.getElementById("allow-input")!;
@@ -712,9 +931,9 @@ describe("the Admin page and its script", () => {
     const typed = doc.getElementById("delete-input")!;
     expect([typed.getAttribute("type"), typed.getAttribute("autocomplete"), typed.getAttribute("autocapitalize"), typed.getAttribute("spellcheck")]).toEqual(["text", "off", "off", "false"]);
     // The empty headers have names a screen reader reads and the eye does not see.
-    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions", "Job", "Runs", "Last run", "Next run", "Actions"]);
+    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Plan", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions", "When", "Who", "What", "Before", "After", "Job", "Runs", "Last run", "Next run", "Actions", "When", "Who", "What", "Before", "After"]);
     for (const name of ["Share", "Actions", "Email address"]) for (const e of all.filter((x) => (x.tagName === "span" || x.tagName === "label") && x.textContent === name)) expect(e.className, name).toBe("vh");
-    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "allow-input", "delete-input", "job-on", "job-often", "job-at"]);
+    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "site-audit-filter", "audit-filter", "allow-input", "delete-input", "job-on", "job-often", "job-at"]);
     // The scheduled job's On and Off: a real checkbox announced as a switch, inside its label.
     const on = doc.getElementById("job-on")!;
     expect([on.tagName, on.getAttribute("type"), on.getAttribute("role"), on.parent?.tagName]).toEqual(["input", "checkbox", "switch", "label"]);

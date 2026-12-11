@@ -132,11 +132,15 @@ function newWorker(): Promise<Support> {
   });
 }
 
-/** Opens the clip in the current worker: what it read, and whether it can be made again. */
-function openInWorker(blob: Blob): Promise<void> {
+/**
+ * Opens the clip in the current worker: what it read, and whether it can be made again. False when the
+ * worker gave no answer in time: then nothing of the clip opened before is kept (its length and bounds
+ * are not this one's), and the caller says the browser stopped (stopped()) after its own lines.
+ */
+function openInWorker(blob: Blob): Promise<boolean> {
   const w = worker;
-  if (w === null) return Promise.resolve();
-  return new Promise<void>((resolve) => {
+  if (w === null) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
     const on = (e: MessageEvent) => {
       const m = e.data as { type: string; info: SourceInfo | null; problem: SourceProblem | null };
       if (m.type !== "opened") return;
@@ -144,27 +148,37 @@ function openInWorker(blob: Blob): Promise<void> {
       w.removeEventListener("message", on);
       info = m.info;
       problem = m.problem;
-      resolve();
+      resolve(true);
     };
     const timer = setTimeout(() => {
-      // No answer: nothing of the clip opened before is kept (its length and bounds are not this one's), and the
-      // page says the browser stopped, with its way to start again: a fresh worker, the clip opened once more.
       w.removeEventListener("message", on);
       info = null;
       problem = undefined;
-      say(MAKE_FAILED.codec, () => {
-        void (async () => {
-          support = await newWorker();
-          if (file !== null) await openInWorker(file);
-          render();
-        })();
-      });
-      resolve();
+      resolve(false);
     }, PROBE_MS);
     w.addEventListener("message", on);
     sourceNo++;
     w.postMessage({ type: "open", file: blob, source: sourceNo });
   });
+}
+
+/** A fresh worker with the clip opened once more; if it does not answer either, the browser is said to have stopped again. */
+async function reopen(): Promise<void> {
+  support = await newWorker();
+  const opened = file !== null && (await openInWorker(file));
+  // Edits set while no clip was open (its length unknown, so nothing kept) start over from the whole clip.
+  if (opened && edits.end === 0) {
+    edits = noEdits(duration());
+    past = [];
+    future = [];
+  }
+  render();
+  if (!opened) stopped();
+}
+
+/** The line that the browser stopped, with its way to start again: a fresh worker and the clip opened once more. */
+function stopped(): void {
+  say(MAKE_FAILED.codec, () => void reopen());
 }
 
 // ---- Reading the clip -------------------------------------------------------------------------
@@ -253,7 +267,7 @@ async function load(): Promise<void> {
   if (videoUrl !== "") URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(read);
   $<HTMLVideoElement>("ce-video").src = videoUrl;
-  await openInWorker(read);
+  const opened = await openInWorker(read);
   edits = noEdits(duration());
   past = [];
   future = [];
@@ -263,6 +277,9 @@ async function load(): Promise<void> {
   if (reloaded) say(TEXT.reloaded, undefined, true);
   loads++;
   render();
+  // Said after load's own lines, but never on a replace's read-back: the clip was replaced, so "nothing was
+  // changed" would be untrue (and a screen reader could queue it); that caller says its own line (info is null).
+  if (!opened && !reloading) stopped();
 }
 
 // ---- Showing the state ------------------------------------------------------------------------
@@ -628,13 +645,17 @@ async function make(mode: "replace" | "new"): Promise<void> {
   const made = phase !== "make" ? "cancelled" : await makeInWorker(maxBytes, mode);
   if (made === "cancelled" || "failed" in made) {
     // Cancel ended the worker, and a stopped or stalled one is unusable: a fresh one with the clip opened again.
+    let opened = true;
     if (made === "cancelled" || made.failed === "codec") {
       support = await newWorker();
-      await openInWorker(file);
+      opened = await openInWorker(file);
     }
     finish();
-    if (made === "cancelled") say(TEXT.cancelled, undefined, true);
-    else if (made.failed === "codec") say(MAKE_FAILED.codec, () => void make(mode));
+    // The fresh worker did not open the clip: that is what the page says, with its way to start again.
+    if (!opened) stopped();
+    else if (made === "cancelled") say(TEXT.cancelled, undefined, true);
+    // Start again: makes the clip again, or opens it first when no worker holds it.
+    else if (made.failed === "codec") say(MAKE_FAILED.codec, () => void (info === null ? reopen() : make(mode)));
     else say(MAKE_FAILED[made.failed]);
     return;
   }
@@ -721,11 +742,12 @@ async function make(mode: "replace" | "new"): Promise<void> {
       } finally {
         reloading = false;
       }
-      if (loads > before) {
+      if (loads > before && info !== null) {
         render();
         say(TEXT.replaced, undefined, true);
       } else {
-        // Nothing more may be saved or edited from the old clip, which no longer matches the site.
+        // Not read back, or read but not opened by the worker: the site's file was swapped all the same, so the page
+        // says so (never that nothing was changed), and nothing more may be saved or edited from the old clip.
         stale = true;
         render();
         say(TEXT.replacedNotLoaded);
