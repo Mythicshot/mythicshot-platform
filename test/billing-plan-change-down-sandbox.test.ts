@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { prepareDeletion } from "../src/billing.ts";
 import { billingSweep } from "../src/billing-sweep.ts";
+import { notThisChange, windowOf } from "../src/plan-change-rules.ts";
 import { type Json } from "./bundle.ts";
 import { PERSONAL_PRICE, YEARLY_PRICE } from "./fake-stripe.ts";
 import { A, DAY, MONTHLY_PRICE, confirm, previewFor, record, site, state, updated, yearly, type Site } from "./plan-change-world.ts";
@@ -152,6 +153,7 @@ describe("4: the confirmation's money check", () => {
         s.stripe.hook = null;
         (answer.body as Json).total = 3700;
         (answer.body as Json).subtotal = 3700;
+        (answer.body as Json).lines.data[0].amount = 3700;
       }
     };
     const c = await confirm(s, p.json.token);
@@ -204,5 +206,135 @@ describe("5: carried minors", () => {
     await billingSweep(s.deps, { removal: false });
     const r = (await record(s, s.a.workspaceId))!;
     expect([r.stuck, r.reshaped]).toEqual([undefined, undefined]);
+  });
+});
+
+describe("sandbox fixes rework 1: the money check is never lost, and what it compares", () => {
+  /** The preview of the day's invoice, its Personal line set to `amount`, and other lines added. */
+  const dayPreview = (s: Site, amount: number, more: Json[] = []) => {
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview" && Object.keys(Object.fromEntries(call.form!)).length === 1) {
+        s.stripe.hook = null;
+        const b = answer.body as Json;
+        b.lines.data[0].amount = amount;
+        b.lines.data.push(...more);
+        b.subtotal = b.total = amount + more.reduce((n, l) => n + Number(l.amount), 0);
+      }
+    };
+  };
+
+  it("M1 A: the amount differs and the release gets no answer: the sweep later releases and refuses, and the card never showed the move", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/subscription_schedules/sub_sched_1Fake2aaaaaaaaaaaa/release");
+    dayPreview(s, 3700);
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_no_answer");
+    expect((await state(s)).json).not.toHaveProperty("scheduled_change");
+    s.stripe.failing.clear();
+    s.tick(6 * MIN);
+    dayPreview(s, 3700);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect(r.state).toBe("down_refused");
+    expect(subOf(s).schedule).toBeNull();
+    expect((await state(s)).json).not.toHaveProperty("scheduled_change");
+  });
+
+  it("M1 B: the preview of the day gets no answer, no resend: in hand with no date; the sweep checks it and schedules it, with the marker", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_no_answer");
+    const st = (await state(s)).json;
+    expect([st.scheduled_change, st.change_plan]).toEqual([undefined, undefined]);
+    s.stripe.failing.clear();
+    s.tick(6 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.dayChecked]).toEqual(["down_scheduled", 1]);
+  });
+
+  it("M1: the replayed creation that is already the move also runs the check", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.hook = async (call) => {
+      if (call.method === "POST" && /^\/v1\/subscription_schedules\/sub_sched_[A-Za-z0-9]+$/.test(call.path)) {
+        s.stripe.hook = null;
+        throw new Error("connection reset");
+      }
+    };
+    await confirm(s, p.json.token);
+    s.tick(31_000);
+    s.stripe.hook = async (call, answer) => {
+      if (call.method === "POST" && call.path === "/v1/subscription_schedules") answer.body = JSON.parse(JSON.stringify(schedOf(s)));
+      if (call.path === "/v1/invoices/create_preview") {
+        s.stripe.hook = null;
+        (answer.body as Json).lines.data[0].amount = 3700;
+      }
+    };
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_changed");
+    expect(subOf(s).schedule).toBeNull();
+  });
+
+  it("m5: any other line on the day's invoice (an invoice item, a proration) refuses with the amount-changed answer", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    dayPreview(s, 3600, [{ amount: 500, pricing: { price_details: { price: "price_FAKE_ITEM" } }, parent: { type: "invoice_item_details" } }]);
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_changed");
+    expect(subOf(s).schedule).toBeNull();
+  });
+
+  it("m8: a schedule whose Personal phase no longer resets the billing date is not the move", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    (schedOf(s)!.phases as Json[])[1]!.billing_cycle_anchor = "automatic";
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.stuckFrom).toBe("foreign");
+  });
+
+  it("m1, m2: the window keeps 120 s before Stripe's time (marked stStripe), 10 minutes before an unmarked one", () => {
+    expect(windowOf({ st: 1_000_000, stStripe: 1 } as never).from).toBe(1_000_000 - 120);
+    expect(windowOf({ st: 1_000_000 } as never).from).toBe(1_000_000 - 600);
+  });
+
+  it("m3: an expanded price object counts; the lines guard is for subscription updates only", () => {
+    const rec = { price: YEARLY_PRICE };
+    expect(notThisChange({ billing_reason: "subscription_update", lines: { has_more: false, data: [{ pricing: { price_details: { price: { id: YEARLY_PRICE } } } }] } }, rec)).toBe(false);
+    expect(notThisChange({ billing_reason: "subscription_update", lines: { has_more: false, data: [{ pricing: { price_details: { price: { id: PERSONAL_PRICE } } } }] } }, rec)).toBe(true);
+    expect(notThisChange({ billing_reason: "manual", lines: { has_more: false, data: [{ pricing: { price_details: { price: PERSONAL_PRICE } } }] } }, rec)).toBe(false);
+  });
+});
+
+describe("sandbox facts j-m in the fake", () => {
+  it("j: from yearly Essentials the day makes one paid subscription_update invoice of exactly the Personal price, no renewal", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    s.stripe.applyScheduleOn(A.subscription);
+    expect(personalInvoices(s).length).toBe(1);
+    expect([...s.stripe.invoices.values()].length).toBe(1);
+  });
+
+  it("k: the preview while scheduled is created at the day's moment, its one line no proration", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    const a = await s.stripe.call("POST", "/v1/invoices/create_preview", [["subscription", A.subscription]]);
+    const b = a.body as Json;
+    expect([b.created, b.subtotal, b.total, b.lines.data.length, b.lines.data[0].parent.subscription_item_details.proration]).toEqual([END, 3600, 3600, 1, false]);
+  });
+
+  it("m: a preview pinned before the current period's start is refused", async () => {
+    const s = await site();
+    await essentials(s);
+    const start = subOf(s).items.data[0].current_period_start as number;
+    const a = await s.stripe.call("POST", "/v1/invoices/create_preview", [["customer", A.customer], ["subscription", A.subscription], ["subscription_details[items][0][id]", "si_TfftB3cKAPe0Zr"], ["subscription_details[items][0][price]", PERSONAL_PRICE], ["subscription_details[proration_date]", String(start - 10)]]);
+    expect([a.status, String(((a.body as Json).error as Json).message)]).toEqual([400, expect.stringContaining("Cannot specify proration date outside of current subscription period")]);
   });
 });

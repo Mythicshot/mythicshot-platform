@@ -191,8 +191,8 @@ export type ChangeRecord = {
   pd?: number;
   /** Stripe's own time at the preview (its `created`, else the server's), the subscription's period end then (Stripe's seconds). */
   st?: number;
-  /** `st` is the server's own time (Stripe's preview gave none within 5 minutes): the window keeps its margin before it. */
-  stOurs?: 1;
+  /** `st` is Stripe's own time (its preview's `created`, within 5 minutes of the server's): marked, never inferred (rework 1 m2). */
+  stStripe?: 1;
   pe?: number;
   /** What Stripe's preview said is charged today, its currency, and the rest of what the step showed. */
   due: number;
@@ -250,7 +250,7 @@ export function recordOf(text: string | null): ChangeRecord | null {
   if (typeof r.customer !== "string" || !/^cus_[A-Za-z0-9_]{1,250}$/.test(r.customer)) return null;
   if (!isObj(f) || !int(f.total) || !int(f.tax) || !whole(f.left) || !whole(f.plus) || !whole(f.minus) || typeof f.card !== "string" || !/^(?:pm|card|src)_[A-Za-z0-9_]{1,250}$/.test(f.card) || typeof f.start !== "string" || !DAY_WORDS.test(f.start) || typeof f.end !== "string" || !DAY_WORDS.test(f.end)) return null;
   for (const k of ["first", "claimed", "expires", "pd", "charged", "st", "pe", "credited", "creditDue", "tries", "checked", "firstUnknown", "overDue", "creditUsed"] as const) if (r[k] !== undefined && !whole(r[k])) return null;
-  if (r.stOurs !== undefined && r.stOurs !== 1) return null;
+  if (r.stStripe !== undefined && r.stStripe !== 1) return null;
   if (r.stuck !== undefined && r.stuck !== 1) return null;
   if (r.claim !== undefined && (typeof r.claim !== "string" || !TOKEN.test(r.claim))) return null;
   if (r.invoice !== undefined && (typeof r.invoice !== "string" || !INVOICE.test(r.invoice))) return null;
@@ -347,6 +347,8 @@ export const VOIDS_AT_MOST = 3;
 export const LIST_PAGES_AT_MOST = 3;
 /** The change's window around Stripe's own time at its preview: 10 minutes before, 45 after (M4, F5). */
 export const WINDOW_BEFORE_S = 10 * 60;
+/** The margin before a window on Stripe's own time (rework 1 m1). */
+export const WINDOW_STRIPE_BEFORE_S = 120;
 export const WINDOW_AFTER_S = 45 * 60;
 /** The largest overcharge credited by itself (the owner's decision of 10 Dec 2026): more is no rounding, and needs a person. */
 export const CREDIT_CAP = 100;
@@ -426,11 +428,12 @@ function invoiceSubscription(inv: Record<string, unknown>): unknown {
 /** Where a change's window starts and ends (Stripe's seconds): around Stripe's own time at its preview, else the server's at its first claim. */
 export function windowOf(rec: ChangeRecord): { from: number; to: number } {
   const at = rec.st ?? Math.floor((rec.first ?? rec.claimed ?? rec.at) / 1000);
-  // On Stripe's own time (its preview's `created`), nothing made before the preview can be the change's: the window
-  // starts there, so the day of a move down to Personal (its own subscription_update invoice, made at the move's moment:
-  // sandbox, 2026-12-11) just before a move back up is never in it. On the server's own time, the margin before.
-  const stripes = rec.st !== undefined && rec.stOurs !== 1;
-  return { from: Math.max(0, stripes ? at : at - WINDOW_BEFORE_S), to: at + WINDOW_AFTER_S };
+  // On Stripe's own time (marked stStripe: its preview's `created`), nothing made before the preview can be the change's:
+  // a margin of WINDOW_STRIPE_BEFORE_S only (a pinned monthly preview's `created` may be the pinned moment, the server's:
+  // sandbox, 2026-12-11). The day of a move down (its own subscription_update invoice) is told apart by its lines
+  // (notThisChange). On the server's own time, or a record from before the mark, the full margin.
+  const stripes = rec.st !== undefined && rec.stStripe === 1;
+  return { from: Math.max(0, at - (stripes ? WINDOW_STRIPE_BEFORE_S : WINDOW_BEFORE_S)), to: at + WINDOW_AFTER_S };
 }
 
 /**
@@ -439,12 +442,14 @@ export function windowOf(rec: ChangeRecord): { from: number; to: number } {
  * move up's own invoice always has a line on its Essentials price. With its lines not given, nothing is concluded.
  */
 export function notThisChange(inv: Record<string, unknown>, rec: Pick<ChangeRecord, "price">): boolean {
+  // Only a subscription update is told apart by its lines; any other kind in the window is as before (F1, rework 1 m3).
+  if (inv.billing_reason !== "subscription_update") return false;
   const lines = isObj(inv.lines) && Array.isArray(inv.lines.data) && inv.lines.has_more === false ? inv.lines.data : null;
   if (lines === null || lines.length === 0) return false;
   return !lines.some((l) => {
     if (!isObj(l)) return true;
     const pricing = isObj(l.pricing) && isObj(l.pricing.price_details) ? l.pricing.price_details.price : undefined;
-    const price = typeof pricing === "string" ? pricing : isObj(l.price) ? l.price.id : l.price;
+    const price = isObj(pricing) ? pricing.id : typeof pricing === "string" ? pricing : isObj(l.price) ? l.price.id : l.price;
     return price === rec.price;
   });
 }
@@ -475,7 +480,7 @@ export function takenBy(inv: Record<string, unknown>): { card: number | null; cr
   return { card, credit: credit ?? ((card ?? 0) === 0 && (total ?? 0) > 0 ? total : null) };
 }
 
-export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "stOurs" | "first" | "claimed" | "at" | "invoice" | "price">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null; credit: number | null; several: boolean } }> {
+export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "stStripe" | "first" | "claimed" | "at" | "invoice" | "price">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null; credit: number | null; several: boolean } }> {
   if (deps.stripe === undefined) return { ok: false, voided: 0 };
   const { from, to } = windowOf(rec as ChangeRecord);
   const acting: string[] = [];

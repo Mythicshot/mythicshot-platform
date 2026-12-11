@@ -728,7 +728,7 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     // and the period end then.
     const ours = Math.floor(deps.now() / 1000);
     const stripes = p.created !== null && Math.abs(p.created - ours) <= 300;
-    const timing = { st: stripes ? p.created! : ours, ...(stripes ? {} : { stOurs: 1 as const }), ...(now.sub.periodEnd === null ? {} : { pe: Math.floor(now.sub.periodEnd / 1000) }) };
+    const timing = { st: stripes ? p.created! : ours, ...(stripes ? { stStripe: 1 as const } : {}), ...(now.sub.periodEnd === null ? {} : { pe: Math.floor(now.sub.periodEnd / 1000) }) };
     const rec: ChangeRecord = { v: 1, token, state: "previewed", target: plan, ...pin, ...timing, due: p.due, cur: p.cur, fig: figuresOf(p, now.card), at: deps.now() };
     if ((await writeChange(deps, ws, text, rec)) === "lost") return busy();
     return json(200, {

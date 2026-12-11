@@ -293,7 +293,15 @@ export class FakeStripe implements Stripe {
       if (next !== undefined && next.billing_cycle_anchor === "phase_start") {
         const price = next.items[0].price;
         const amount = price === PERSONAL_PRICE ? 3600 : price === YEARLY_PRICE ? 7000 : 700;
-        return { status: 200, body: { object: "invoice", created: Math.floor((this.clock() + this.skewMs) / 1000), currency: "usd", amount_due: amount, subtotal: amount, total: amount, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } } }] } } };
+        // As the sandbox answered (2026-12-11, k): created at the day's moment, one line, no proration.
+        return { status: 200, body: { object: "invoice", created: Number(next.start_date), currency: "usd", amount_due: amount, subtotal: amount, total: amount, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } }, parent: { type: "subscription_item_details", subscription_item_details: { proration: false } } }] } } };
+      }
+      // As the sandbox answered (2026-12-11, m): a proration date before the current period's start is refused.
+      const pinned = f["subscription_details[proration_date]"];
+      const subOfPreview = f.subscription === undefined ? undefined : this.subscriptions.get(f.subscription);
+      const periodStart = subOfPreview?.items?.data?.[0]?.current_period_start;
+      if (pinned !== undefined && typeof periodStart === "number" && Number(pinned) < periodStart) {
+        return { status: 400, body: { error: { type: "invalid_request_error", message: `Cannot specify proration date outside of current subscription period or current phase. The value should be between ${periodStart} and ${subOfPreview?.items?.data?.[0]?.current_period_end}.`, param: "subscription_details[proration_date]" } } };
       }
       return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: { created: Math.floor((this.clock() + this.skewMs) / 1000), ...JSON.parse(JSON.stringify(this.preview)) } };
     }
@@ -477,7 +485,7 @@ export class FakeStripe implements Stripe {
       const id = `in_1Changeover${this.n}aaaaaaaaaaaaaaa`;
       const price = next.items[0].price;
       const amount = price === PERSONAL_PRICE ? 3600 : price === YEARLY_PRICE ? 7000 : 700;
-      this.invoices.set(id, { id, object: "invoice", customer: s.customer, parent: { type: "subscription_details", subscription_details: { subscription: s.id } }, billing_reason: "subscription_update", amount_due: amount, amount_paid: amount, total: amount, subtotal: amount, currency: "usd", status: "paid", created: now, automatic_tax: { enabled: true, status: "complete" }, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } }, period: { start: now, end: now + 365 * 86_400 } }] } });
+      this.invoices.set(id, { id, object: "invoice", customer: s.customer, parent: { type: "subscription_details", subscription_details: { subscription: s.id } }, billing_reason: "subscription_update", amount_due: amount, amount_paid: amount, total: amount, subtotal: amount, currency: "usd", status: "paid", created: now, automatic_tax: { enabled: true, status: "complete" }, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } }, parent: { type: "subscription_item_details", subscription_item_details: { proration: false } }, period: { start: now, end: now + 365 * 86_400 } }] } });
       s.latest_invoice = id;
       s.billing_cycle_anchor = now;
     } else if (!wasYearly) {

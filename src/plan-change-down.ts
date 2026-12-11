@@ -25,12 +25,12 @@ import { auditStatement } from "./audit.ts";
 import { closing, deletingAccount, refused, stripeUnavailable, subscriptionOf, type Subscription } from "./billing.ts";
 import { PERSONAL_BYTES, type BillingRow, type PriceList } from "./billing-rules.ts";
 import { allowanceOf } from "./billing-rules.ts";
-import { DOWN_CLAIM_STALE_MS, DOWN_DECIDED_STATES, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
+import { DOWN_CLAIM_STALE_MS, DOWN_DECIDED_STATES, checkDay, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { formatBytes, usageOf } from "./usage.ts";
 
 /**
- * What the sandbox confirmed. The trial of 2026-12-09 (test mode, an Essentials monthly subscription): a schedule made
+ * What the sandbox confirmed (see also j-m below, the second trial of 2026-12-11). The trial of 2026-12-09 (test mode, an Essentials monthly subscription): a schedule made
  * from the subscription, a move to Personal scheduled for the period's end with nothing charged meanwhile, and releasing
  * the schedule removing it cleanly. The trial of the scheduled move, 2026-12-11 (API 2026-11-18.endive, a test clock,
  * this module's own calls; the vault note "Plan 14 - Changing plan"):
@@ -49,14 +49,24 @@ import { formatBytes, usageOf } from "./usage.ts";
  *   automatic_tax {enabled, liability: stripe}, discounts [], default_tax_rates [], metadata {}, its price as a string;
  * - h. cancel_at_period_end set through the API on a subscription a schedule manages is refused (400: update the
  *   schedule instead);
- * - i. a plain subscription update needs billing_cycle_anchor[type]=now (the object form).
+ * - i. a plain subscription update needs billing_cycle_anchor[type]=now (the object form);
+ * - j. from YEARLY Essentials with the same call: on the day exactly one paid subscription_update invoice, subtotal =
+ *   total = the Personal price, one line, no Essentials renewal; the period a year from that day, the anchor that day;
+ *   the schedule two phases, active, its current phase the Personal one;
+ * - k. create_preview with the subscription alone while that schedule stands: subtotal = total = the Personal price, one
+ *   line on the Personal price with parent.subscription_item_details.proration false, its `created` the day's moment;
+ * - l. a preview with billing_cycle_anchor[type]=now: its `created` is Stripe's current time;
+ * - m. a preview with a proration_date before the current period's start is refused.
+ * From monthly Essentials and from yearly Essentials alike (b, j).
  */
 export const DOWN_CONFIRMED = {
   createFrom: "from_subscription",
   release: "release",
   phaseDuration: "phases[1][duration][interval]=year, [interval_count]=1",
-  anchorReset: "phases[1][billing_cycle_anchor]=phase_start",
-  dayInvoice: "one paid subscription_update invoice of exactly the Personal price",
+  anchorReset: "phases[1][billing_cycle_anchor]=phase_start (from monthly or yearly Essentials)",
+  yearlyToPersonal: "yearly Essentials to Personal with the anchor reset",
+  dayInvoice: "from monthly or yearly Essentials: one paid subscription_update invoice of exactly the Personal price",
+  dayPreview: "create_preview with the subscription alone while scheduled: the day's invoice, created at the day's moment",
   automaticTax: "phases[n][automatic_tax][enabled]=true",
   phaseMovesWithPrice: "current_phase and the item's price change together; two phases kept; schedule active",
   subscriptionNamesSchedule: "subscription.schedule while attached",
@@ -66,10 +76,6 @@ export const DOWN_CONFIRMED = {
 
 /** Every entry is UNCONFIRMED in the sandbox; beside each, what happens if it is false, and whether that is safe for money. */
 export const DOWN_UNCONFIRMED = {
-  // UNCONFIRMED in the sandbox (not tried on 2026-12-11): a move from YEARLY Essentials (the same interval) with the
-  // anchor reset. If Stripe charged other than the Personal price on the day, the confirmation's money check (the
-  // preview of the day's invoice) refuses the move before it is scheduled. Safe.
-  yearlyToPersonal: "yearly Essentials to Personal with the anchor reset",
   // UNCONFIRMED in the sandbox: what deleting a subscription through the API does to an attached schedule. A delete
   // releases any schedule on the subscription first, so it does not depend on it.
   cancelWithScheduleByApi: "DELETE /v1/subscriptions with a schedule attached",
@@ -298,8 +304,18 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   }
   let held = JSON.stringify(claimed);
   let cur = claimed;
-  const finish = async (state: DownRecord["state"], outcome: DownOutcome) => {
-    await writeDown(deps, ws, held, downNext(cur, { state }), [downOutcomeRow(deps, ws, userId, rec, outcome)]).catch(() => "lost");
+  const finish = async (state: DownRecord["state"], outcome: DownOutcome, more: Partial<DownRecord> = {}) => {
+    await writeDown(deps, ws, held, downNext(cur, { ...more, state }), [downOutcomeRow(deps, ws, userId, rec, outcome)]).catch(() => "lost");
+  };
+  // Scheduled only once the day's amount matched the Personal price shown (sandbox fixes rework 1 M1): another amount
+  // releases the schedule and answers that the amount changed; no definite answer leaves the claim for a resend or the
+  // settling, which runs the same check.
+  const checkedAnswer = async (id: string): Promise<Response> => {
+    const day = await checkDay(deps, rec);
+    if (day === null) return lost();
+    if (day === "differs") return releaseAnd(id, "down_refused", "refused", kit.changedSince);
+    await finish("down_scheduled", "scheduled", { dayChecked: 1 });
+    return scheduledAnswer();
   };
   // No definite answer: the claim stays (down_scheduling, with the schedule's id if known); sent again, or settled.
   const lost = () => kit.noAnswer();
@@ -358,11 +374,8 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
     held = JSON.stringify(next);
     cur = next;
   }
-  // Already the move (a replayed create of a schedule whose phases were set): done.
-  if (scheduleIsTheMove(a.body, rec)) {
-    await finish("down_scheduled", "scheduled");
-    return scheduledAnswer();
-  }
+  // Already the move (a replayed create of a schedule whose phases were set): the check, then done.
+  if (scheduleIsTheMove(a.body, rec)) return checkedAnswer(scheduleId);
   if (start === null) {
     await refused(deps, "plan_change_schedule", "phases", ws);
     return releaseAnd(scheduleId, "down_failed", "stripe_refused", stripeUnavailable);
@@ -396,44 +409,12 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   } catch {
     return lost();
   }
-  if (u.status === 200 && isObj(u.body) && scheduleIsTheMove(u.body, rec)) {
-    // The money check (sandbox fixes 4): Stripe's preview of the subscription's next invoice, taken now, is the day's
-    // invoice (sandbox, 2026-12-11: its total is exactly the Personal price). Tax aside, as step 2 compares: another
-    // amount releases the schedule and answers that the amount changed; no definite answer leaves the claim, sent again.
-    const due = await dayAmount(deps, rec.sub);
-    if (due === null) return lost();
-    if (due !== rec.amount) return releaseAnd(scheduleId, "down_refused", "refused", kit.changedSince);
-    await finish("down_scheduled", "scheduled");
-    return scheduledAnswer();
-  }
+  // The money check (sandbox fixes 4): Stripe's preview of the day's invoice (checkDay).
+  if (u.status === 200 && isObj(u.body) && scheduleIsTheMove(u.body, rec)) return checkedAnswer(scheduleId);
   if (u.status >= 500 || u.status === 409 || u.status === 429 || (u.status === 200 && !isObj(u.body))) return lost();
   // Refused, or an answer that is not the move: the schedule made a moment ago is released, so nothing is left at Stripe.
   await refused(deps, "plan_change_schedule", u.status === 200 ? "phases" : `status_${u.status}`, ws);
   return releaseAnd(scheduleId, "down_failed", "stripe_refused", stripeUnavailable);
-}
-
-/**
- * What Stripe says the subscription's next invoice will be, before tax (POST /v1/invoices/create_preview with the
- * subscription alone, one call): while the move is scheduled, the day's invoice (the sandbox, 2026-12-11). Its
- * `subtotal` when Stripe gives one, else the sum of its lines; null for no definite answer.
- */
-async function dayAmount(deps: Deps, sub: string): Promise<number | null> {
-  if (deps.stripe === undefined) return null;
-  try {
-    const a = await deps.stripe.call("POST", "/v1/invoices/create_preview", [["subscription", sub]]);
-    if (a.status !== 200 || !isObj(a.body)) return null;
-    if (typeof a.body.subtotal === "number" && Number.isSafeInteger(a.body.subtotal)) return a.body.subtotal;
-    const lines = isObj(a.body.lines) && Array.isArray(a.body.lines.data) && a.body.lines.has_more !== true ? a.body.lines.data : null;
-    if (lines === null) return null;
-    let sum = 0;
-    for (const l of lines) {
-      if (!isObj(l) || typeof l.amount !== "number" || !Number.isSafeInteger(l.amount)) return null;
-      sum += l.amount;
-    }
-    return sum;
-  } catch {
-    return null;
-  }
 }
 
 /**
