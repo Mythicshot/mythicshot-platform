@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_CLOSE_MS, DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -1523,7 +1523,9 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       held = held || (change !== "before" && heldOf(change.text, now));
       checking = checking || (change !== "before" && checkingOf(change.text));
     }
-    const moves = scheduled !== null || blocked || held || checking ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
+    // No move down offered this close to the day (sandbox fixes rework 3 item 1).
+    const close = row.period_end !== null && row.period_end - now < DOWN_CLOSE_MS;
+    const moves = scheduled !== null || blocked || held || checking ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached }).filter((m) => !(close && m === "personal"));
     return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), ...(checking ? { plan_change_checking: true } : {}), checkout });
   });
 

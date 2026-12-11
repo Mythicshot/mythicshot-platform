@@ -67,7 +67,7 @@ export type DownRecord = {
   /** The day's amount was checked against the Personal price shown (sandbox fixes rework 1 M1): only then scheduled. */
   dayChecked?: 1;
   /** Why the record waits for a person (rework 3): an undo Stripe could not do, a claim with no answer for a day, a schedule made in Stripe, the day reached while an undo was open, a release that keeps failing. */
-  stuckFrom?: "undo" | "unsure" | "foreign" | "late" | "release";
+  stuckFrom?: "undo" | "unsure" | "foreign" | "late" | "release" | "unchecked";
   /** When the move was written done (rework 3 M1: a release still failing two days later is marked stuck). */
   doneAt?: number;
   /** The started row of the day's release was written once (rework 3 item 3: no new rows while it keeps failing). */
@@ -148,7 +148,7 @@ export function downOf(text: string | null): DownRecord | null {
   if (v.claim !== undefined && (typeof v.claim !== "string" || !/^[0-9a-f]{32}$/.test(v.claim))) return null;
   for (const k of ["stuck", "settling", "foreign", "dropped", "attached", "relStarted", "reshaped", "dayChecked"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
   for (const k of ["doneAt", "failSince"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
-  if (v.stuckFrom !== undefined && !["undo", "unsure", "foreign", "late", "release"].includes(v.stuckFrom as string)) return null;
+  if (v.stuckFrom !== undefined && !["undo", "unsure", "foreign", "late", "release", "unchecked"].includes(v.stuckFrom as string)) return null;
   if (v.ufirst !== undefined && !whole(v.ufirst)) return null;
   return v as unknown as DownRecord;
 }
@@ -190,6 +190,9 @@ export function downNonce(): string {
 export function releaseKey(workspaceId: string, rec: Pick<DownRecord, "token" | "claim">): string {
   return `plan_change_release_${workspaceId}_${rec.token}_${rec.claim ?? downNonce()}`;
 }
+
+/** No move down is offered or confirmed this close to the day (sandbox fixes rework 3 item 1). */
+export const DOWN_CLOSE_MS = 2 * 60 * 60 * 1000;
 
 /** How long a dropped move is said on the card (rework 17). */
 export const DROPPED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -416,7 +419,7 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     // The day came on a claim whose amount was never checked: a person hears money moved without it (rework 2 m-B 3).
     const unchecked = rec.state === "down_scheduling" && rec.dayChecked !== 1;
     const outcome: DownOutcome = late ? "undo_late" : unchecked ? "changed_unchecked" : rec.stuck === 1 ? "changed_while_stuck" : "changed";
-    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(unchecked && !late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "unsure" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
+    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(unchecked && !late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "unchecked" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
   };
   // No answer while a confirmation's or an undo's claim is fresh: nothing written over it (round 5, money 6).
   if (facts === null && busy(rec)) return "none";
@@ -513,7 +516,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       const day = await checkDay(deps, rec);
       if (day === "match") return decide("down_scheduled", "scheduled", { dayChecked: 1 });
       // Still no answer an hour after the claim went stale: released, never left to act on the day (rework 2 m-B 2).
-      const tooLong = day === null && now >= (rec.first ?? rec.claimed ?? now) + DOWN_CLAIM_STALE_MS + 60 * 60 * 1000;
+      // Or from an hour before the day, whichever comes first (sandbox fixes rework 3 item 1).
+      const tooLong = day === null && (now >= (rec.first ?? rec.claimed ?? now) + DOWN_CLAIM_STALE_MS + 60 * 60 * 1000 || now >= rec.ends - 60 * 60 * 1000);
       if (day === null && !tooLong) return unsure();
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
       if (r === null) return unsure();

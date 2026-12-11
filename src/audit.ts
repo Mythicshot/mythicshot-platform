@@ -177,7 +177,9 @@ export const AUDIT_EVENTS = [
   // requested with amount 0; outcomes scheduled, refused, stripe_refused, and from the settling changed (the day came),
   // schedule_gone (released, edited or ended outside the site), released, failed, released_for_deletion, undo_late (the
   // day came while an undo was open: done, for a person), changed_while_stuck, undo_unavailable, released_after_change
-  // (our schedule released after the day), schedule_gone_after_change, schedule_restored (DOWN_OUTCOMES, src/plan-change-down-rules.ts);
+  // (our schedule released after the day), schedule_gone_after_change, schedule_restored, unchecked_released (a confirmation's
+  // schedule released when its amount check never got an answer), changed_unchecked (the day came on an unchecked move:
+  // for a person) (DOWN_OUTCOMES, src/plan-change-down-rules.ts);
   // credit_used on paid_unapplied when credit paid the change's invoice. A delete that
   // finds a change's invoice paid writes paid_unapplied with at_deletion, amount and currency; several paid change
   // invoices in the window are summed, with several 1.

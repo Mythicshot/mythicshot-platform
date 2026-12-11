@@ -257,6 +257,17 @@ describe("plan-change", () => {
     }
   });
 
+  it("sandbox fixes rework 3: a move done without the amount check says so in the flags line", async () => {
+    const down = { v: 1, kind: "down", token: "b".repeat(32), state: "down_done", plan_was: "monthly", sub: "sub_A", customer: "cus_A", from: "price_FAKE", to: "price_FAKE_PERSONAL", ends: NOW - 86_400_000, amount: 3600, cur: "usd", at: NOW - 30 * 86_400_000, stuck: 1, stuckFrom: "unchecked" };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
+      expect((await run(s, ["plan-change", "show", s.ws])).lines.at(-1)).toBe("Flags: stuck (the operator was told), unchecked (the plan changed on the day without the amount check; compare the day's invoice with the price shown).");
+    } finally {
+      s.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

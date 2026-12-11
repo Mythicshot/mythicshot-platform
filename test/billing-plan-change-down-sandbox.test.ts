@@ -420,7 +420,8 @@ describe("sandbox fixes rework 2", () => {
     s.tick(6 * MIN);
     await updated(s);
     const r = (await record(s, s.a.workspaceId))!;
-    expect([r.state, r.stuck, r.stuckFrom]).toEqual(["down_done", 1, "unsure"]);
+    // Its own origin since rework 3: "unchecked".
+    expect([r.state, r.stuck, r.stuckFrom]).toEqual(["down_done", 1, "unchecked"]);
     expect((await audits(s, s.a.workspaceId)).some((a) => (a[1] as Json).outcome === "changed_unchecked")).toBe(true);
   });
 
@@ -448,5 +449,104 @@ describe("sandbox fixes rework 2", () => {
     expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_changed");
     // The worst confirmation: the check differs, the release (and its read), the write: 14 calls.
     expect(budgetSeen.get("POST /api/v1/billing/plan-change")).toBe(14);
+  });
+});
+
+describe("sandbox fixes rework 3", () => {
+  /** On the day's preview, another request takes the claim (the scheduled write then loses its compare-and-set). */
+  const competing = (s: Site, amount?: number) => {
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview" && Object.keys(Object.fromEntries(call.form!)).length === 1) {
+        s.stripe.hook = null;
+        if (amount !== undefined) (answer.body as Json).lines.data[0].amount = amount;
+        const r = (await record(s, s.a.workspaceId))!;
+        await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, claim: "e".repeat(32) }), s.a.workspaceId]);
+      }
+    };
+  };
+
+  it("MAJOR: the scheduled write lost (a competing claim): no answer, never scheduled; the settling schedules it after its check", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    competing(s);
+    const c = await confirm(s, p.json.token);
+    expect(c.json.outcome).toBeUndefined();
+    expect(c.json.error).toBe("plan_change_no_answer");
+    expect((await record(s, s.a.workspaceId))!.state).toBe("down_scheduling");
+    s.tick(6 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!).toMatchObject({ state: "down_scheduled", dayChecked: 1 });
+  });
+
+  it("MAJOR: and when the settling's check then differs, the move is refused: nothing was ever promised", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    competing(s);
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_no_answer");
+    s.tick(6 * MIN);
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview") {
+        s.stripe.hook = null;
+        (answer.body as Json).lines.data[0].amount = 3700;
+      }
+    };
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.state).toBe("down_refused");
+    expect(subOf(s).schedule).toBeNull();
+  });
+
+  it("1: less than 2 hours before the day: no Personal offered, no preview, an older preview's confirmation schedules nothing; an unchecked claim released from an hour before", async () => {
+    const s = await site();
+    const end = Math.floor(s.deps.now() / 1000) + 2 * 3600 + 5 * 60;
+    await essentials(s, { end, plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    expect(p.status).toBe(200);
+    s.tick(10 * MIN);
+    expect((await state(s)).json).not.toHaveProperty("change_plan");
+    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_not_offered");
+    expect(subOf(s).schedule).toBeNull();
+    // An unchecked claim made earlier: released from an hour before the day, the hour since its claim not passed.
+    const t = await site();
+    const end2 = Math.floor(t.deps.now() / 1000) + 2 * 3600 + 60;
+    await essentials(t, { end: end2, plan: "monthly" });
+    const q = await previewFor(t, "personal");
+    t.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(t, q.json.token);
+    t.tick(62 * MIN);
+    await billingSweep(t.deps, { removal: false });
+    expect((await record(t, t.a.workspaceId))!.state).toBe("down_failed");
+  });
+
+  it("2: the day on an unchecked claim is stuck from 'unchecked': the general stuck line on the card", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    s.stripe.applyScheduleOn(A.subscription);
+    s.tick(6 * MIN);
+    await updated(s);
+    expect((await record(s, s.a.workspaceId))!.stuckFrom).toBe("unchecked");
+    expect((await state(s)).json.plan_change_held).toBe(true);
+  });
+
+  it("3: the true worst confirmation (the preview refused): metered and pinned", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview" && Object.keys(Object.fromEntries(call.form!)).length === 1) {
+        s.stripe.hook = null;
+        answer.status = 403;
+        answer.body = { error: { type: "invalid_request_error" } };
+      }
+    };
+    budgetSeen.clear();
+    expect((await confirm(s, p.json.token)).status).toBe(502);
+    // The worst confirmation: the preview refused, its refused row, the release (and its read), the write: 15 calls.
+    expect(budgetSeen.get("POST /api/v1/billing/plan-change")).toBe(15);
   });
 });

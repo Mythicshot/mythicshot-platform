@@ -381,13 +381,15 @@ export const PLAN_CHANGE_SAID = {
   paidTaken: "A payment was taken for this change, so nothing was cleared. Refund or credit it in Stripe, then run this again with --paid-handled.",
   downFlags: (r: DownRecord): string => {
     // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 10: where a stuck mark came from)
-    const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
+    const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing", unchecked: "" } as const;
     // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 9: "foreign (a schedule made or edited in
     // Stripe is on the subscription)")
     // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 2 m1: "reshaped (edited in Stripe around the move's
     // moment; the site never releases it)" and, for a foreign or reshaped record, "attached (a schedule is still on the
     // subscription after the move)")
-    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? (r.stuckFrom === "foreign" || r.reshaped === 1 ? "attached (a schedule is still on the subscription after the move)" : "attached (the site's schedule is still on the subscription after the move)") : null, r.reshaped === 1 ? "reshaped (edited in Stripe around the move's moment; the site never releases it)" : null].filter((x) => x !== null);
+    // Approved wording (Ember for Alex, 11 Dec 2026) (sandbox fixes rework 3 item 2: "unchecked (the plan changed on the
+    // day without the amount check; compare the day's invoice with the price shown)")
+    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined || r.stuckFrom === "unchecked" ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.stuckFrom === "unchecked" ? "unchecked (the plan changed on the day without the amount check; compare the day's invoice with the price shown)" : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? (r.stuckFrom === "foreign" || r.reshaped === 1 ? "attached (a schedule is still on the subscription after the move)" : "attached (the site's schedule is still on the subscription after the move)") : null, r.reshaped === 1 ? "reshaped (edited in Stripe around the move's moment; the site never releases it)" : null].filter((x) => x !== null);
     return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
   },
 } as const;

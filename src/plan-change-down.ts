@@ -25,7 +25,7 @@ import { auditStatement } from "./audit.ts";
 import { closing, deletingAccount, refused, stripeUnavailable, subscriptionOf, type Subscription } from "./billing.ts";
 import { PERSONAL_BYTES, type BillingRow, type PriceList } from "./billing-rules.ts";
 import { allowanceOf } from "./billing-rules.ts";
-import { DOWN_CLAIM_STALE_MS, DOWN_DECIDED_STATES, checkDay, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
+import { DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_DECIDED_STATES, checkDay, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { formatBytes, usageOf } from "./usage.ts";
 
@@ -237,6 +237,8 @@ export async function downPreview(deps: Deps, kit: Kit, ws: string, row: Billing
     return kit.notOffered();
   }
   if (!downChangeable(s, row, s.price) || s.price === personal.id) return kit.notOffered();
+  // Not this close to the day (sandbox fixes rework 3 item 1).
+  if (s.periodEnd! - deps.now() < DOWN_CLOSE_MS) return kit.notOffered();
   const usage = await usageOf(deps, ws);
   if ((await writeDown(deps, ws, text, base)) === "lost") return kit.busy();
   // The allowance after the move, by the storage rule (an allowance of the workspace's own, or an exempt one, is kept):
@@ -301,6 +303,8 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
     if (r === "stale" || (rec.first ?? 0) <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
   } else if (rec.at <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
   if (row.subscription !== rec.sub || row.plan !== rec.plan_was) return kit.notOffered();
+  // An older preview confirmed this close to the day schedules nothing (sandbox fixes rework 3 item 1).
+  if (!again && rec.ends - now < DOWN_CLOSE_MS) return kit.notOffered();
   const claimed: DownRecord = downNext(rec, { state: "down_scheduling", claim: downNonce(), claimed: now, first: rec.first ?? now });
   try {
     await deps.db.batch([
@@ -313,9 +317,9 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   }
   let held = JSON.stringify(claimed);
   let cur = claimed;
-  const finish = async (state: DownRecord["state"], outcome: DownOutcome, more: Partial<DownRecord> = {}) => {
-    await writeDown(deps, ws, held, downNext(cur, { ...more, state }), [downOutcomeRow(deps, ws, userId, rec, outcome)]).catch(() => "lost");
-  };
+  // True when the write landed (sandbox fixes rework 3): an answer that asserts a state is given only then.
+  const finish = async (state: DownRecord["state"], outcome: DownOutcome, more: Partial<DownRecord> = {}): Promise<boolean> =>
+    (await writeDown(deps, ws, held, downNext(cur, { ...more, state }), [downOutcomeRow(deps, ws, userId, rec, outcome)]).catch(() => "lost" as const)) === "ok";
   // Scheduled only once the day's amount matched the Personal price shown (sandbox fixes rework 1 M1): another amount
   // releases the schedule and answers that the amount changed; no definite answer leaves the claim for a resend or the
   // settling, which runs the same check.
@@ -328,7 +332,8 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
       await refused(deps, "plan_change_day", `status_${day.refused}`, ws);
       return releaseAnd(id, "down_failed", "stripe_refused", stripeUnavailable);
     }
-    await finish("down_scheduled", "scheduled", { dayChecked: 1 });
+    // "Scheduled" only when that write landed; else no answer, and the resend or the settling finishes it.
+    if (!(await finish("down_scheduled", "scheduled", { dayChecked: 1 }))) return lost();
     return scheduledAnswer();
   };
   // No definite answer: the claim stays (down_scheduling, with the schedule's id if known); sent again, or settled.
