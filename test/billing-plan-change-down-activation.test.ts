@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { billingSweep } from "../src/billing-sweep.ts";
 import { OPEN_CHANGES_SQL, settleAfterNotice } from "../src/plan-change-rules.ts";
+import { billingPricesCheck } from "../src/monitor-checks.ts";
+import type { CheckContext } from "../src/monitor.ts";
 import { type Json } from "./bundle.ts";
 import { MONTHLY_PRICE } from "./plan-change-world.ts";
 import { A, DAY, audits, confirm, previewFor, record, site, state, updated, type Site } from "./plan-change-world.ts";
@@ -67,8 +69,9 @@ describe("R3, R5, money 4", () => {
     (schedOf(s)!.phases as Json[])[1]!.items = [{ price: MONTHLY_PRICE, quantity: 1 }];
     s.tick(DAY + MIN);
     await billingSweep(s.deps, { removal: false });
+    // Never the `foreign` mark of "another schedule"; since activation rework 2 (M-A) it is reshaped and held at once.
     const r = (await record(s, s.a.workspaceId))!;
-    expect([r.stuckFrom, r.foreign]).toEqual([undefined, undefined]);
+    expect([r.foreign, r.reshaped, r.stuckFrom]).toEqual([undefined, 1, "foreign"]);
   });
 
   it("R5: a schedule edited in Stripe: the card says it is being checked; the site never releases it, not at the changeover, not when cancelling", async () => {
@@ -279,5 +282,69 @@ describe("activation rework 1: the schedule made or edited in Stripe", () => {
     s.tick(DAY);
     await billingSweep(s.deps, { removal: false });
     expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", expect.objectContaining({ outcome: "schedule_restored" })]);
+  });
+});
+
+describe("activation rework 2: a schedule reshaped around the move's moment", () => {
+  /** A move a day away, its schedule edited in Stripe (a third phase), found by the sweep just past its moment. */
+  async function reshaped(s: Site) {
+    await soon(s);
+    (schedOf(s)!.phases as Json[]).push({ start_date: 1, end_date: 2, items: [{ price: MONTHLY_PRICE, quantity: 1 }] });
+    s.tick(DAY + MIN);
+    await billingSweep(s.deps, { removal: false });
+  }
+
+  it("M-A: marked reshaped and at once stuck from foreign: mailed, said being checked, never dropped; through the changeover still stuck, attached, nothing released", async () => {
+    const s = await site();
+    await reshaped(s);
+    let r = (await record(s, s.a.workspaceId))!;
+    expect([r.reshaped, r.stuck, r.stuckFrom]).toEqual([1, 1, "foreign"]);
+    const mailed = async () => (await billingPricesCheck.run({ deps: s.deps, now: s.deps.now(), billing: true } as unknown as CheckContext)).key;
+    expect(await mailed()).toContain(`plan_change:${s.a.workspaceId}`);
+    let st = (await state(s)).json;
+    expect([st.plan_change_checking, st.plan_change_dropped, st.plan_change_held, st.scheduled_change]).toEqual([true, undefined, undefined, undefined]);
+    s.stripe.applyScheduleOn(A.subscription);
+    await updated(s);
+    r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.stuck, r.attached, r.reshaped]).toEqual(["down_done", 1, 1, 1]);
+    expect(releases(s)).toEqual([]);
+    expect(await mailed()).toContain(`plan_change:${s.a.workspaceId}`);
+    st = (await state(s)).json;
+    expect([st.plan_change_checking, st.plan_change_dropped, st.plan_change_held]).toEqual([true, undefined, undefined]);
+  });
+
+  it("m2: the edit reverted before the changeover ends both the stuck mark and reshaped", async () => {
+    const s = await site();
+    await reshaped(s);
+    (schedOf(s)!.phases as Json[]).pop();
+    s.tick(MIN);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.stuck, r.reshaped]).toEqual([undefined, undefined]);
+  });
+
+  it("m3: not written while another settler's claim is fresh", async () => {
+    const s = await site();
+    await soon(s);
+    (schedOf(s)!.phases as Json[]).push({ start_date: 1, end_date: 2, items: [{ price: MONTHLY_PRICE, quantity: 1 }] });
+    s.tick(DAY + MIN);
+    const r = (await record(s, s.a.workspaceId))!;
+    await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, settling: 1, claimed: s.deps.now(), claim: "f".repeat(32) }), s.a.workspaceId]);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.reshaped).toBeUndefined();
+  });
+
+  it("m4: another schedule still on the subscription: gone and foreign, never said dropped", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    const ours = s.stripe.subscriptions.get(A.subscription)!.schedule as string;
+    s.stripe.schedules.get(ours)!.status = "released";
+    s.stripe.subscriptions.get(A.subscription)!.schedule = "sub_sched_1Operatoreeeeeee";
+    s.stripe.schedules.set("sub_sched_1Operatoreeeeeee", { id: "sub_sched_1Operatoreeeeeee", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
+    await updated(s);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.foreign, r.dropped]).toEqual(["down_gone", 1, undefined]);
+    expect((await state(s)).json).not.toHaveProperty("plan_change_dropped");
   });
 });

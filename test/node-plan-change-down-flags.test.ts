@@ -3,12 +3,13 @@
 // otherwise it refuses and the record and its flag stay. Fake Stripe only.
 import { describe, expect, it } from "vitest";
 import { PLAN_CHANGE_SAID, planChangeCommand } from "../src/node/admin.ts";
-import { record } from "./plan-change-world.ts";
+import { A, record, updated } from "./plan-change-world.ts";
 import { FLAG, base, type Base } from "./plan-change-down-flags-world.ts";
 
 /** What clear does on each base: "cleared", or the refusal while Stripe still holds the schedule. */
 const EXPECTED: Record<Base, "cleared" | "held" | "attached"> = {
   scheduled_stuck_foreign: "held",
+  scheduled_reshaped: "held",
   done_stuck_foreign_attached: "attached",
   gone_stuck_foreign_attached: "held",
   scheduled_stuck_undo: "held",
@@ -38,4 +39,26 @@ describe("each base × plan-change clear", () => {
       }
     });
   }
+});
+
+describe("activation rework 2: a reshaped move after the changeover, released in Stripe by the operator, then cleared; and the flags line", () => {
+  it("refused while attached, cleared once released; show says reshaped and an attached schedule with no promise of a retry", async () => {
+    const s = await base("scheduled_reshaped");
+    s.stripe.applyScheduleOn(A.subscription);
+    await updated(s);
+    const lines: string[] = [];
+    const out = (l: string) => lines.push(l);
+    const opts = { now: () => s.deps.now(), makeStripe: () => s.stripe };
+    await planChangeCommand({ kind: "plan-change", action: "show", workspaceId: s.a.workspaceId }, s.deps, out, opts);
+    expect(lines.at(-1)).toContain("reshaped (edited in Stripe around the move's moment; the site never releases it)");
+    expect(lines.at(-1)).toContain("attached (a schedule is still on the subscription after the move)");
+    lines.length = 0;
+    expect(await planChangeCommand({ kind: "plan-change", action: "clear", workspaceId: s.a.workspaceId }, s.deps, out, opts)).toBe(1);
+    expect(lines).toEqual([PLAN_CHANGE_SAID.attachedHeld]);
+    const id = s.stripe.subscriptions.get(A.subscription)!.schedule as string;
+    s.stripe.schedules.get(id)!.status = "released";
+    s.stripe.subscriptions.get(A.subscription)!.schedule = null;
+    expect(await planChangeCommand({ kind: "plan-change", action: "clear", workspaceId: s.a.workspaceId }, s.deps, out, opts)).toBe(0);
+    expect(await record(s, s.a.workspaceId)).toBeNull();
+  });
 });

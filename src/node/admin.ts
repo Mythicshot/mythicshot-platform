@@ -384,7 +384,10 @@ export const PLAN_CHANGE_SAID = {
     const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
     // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 9: "foreign (a schedule made or edited in
     // Stripe is on the subscription)")
-    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 2 m1: "reshaped (edited in Stripe around the move's
+    // moment; the site never releases it)" and, for a foreign or reshaped record, "attached (a schedule is still on the
+    // subscription after the move)")
+    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? (r.stuckFrom === "foreign" || r.reshaped === 1 ? "attached (a schedule is still on the subscription after the move)" : "attached (the site's schedule is still on the subscription after the move)") : null, r.reshaped === 1 ? "reshaped (edited in Stripe around the move's moment; the site never releases it)" : null].filter((x) => x !== null);
     return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
   },
 } as const;

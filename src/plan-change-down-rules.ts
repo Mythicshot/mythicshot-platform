@@ -81,7 +81,7 @@ export type DownOutcome = (typeof DOWN_OUTCOMES)[number];
 /** The flags a later write carries forward unless it ends them by name (rework 3 item 0). */
 const CARRIED = ["stuck", "attached", "dropped", "reshaped"] as const;
 /** Why a writer ends a flag: the only ways each one ends. */
-export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never; reshaped?: never };
+export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never; reshaped?: "reverted" };
 
 /**
  * The one way a down record's next text is made (rework 3 item 0): `patch` over `cur`, with stuck, attached and dropped
@@ -311,7 +311,9 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
   const settledEnds: DownEnds = rec.stuckFrom === "unsure" ? { stuck: "settled" } : {};
   const decide = async (state: DownState, outcome: DownOutcome, more: Partial<DownRecord> = {}, ends: DownEnds = settledEnds) => {
     // Never said dropped for a schedule made or edited in Stripe: it is being checked (activation rework 1 M1).
-    const dropped = byStripe && shownBefore && rec.stuckFrom !== "foreign" && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
+    // Nor while Stripe still names another schedule on the subscription (activation rework 2 m4).
+    const another = facts !== null && facts.schedule !== null && facts.schedule !== rec.schedule;
+    const dropped = byStripe && shownBefore && rec.stuckFrom !== "foreign" && !another && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
     // A definite answer: failSince removed (rework 4 M1).
     return (await put(downNext(cur, { ...dropped, ...more, state, checked: now, failSince: undefined }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome)])) ? "settled" : "unknown";
   };
@@ -413,13 +415,16 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       // looked at again, never foreign (round 5 R3).
       // Marked reshaped, so the changeover never releases it (activation rework 1 item 3).
       if (sch !== "gone" && sch.status === "active" && !sch.isTheMove && (now >= rec.ends || sch.current === "personal")) {
-        if (rec.reshaped !== 1) await put(downNext(cur, { reshaped: 1 }));
-        return unsure();
+        // At once stuck from foreign too, so it is mailed and said being checked before and after the changeover
+        // (activation rework 2 M-A); never while another settler's claim is fresh (m3).
+        if (rec.reshaped !== 1 && !busy(cur)) await put(downNext(cur, { reshaped: 1, ...(rec.stuck === 1 ? {} : { stuck: 1 as const, stuckFrom: "foreign" as const }), checked: now }));
+        return rec.reshaped === 1 ? unsure() : "none";
       }
       // The edit reverted in Stripe: the stuck mark ends (named), and the undo is back (round 5, money 4).
       if (sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.stuckFrom === "foreign") {
         if (!(await claim())) return "none";
-        await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted" }), [downOutcomeRow(deps, workspaceId, by, rec, "schedule_restored")]);
+        // reshaped ends with it, only here, before the changeover (activation rework 2 m2).
+        await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted", ...(rec.reshaped === 1 ? { reshaped: "reverted" as const } : {}) }), [downOutcomeRow(deps, workspaceId, by, rec, "schedule_restored")]);
         return "settled";
       }
       if (sch !== "gone" && sch.status === "active" && !sch.isTheMove) {
