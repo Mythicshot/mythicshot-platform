@@ -164,6 +164,32 @@ describe("plan-change", () => {
     }
   });
 
+  it("rework 3: show prints the credit used; a paid own invoice needs --paid-handled; clear on a done move still attached checks Stripe", async () => {
+    const paid = await site("paid_unapplied", { invoice: "in_1Changeaaaaaaaaaaaaaaa", charged: 0, creditUsed: 5200 });
+    try {
+      expect((await run(paid, ["plan-change", "show", paid.ws])).lines.join("\n")).toContain(" Credit used: 5200 usd.");
+    } finally {
+      paid.db.close();
+    }
+    const own = await site("void_due", { invoice: "in_1Changeaaaaaaaaaaaaaaa" });
+    try {
+      own.stripe.invoices.set("in_1Changeaaaaaaaaaaaaaaa", { id: "in_1Changeaaaaaaaaaaaaaaa", object: "invoice", status: "paid", amount_paid: 5200, total: 5200 });
+      expect(await run(own, ["plan-change", "clear", own.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.paidTaken] });
+      expect((await run(own, ["plan-change", "clear", own.ws, "--paid-handled"])).code).toBe(0);
+    } finally {
+      own.db.close();
+    }
+    const done = { v: 1, kind: "down", token: "b".repeat(32), state: "down_done", plan_was: "yearly", sub: "sub_A", customer: "cus_A", from: "price_FAKE_YEARLY", to: "price_FAKE_PERSONAL", ends: NOW - 86_400_000, amount: 3600, cur: "usd", at: NOW - 200 * 86_400_000, schedule: "sub_sched_1Aaaaaaaaaaaaaaa", attached: 1 };
+    const att = await site("unknown");
+    try {
+      await att.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(done), att.ws]);
+      att.stripe.subscriptions.get("sub_A")!.schedule = done.schedule;
+      expect(await run(att, ["plan-change", "clear", att.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.scheduleHeld] });
+    } finally {
+      att.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

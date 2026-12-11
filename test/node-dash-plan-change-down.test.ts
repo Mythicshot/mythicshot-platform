@@ -124,11 +124,11 @@ describe("the box, moving down", () => {
     return p;
   }
 
-  it("the confirmation step writes its days in the viewer's own time, one day for all three as the mockup has it", async () => {
+  it("the confirmation step writes its days in the viewer's own time (the undo's a day before the move: rework 3 item 20)", async () => {
     const p = await toConfirm({ status: 200, json: { outcome: "scheduled", plan: "personal", at: ENDS } });
     const lines = p.$("pc-lines")!.all().filter((e) => e.tagName === "dd").map((e) => e.textContent);
     expect(lines[0]).toBe("19 January 2027");
-    expect(p.text("pc-foot")).toBe("Nothing is sent back for the time already paid. You can undo this until 19 January 2027.");
+    expect(p.text("pc-foot")).toBe("Nothing is sent back for the time already paid. You can undo this until 18 January 2027.");
     expect(p.text("pc-go")).toBe("Change on 19 January 2027");
     p.$("pc-go")!.click();
     await p.settle();
@@ -183,13 +183,13 @@ describe("rework round 2: the days (P3)", () => {
 
   it("Los Angeles: the evening before the UTC day, the same day in all places, the card's Next payment row included", async () => {
     const d = await days("America/Los_Angeles", ENDS);
-    expect([d.keep, d.until, d.go, d.card]).toEqual(["19 January 2027", "19 January 2027", "19 January 2027", "19 January 2027"]);
+    expect([d.keep, d.until, d.go, d.card]).toEqual(["19 January 2027", "18 January 2027", "19 January 2027", "19 January 2027"]);
     expect(d.next).toContain("19 January 2027");
   });
 
   it("UTC+13: the same UTC moment is already the 20th", async () => {
     const d = await days("Etc/GMT-13", ENDS);
-    expect([d.keep, d.until, d.go, d.card]).toEqual(["20 January 2027", "20 January 2027", "20 January 2027", "20 January 2027"]);
+    expect([d.keep, d.until, d.go, d.card]).toEqual(["20 January 2027", "19 January 2027", "20 January 2027", "20 January 2027"]);
   });
 
   it("exactly at local midnight: the change is on the 20th, the undo until the 19th", async () => {
@@ -199,7 +199,7 @@ describe("rework round 2: the days (P3)", () => {
 
   it("a day the clocks change: 03:00 on 14 March is that day; its midnight the day before for the undo", async () => {
     const at3 = await days("America/Los_Angeles", Date.UTC(2027, 2, 14, 10));
-    expect([at3.keep, at3.until, at3.go]).toEqual(["14 March 2027", "14 March 2027", "14 March 2027"]);
+    expect([at3.keep, at3.until, at3.go]).toEqual(["14 March 2027", "13 March 2027", "14 March 2027"]);
     const atMidnight = await days("America/Los_Angeles", Date.UTC(2027, 2, 14, 8));
     expect([atMidnight.keep, atMidnight.until]).toEqual(["14 March 2027", "13 March 2027"]);
   });
@@ -211,7 +211,7 @@ describe("rework round 2: the undo's refusals (P2), P4 and P5", () => {
     plan_change_not_scheduled: "No move to Mythicshot Personal is scheduled any more. Your plan stays as it is.",
     plan_change_undo_unavailable: "We could not undo this here. We have been told and are looking into it.",
     plan_change_no_answer: "Stripe did not answer in time. Press the button again.",
-    plan_change_busy: "Stripe did not answer in time. Press the button again.",
+    plan_change_busy: "This is already being changed. Try again in a minute.",
   };
   for (const [error, said] of Object.entries(LINES)) {
     it(`${error}: its own line on the card, shown and focused`, async () => {
@@ -248,11 +248,11 @@ describe("rework round 2: the undo's refusals (P2), P4 and P5", () => {
   });
 });
 
-async function toConfirmOutside(after: Answer, later: Answer) {
+async function toConfirmOutside(after: Answer, later: Answer, ends = ENDS) {
   let gets = 0;
   const p = page((r) => {
     if (r.method === "GET") return gets++ === 0 ? { status: 200, json: essentials({ change_plan: ["personal"] }) } : later;
-    if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: PREVIEW };
+    if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: { ...PREVIEW, ends } };
     return after;
   });
   await p.settle();
@@ -262,3 +262,81 @@ async function toConfirmOutside(after: Answer, later: Answer) {
   await p.settle();
   return p;
 }
+
+describe("rework round 3: the page", () => {
+  async function untilIn(tz: string, ends: number) {
+    process.env.TZ = tz;
+    try {
+      const p = await toConfirmOutside({ status: 200, json: { outcome: "scheduled", plan: "personal", at: ends } }, { status: 200, json: scheduledState() }, ends);
+      return { until: p.text("pc-foot")!.replace("Nothing is sent back for the time already paid. You can undo this until ", "").replace(/\.$/, ""), go: p.text("pc-go")!.replace("Change on ", "") };
+    } finally {
+      process.env.TZ = "America/Los_Angeles";
+    }
+  }
+
+  it("20: the undo's day is the viewer's day of a day before the move (Los Angeles, UTC+13), today with less than a day left, and the DST day", async () => {
+    expect(await untilIn("America/Los_Angeles", ENDS)).toEqual({ until: "18 January 2027", go: "19 January 2027" });
+    expect(await untilIn("Etc/GMT-13", ENDS)).toEqual({ until: "19 January 2027", go: "20 January 2027" });
+    // 00:30 local on 20 January in Los Angeles: a day before is 00:30 on the 19th.
+    expect(await untilIn("America/Los_Angeles", Date.UTC(2027, 0, 20, 8, 30))).toEqual({ until: "19 January 2027", go: "20 January 2027" });
+    // Three hours away: today.
+    expect(await untilIn("America/Los_Angeles", NOW + 3 * 3_600_000)).toEqual({ until: "10 December 2026", go: "10 December 2026" });
+    // The DST day in Los Angeles: 03:00 on 14 March; a day before is 02:00 on the 13th.
+    expect(await untilIn("America/Los_Angeles", Date.UTC(2027, 2, 14, 10))).toEqual({ until: "13 March 2027", go: "14 March 2027" });
+  });
+
+  it("13 and 22: not offered says the failure on the card for an Essentials subscriber; for Personal, the plan now if it changed", async () => {
+    let gets = 0;
+    const p = page((r) => {
+      if (r.method === "GET") return { status: 200, json: essentials({ change_plan: ["personal"] }) };
+      return { status: 409, json: { error: "plan_change_not_offered" } };
+    });
+    await p.settle();
+    p.$("bc-change")!.click();
+    (p.doc.root.all().find((e) => e.tagName === "input" && e.value === "personal") as FakeElement).click();
+    p.$("pc-next")!.click();
+    await p.settle();
+    const shown = p.doc.root.all().find((e) => e.getAttribute("role") === "status" && !e.hidden && e.textContent === "Something went wrong. Try again in a moment.");
+    expect(shown).toBeDefined();
+    expect(p.doc.activeElement).toBe(shown);
+    const q = page((r) => {
+      if (r.method === "GET") return { status: 200, json: gets++ === 0 ? { state: "subscribed", plan: "Mythicshot Personal", interval: "year", price: "$36 a year", next_payment_at: ENDS, allowance_bytes: 1024 ** 3, used_bytes: 0, change_plan: ["yearly", "monthly"] } : essentials() };
+      return { status: 409, json: { error: "plan_change_not_offered" } };
+    });
+    await q.settle();
+    q.$("bc-change")!.click();
+    (q.doc.root.all().find((e) => e.tagName === "input" && e.value === "yearly") as FakeElement).click();
+    q.$("pc-next")!.click();
+    await q.settle();
+    expect(q.doc.root.all().some((e) => e.textContent === "Your plan is now Mythicshot Essentials, yearly.")).toBe(true);
+  });
+
+  it("15: held lines: after an undo refused, under the scheduled line; for a stuck claim, step 2's line", async () => {
+    const p = page(() => ({ status: 200, json: essentials({ scheduled_change: { plan: "Mythicshot Personal", at: ENDS, undo: false, held: true } }) }));
+    await p.settle();
+    expect(p.text("bc-held")).toBe("We could not undo this here. We have been told and are looking into it.");
+    const q = page(() => ({ status: 200, json: essentials({ plan_change_held: true }) }));
+    await q.settle();
+    expect(q.doc.root.all().some((e) => e.textContent === "Your last attempt to change plan is still being sorted out. We have been told and are looking into it.")).toBe(true);
+  });
+
+  it("16: the not-scheduled line takes the dropped hint's place", async () => {
+    let n = 0;
+    const p = page((r) => {
+      if (r.method === "GET") return { status: 200, json: n++ === 0 ? scheduledState() : essentials({ plan_change_dropped: true, change_plan: ["personal"] }) };
+      return { status: 409, json: { error: "plan_change_not_scheduled" } };
+    });
+    await p.settle();
+    p.$("bc-undo")!.click();
+    await p.settle();
+    expect(p.doc.root.all().some((e) => !e.hidden && e.textContent === "No move to Mythicshot Personal is scheduled any more. Your plan stays as it is.")).toBe(true);
+    expect(p.$("bc-dropped")).toBeNull();
+  });
+
+  it("18: the fallback after scheduling writes the Next payment row in the same local day", async () => {
+    const p = await toConfirmOutside({ status: 200, json: { outcome: "scheduled", plan: "personal", at: ENDS } }, "network");
+    p.$("pc-go")!.click();
+    await p.settle();
+    expect(p.text("bc-next")).toBe("19 January 2027");
+  });
+});

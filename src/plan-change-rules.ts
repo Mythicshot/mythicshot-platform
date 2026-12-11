@@ -16,7 +16,7 @@ import { auditStatement } from "./audit.ts";
 import { plansOnSale, type BillingRow, type Plan, type PriceList, type Standing } from "./billing-rules.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { SWEEP_ACTOR } from "./removal-rules.ts";
-import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, downOf, settleDown } from "./plan-change-down-rules.ts";
+import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, downOf, needsSql, settleDown } from "./plan-change-down-rules.ts";
 
 /**
  * The most calls a move down's settling makes (rework 2 R3, counted by path): the subscription read, its claim's write,
@@ -375,7 +375,7 @@ export function decidedAs(rec: ChangeRecord, state: ChangeState): ChangeRecord {
  * "gone" (Stripe has no such invoice: it cannot be paid), "paid" (with what was paid, when Stripe says it), or null when
  * Stripe gave no definite answer. At most three calls.
  */
-export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ r: "void" | "gone" | "paid"; paid?: number } | null> {
+export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ r: "void" | "gone" | "paid"; paid?: number; credit?: number } | null> {
   if (deps.stripe === undefined || !INVOICE.test(invoice)) return null;
   try {
     const v = await deps.stripe.call("POST", `/v1/invoices/${invoice}/void`);
@@ -385,7 +385,11 @@ export async function voidChangeInvoice(deps: Deps, invoice: string): Promise<{ 
     if (g.status === 404) return { r: "gone" };
     if (g.status !== 200 || !isObj(g.body) || g.body.id !== invoice) return null;
     if (g.body.status === "void") return { r: "void" };
-    if (g.body.status === "paid") return { r: "paid", ...(typeof g.body.amount_paid === "number" && Number.isSafeInteger(g.body.amount_paid) ? { paid: g.body.amount_paid } : {}) };
+    // What it took, from the card and from credit (rework 3 item 4: takenBy).
+    if (g.body.status === "paid") {
+      const t = takenBy(g.body);
+      return { r: "paid", ...(t?.card === null || t === null ? {} : { paid: t.card }), ...(t === null || t.credit === null || t.credit === 0 ? {} : { credit: t.credit }) };
+    }
     if (g.body.status === "draft") {
       const d = await deps.stripe.call("DELETE", `/v1/invoices/${invoice}`);
       return d.status === 200 || d.status === 404 ? { r: "void" } : null;
@@ -731,7 +735,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
  * Fixed text.
  */
 export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.attached') = 1 OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
-export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.stuck') IS NULL AND json_extract(plan_change, '$.at') < ? AND (json_extract(plan_change, '$.dropped') IS NULL OR coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.at')) < ?)`;
+export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND NOT ${needsSql("plan_change", { retry: true })} AND json_extract(plan_change, '$.at') < ? AND (json_extract(plan_change, '$.dropped') IS NULL OR coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.at')) < ?)`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */
 // Approved wording (Alex, 10 Dec 2026)

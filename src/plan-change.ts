@@ -75,7 +75,7 @@ import {
   type SubFacts,
   type Target,
 } from "./plan-change-rules.ts";
-import { DOWN_OPEN_STATES, downBusy, downOf } from "./plan-change-down-rules.ts";
+import { DOWN_OPEN_STATES, downBusy, downOf, needsPersonOrRetry } from "./plan-change-down-rules.ts";
 import { downConfirm, downPreview, downUndo, type Kit } from "./plan-change-down.ts";
 import { settleAfterNotice } from "./plan-change-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
@@ -661,7 +661,7 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     if (read === "before") return unavailable();
     let text = read.text;
     // A move-down record that waits for a person (stuck) is the operator's alert: never replaced (rework 2 S3).
-    if (downOf(text)?.stuck === 1) return stuck();
+    if (downOf(text) !== null && needsPersonOrRetry(text)) return stuck();
     // A move to Personal scheduled at Stripe (step 3) stands until its day or its undo: no other preview replaces it.
     // Settled first from Stripe's facts (the schedule may have been released or changed in Stripe), then refused if it stands.
     const down = downOf(text);
@@ -694,7 +694,8 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     }
     // An earlier change whose overcharge over the cap waits for a person (merge gate B1) is never replaced by a new
     // preview: its record is the operator's alert until plan-change clear (an Essentials subscriber may now preview).
-    if (recordOf(text)?.overDue !== undefined) return stuck();
+    // Nor any record that needs a person or a retry (the one predicate, rework 3 item 0).
+    if (needsPersonOrRetry(text)) return stuck();
     // Step 3: Essentials to Personal, scheduled for the end of the paid period (src/plan-change-down.ts).
     if (plan === "personal") {
       const prices = await pricesOf(deps);
