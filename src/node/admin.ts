@@ -302,7 +302,7 @@ const usage = (name: string): string[] => [
   "      Remove it, so the subscriber can ask for a new preview: after money taken without the change was put right in Stripe, or a change stuck at Stripe was looked at. Refuses while Stripe still holds the change. Recorded in the audit record.",
   // Approved wording (Ember for Alex, 11 Dec 2026) (the --paid-handled usage line and its description)
   "  plan-change clear <workspace id> --paid-handled",
-  // UNAPPROVED wording (round 5 R6: the description now names an overcharge over the cap)
+  // Approved wording (Ember for Alex, 11 Dec 2026) (round 5 R6: the description naming an overcharge over the cap)
   "      The same, after a payment taken for the change (or an overcharge over the cap) was refunded or credited in Stripe. Recorded in the audit record as handled.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",

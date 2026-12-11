@@ -1138,9 +1138,9 @@ function clientSecret(v: unknown): v is string {
  * the value. One audit row, a billing problem for the admin, so a refused real answer is never
  * only "the payment service did not answer". A failure to record changes nothing.
  */
-export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null): Promise<void> {
+export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null, more: Record<string, string | number> = {}): Promise<void> {
   try {
-    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field } })]);
+    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field, ...more } })]);
   } catch {
     // The answer stays refused either way.
   }
@@ -1740,11 +1740,41 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     }
     if (!isObj(event) || typeof event.type !== "string" || idOf(event.id, "event") === null || !isObj(event.data) || !isObj(event.data.object)) {
       // Signed by Stripe, yet of a shape not taken: noted, so it can be looked at.
-      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data");
+      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data", null, isObj(event) ? noticeKind(event) : {});
       return listenerRefused();
     }
     return handleNotice(deps, event.id as string, event.type, event.data.object);
   });
+}
+
+/**
+ * What kind a signed notice refused for its shape was, for its billing_answer_refused row: its `type`, its top-level
+ * `object` and its `api_version` when present and of the expected shape, and which of the top-level keys data,
+ * related_object and context it has (names only, as has_<key>: 1). Never a value from inside data, never anything
+ * free-form. The audit record takes words only (a letter first, letters, digits and _, at most 40), so each value is
+ * written with '.' and '-' as '_' (the version after "v_", as it starts with a digit), and left out when it does not
+ * fit then.
+ */
+function noticeKind(event: Obj): Record<string, string | number> {
+  const word = (v: string, prefix = "") => {
+    const w = prefix + v.replace(/[.-]/g, "_");
+    return /^[a-z][a-z0-9_]{0,39}$/.test(w) ? w : null;
+  };
+  const out: Record<string, string | number> = {};
+  if (typeof event.type === "string" && /^[a-z0-9_.]{1,80}$/.test(event.type)) {
+    const w = word(event.type);
+    if (w !== null) out.type = w;
+  }
+  if (typeof event.object === "string" && /^[a-z0-9_.]{1,80}$/.test(event.object)) {
+    const w = word(event.object);
+    if (w !== null) out.object = w;
+  }
+  if (typeof event.api_version === "string" && /^[0-9a-z.-]{1,40}$/.test(event.api_version)) {
+    const w = word(event.api_version, "v_");
+    if (w !== null) out.api_version = w;
+  }
+  for (const k of ["data", "related_object", "context"] as const) if (Object.prototype.hasOwnProperty.call(event, k)) out[`has_${k}`] = 1;
+  return out;
 }
 
 // ---- The listener's work ----
