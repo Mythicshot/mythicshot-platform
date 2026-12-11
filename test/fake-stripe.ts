@@ -67,6 +67,7 @@ export const BILLING_ROUTE_KEYS = [
   "GET /dash/billing.js",
   "POST /api/v1/billing/plan-change/preview",
   "POST /api/v1/billing/plan-change",
+  "POST /api/v1/billing/plan-change/undo",
 ] as const;
 
 /** The Admin page's two routes that exist only with billing (src/admin-edit.ts): a plan given for free, and the trial's end. Admin routes: the one 404 for anyone else. */
@@ -181,6 +182,22 @@ export class FakeStripe implements Stripe {
   balanceTransactions: Json[] = [];
   balanceDown = false;
   private balanceByKey = new Map<string, StripeAnswer>();
+  /**
+   * Plan 14 step 3: subscription schedules, strict as Stripe's are said to be. A schedule made from a subscription has
+   * one phase (the current period, its price) and end_behavior release; the subscription names it (`schedule`). An
+   * update must keep the current phase's start and give every phase its items; a phase after the last needs an end
+   * (end_date or iterations). Release detaches it (released) and the subscription goes on as it is. A cancelled
+   * subscription cancels its schedule. Applying the next phase (applyScheduleOn) changes the price.
+   */
+  schedules = new Map<string, Json>();
+  /**
+   * Plan 14 step 3 (rework M3): the schedule calls' idempotency, as Stripe keeps it. Every answer to a keyed request is
+   * saved with what was asked (method, path, form), errors included (Stripe saves a 500 and replays it for the key's 24
+   * hours); the same key again with the same request replays it, with another path or form it is refused (400
+   * idempotency_error). An answer a test changes in its hook is saved as changed; one whose hook throws keeps the answer
+   * the fake made (Stripe acted; the answer was lost on the way).
+   */
+  private savedByKey = new Map<string, { asked: string; answer: StripeAnswer }>();
   /** The invoice list ignores its filters (subscription, customer), to check that the code reads each invoice's own. */
   invoiceListIgnoresFilters = false;
   /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
@@ -193,8 +210,21 @@ export class FakeStripe implements Stripe {
     const call: StripeCall = { method, path, form: form === undefined ? null : form.map(([k, v]) => [k, v] as [string, string]), key };
     this.calls.push(call);
     if (this.down) throw new Error("stripe: unreachable");
+    const keyed = key !== undefined && method === "POST" && path.startsWith("/v1/subscription_schedules");
+    const asked = JSON.stringify([method, path, form ?? []]);
+    if (keyed) {
+      const saved = this.savedByKey.get(key);
+      if (saved !== undefined && saved.asked !== asked) return { status: 400, body: { error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } } };
+      if (saved !== undefined) {
+        const replay = JSON.parse(JSON.stringify(saved.answer)) as StripeAnswer;
+        if (this.hook !== null) await this.hook(call, replay);
+        return replay;
+      }
+    }
     const answer = { ...this.answer(method, path, form, key), date: new Date(this.clock() + this.skewMs).toUTCString() };
+    if (keyed) this.savedByKey.set(key, { asked, answer: JSON.parse(JSON.stringify(answer)) });
     if (this.hook !== null) await this.hook(call, answer);
+    if (keyed) this.savedByKey.set(key, { asked, answer: JSON.parse(JSON.stringify(answer)) });
     return answer;
   }
 
@@ -301,9 +331,15 @@ export class FakeStripe implements Stripe {
       const i = this.invoices.get(parts[3]);
       return i === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: i };
     }
+    if (parts[2] === "subscription_schedules") return this.scheduleCall(method, parts, form ?? [], key);
     if (method === "DELETE" && parts[2] === "subscriptions") {
       const s = this.subscriptions.get(parts[3]);
       if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
+      if (typeof s.schedule === "string") {
+        const sch = this.schedules.get(s.schedule);
+        if (sch !== undefined) sch.status = "canceled";
+        s.schedule = null;
+      }
       s.status = "canceled";
       s.ended_at = s.ended_at ?? 1_800_000_000;
       return { status: 200, body: s };
@@ -340,6 +376,86 @@ export class FakeStripe implements Stripe {
       return c === undefined ? { status: 404, body: { error: { code: "resource_missing" } } } : { status: 200, body: c };
     }
     return { status: 404, body: { error: { code: "resource_missing" } } };
+  }
+
+  /** Plan 14 step 3: the subscription schedule calls (see `schedules`). */
+  private scheduleCall(method: string, parts: string[], form: StripeForm, key?: string): StripeAnswer {
+    const missing = { status: 404, body: { error: { code: "resource_missing" } } };
+    const bad = (message: string) => ({ status: 400, body: { error: { type: "invalid_request_error", message } } });
+    const f = Object.fromEntries(form);
+    const keyed = (answer: StripeAnswer) => answer;
+    void key;
+    if (method === "POST" && parts.length === 3) {
+      const subId = f.from_subscription;
+      if (subId === undefined) return bad("from_subscription is required here");
+      if (Object.keys(f).length !== 1) return bad("You cannot set other parameters with from_subscription");
+      const sub = this.subscriptions.get(subId);
+      if (sub === undefined) return missing;
+      if (typeof sub.schedule === "string") return bad("This subscription is already attached to a schedule");
+      if (sub.status !== "active" && sub.status !== "trialing" && sub.status !== "past_due") return bad("The subscription is not active");
+      this.n += 1;
+      const id = `sub_sched_1Fake${this.n}aaaaaaaaaaaa`;
+      const item = sub.items.data[0];
+      const price = typeof item.price === "string" ? item.price : item.price.id;
+      const end = Number(item.current_period_end);
+      const start = Number(item.current_period_start ?? end - 365 * 86_400);
+      // Phase 0 carries what the subscription has beyond its price (rework 7): discounts, default tax rates, metadata.
+      const carried: Json = {
+        ...(Array.isArray(sub.discounts) ? { discounts: sub.discounts.map((d: unknown) => ({ coupon: null, discount: typeof d === "string" ? d : (d as Json).id, promotion_code: null })) } : {}),
+        ...(Array.isArray(sub.default_tax_rates) ? { default_tax_rates: JSON.parse(JSON.stringify(sub.default_tax_rates)) } : {}),
+        ...(sub.metadata !== undefined && sub.metadata !== null ? { metadata: { ...sub.metadata } } : {}),
+      };
+      const sch: Json = { id, object: "subscription_schedule", created: Math.floor(this.clock() / 1000), status: "active", subscription: subId, customer: sub.customer, end_behavior: "release", current_phase: { start_date: start, end_date: end }, phases: [{ start_date: start, end_date: end, items: [{ price, quantity: 1 }], ...carried }] };
+      this.schedules.set(id, sch);
+      sub.schedule = id;
+      return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });
+    }
+    const sch = this.schedules.get(parts[3]);
+    if (sch === undefined) return missing;
+    if (method === "GET" && parts.length === 4) return { status: 200, body: JSON.parse(JSON.stringify(sch)) };
+    if (method === "POST" && parts.length === 5 && parts[4] === "release") {
+      if (sch.status !== "active" && sch.status !== "not_started") return bad("You cannot release a schedule that is not active");
+      sch.status = "released";
+      sch.released_subscription = sch.subscription;
+      const sub = this.subscriptions.get(sch.subscription);
+      if (sub !== undefined && sub.schedule === sch.id) sub.schedule = null;
+      return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });
+    }
+    if (method === "POST" && parts.length === 4) {
+      if (sch.status !== "active" && sch.status !== "not_started") return bad("You cannot update a schedule that is not active");
+      const phases: Json[] = [];
+      for (let i = 0; f[`phases[${i}][items][0][price]`] !== undefined; i++) {
+        const quantity = f[`phases[${i}][items][0][quantity]`];
+        phases.push({ price: f[`phases[${i}][items][0][price]`], quantity: quantity === undefined ? 1 : Number(quantity), start_date: f[`phases[${i}][start_date]`], end_date: f[`phases[${i}][end_date]`], iterations: f[`phases[${i}][iterations]`], proration_behavior: f[`phases[${i}][proration_behavior]`], billing_cycle_anchor: f[`phases[${i}][billing_cycle_anchor]`] });
+      }
+      const known = new Set(["end_behavior", "proration_behavior"]);
+      for (const k of Object.keys(f)) if (!k.startsWith("phases[") && !known.has(k)) return bad(`Received unknown parameter: ${k}`);
+      if (phases.length === 0) return bad("phases is required");
+      if (Number(phases[0]!.start_date) !== Number(sch.phases[0].start_date)) return bad("You cannot change the start date of the current phase");
+      for (const [i, ph] of phases.entries()) {
+        if (i < phases.length - 1 && ph.end_date === undefined && ph.iterations === undefined) return bad(`phases[${i}] needs an end_date or iterations`);
+        if (i === phases.length - 1 && f.end_behavior !== "cancel" && ph.end_date === undefined && ph.iterations === undefined) return bad(`phases[${i}] needs an end_date or iterations`);
+      }
+      const firstEnd = Number(phases[0]!.end_date ?? 0);
+      sch.end_behavior = f.end_behavior ?? sch.end_behavior;
+      sch.phases = phases.map((ph, i) => {
+        const start = i === 0 ? Number(sch.phases[0].start_date) : firstEnd;
+        const yearly = ph.price === YEARLY_PRICE || ph.price === PERSONAL_PRICE;
+        const end = ph.end_date !== undefined ? Number(ph.end_date) : ph.iterations !== undefined ? start + Number(ph.iterations) * (yearly ? 365 : 31) * 86_400 : null;
+        return { start_date: start, end_date: end, items: [{ price: ph.price, quantity: ph.quantity }], ...(ph.proration_behavior === undefined ? {} : { proration_behavior: ph.proration_behavior }), ...(ph.billing_cycle_anchor === undefined ? {} : { billing_cycle_anchor: ph.billing_cycle_anchor }) };
+      });
+      return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });
+    }
+    return missing;
+  }
+
+  /** Plan 14 step 3: the schedule's next phase begins (the day of the move): the subscription takes its price, and a new period starts. */
+  applyScheduleOn(sub: string): void {
+    const s = this.subscriptions.get(sub)!;
+    const sch = this.schedules.get(s.schedule)!;
+    const next = sch.phases[1];
+    this.applyPrice(s, next.items[0].price);
+    sch.current_phase = { start_date: next.start_date, end_date: next.end_date };
   }
 
   /** Plan 14: a change of a subscription's price, as Stripe makes it with pending_if_incomplete (see `change`). */
@@ -442,6 +558,7 @@ export class FakeStripe implements Stripe {
       pending_update: null,
       default_payment_method: null,
       // With `price` (0.1.76) the item names its price, as Stripe's does: an object (or its id, to check both are read).
+      schedule: null,
       items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: priceObject(more.price) }) }] },
     });
   }

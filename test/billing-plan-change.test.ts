@@ -148,7 +148,8 @@ describe("confirming", () => {
     const credit = await send(s.deps, "GET", CREDIT_LINE_PATH, { headers: s.sa.headers });
     expect(credit.json).toMatchObject({ may_hide: true, locked: null });
     expect((await state(s)).json).toMatchObject({ state: "subscribed", plan: PLAN_NAME, interval: "year", price: "$70 a year", allowance_bytes: PLAN_BYTES });
-    expect((await state(s)).json).not.toHaveProperty("change_plan");
+    // Now an Essentials subscriber, it may move down to Personal (Plan 14 step 3), and to nothing else.
+    expect((await state(s)).json.change_plan).toEqual(["personal"]);
     expect(await audits(s, s.a.workspaceId)).toEqual([
       ["plan_change_requested", { plan: "yearly", plan_was: "personal", amount: 5200, currency: "usd" }],
       ["plan_change_outcome", { outcome: "changed", plan: "yearly", plan_was: "personal" }],

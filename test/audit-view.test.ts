@@ -713,6 +713,8 @@ describe("rework round 1: the edits' rows and refusals", () => {
       ...each(["plan_change_requested", "plan_change_outcome"], "account", null, "account", null, false, null),
       ["plan_change_outcome", "none", null, "provider", null, false, null],
       ["plan_change_outcome", "server", "billing_sweep", "server", null, false, null],
+      // Plan 14 step 3: the account that undid its scheduled move to Personal.
+      ["plan_change_undone", "account", null, "account", null, false, null],
       // The operator's plan-change clear: an admin action, under the server's id, by cli.
       ["plan_change_cleared", "server", "cli", "server", null, true, null],
       // A notice from the payment provider.

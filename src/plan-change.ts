@@ -75,6 +75,9 @@ import {
   type SubFacts,
   type Target,
 } from "./plan-change-rules.ts";
+import { DOWN_OPEN_STATES, downBusy, downOf, needsPersonOrRetry } from "./plan-change-down-rules.ts";
+import { downConfirm, downPreview, downUndo, type Kit } from "./plan-change-down.ts";
+import { settleAfterNotice } from "./plan-change-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
@@ -99,7 +102,8 @@ export const CONFIRMED = {
 export const UNCONFIRMED = {
   // UNCONFIRMED in the sandbox: the monthly change with a pinned proration date and no anchor (the preview takes it).
   // Refused (400): stripe_refused, nothing changed. Ignored: the charge could differ by the moments between the second
-  // preview and the change, detected and recorded (the monthly move is never credited by itself). Safe.
+  // preview and the change, detected and recorded, and credited up to CREDIT_CAP as the yearly move is (rework round 4,
+  // F7; over the cap, mailed to the operator). Safe.
   monthlyProration: "proration_date",
   // UNCONFIRMED in the sandbox: whether a refused card answers 200 with a pending update or 402. Both are handled: the
   // change's open invoice voided, or every open invoice of the change found and voided. Safe.
@@ -118,6 +122,8 @@ export const UNCONFIRMED = {
 export const PLAN_CHANGE_PATHS = {
   preview: "/api/v1/billing/plan-change/preview",
   confirm: "/api/v1/billing/plan-change",
+  /** Plan 14 step 3: "Keep my current plan", the undo of a scheduled move to Personal (src/plan-change-down.ts). */
+  undo: "/api/v1/billing/plan-change/undo",
 } as const;
 
 /** How long a preview may be confirmed, and a lost answer sent again: older ones are asked again. */
@@ -506,6 +512,9 @@ function stuck(): Response {
 function noAnswer(): Response {
   return apiError(502, "plan_change_no_answer", "Stripe's answer to the change did not come; send the same confirmation again, it is never made twice");
 }
+function scheduledAlready(): Response {
+  return apiError(409, "plan_change_scheduled", "a move to Mythicshot Personal is scheduled for this workspace; undo it first");
+}
 function paymentProcessing(): Response {
   return apiError(409, "payment_processing", "an earlier plan change's payment is still being processed at Stripe");
 }
@@ -540,9 +549,10 @@ async function standingFor(deps: Deps, workspaceId: string, userId: string): Pro
   return t;
 }
 
-/** Whether a subscription read now is still the one a change may be made on: the record's own, active, of the price changed from, with no pending update or cancellation. */
+/** Whether a subscription read now is still the one a change may be made on: the record's own, active, of the price changed from, with no pending update, schedule or cancellation. */
 function stillChangeable(c: Changeable, row: BillingRow, from: string, item: string | null): boolean {
-  return c.sub.customer === row.customer && c.sub.id === row.subscription && c.sub.status === "active" && c.sub.price === from && !c.pending && c.sub.cancelAt === null && c.sub.cancelAtPeriodEnd === 0 && (item === null || c.item === item);
+  // A subscription schedule (step 3's move down, or one made in Stripe) would run into the change: none may be attached.
+  return c.sub.customer === row.customer && c.sub.id === row.subscription && c.sub.status === "active" && c.sub.price === from && !c.pending && c.sub.schedule === null && c.sub.cancelAt === null && c.sub.cancelAtPeriodEnd === 0 && (item === null || c.item === item);
 }
 
 /** The price a Personal subscription pays now, as the site knows it: the Personal price on sale, or the one stored for it. */
@@ -567,14 +577,67 @@ function decided(rec: ChangeRecord): Response {
 
 export { TARGET_NAMES };
 
+/** What step 3's module (src/plan-change-down.ts) uses of this one. */
+const KIT: Kit = {
+  money: moneyWords,
+  day: dayWords,
+  json,
+  newToken,
+  notOffered,
+  staleToken,
+  changedSince,
+  busy,
+  noAnswer,
+  // A stale claim settled as Stripe's notice settles it (one subscription read, and the settling's own calls), then the column read again.
+  settle: async (deps, ws, userId) => {
+    const r = await settleAfterNotice(deps, ws, (id, d) => factsOf(d, id, ws), userId);
+    if (r === "unknown" || r === "skipped") return null;
+    const read = await readChange(deps, ws);
+    return read === "before" ? null : read.text;
+  },
+};
+
+/** The undo's body: none, or exactly {} (any key is refused: the workspace is the session's). */
+async function emptyBody(req: Request): Promise<boolean> {
+  const raw = await readCapped(req, BODY_MAX);
+  if (raw === "too_large") return false;
+  if (raw.byteLength === 0) return true;
+  try {
+    const v: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
+    return isObj(v) && Object.keys(v).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** What a clean-up needs of a subscription, read now (one call): its price and pending update, or null for no definite answer. */
 async function factsOf(deps: Deps, id: string, workspaceId: string): Promise<SubFacts> {
   const c = await readChangeable(deps, id, workspaceId, false);
-  return c === null ? null : { price: c.sub.price, pending: c.pending, latestInvoice: c.sub.latestInvoice };
+  return c === null ? null : { price: c.sub.price, pending: c.pending, latestInvoice: c.sub.latestInvoice, status: c.sub.status, schedule: c.sub.schedule, cancelling: c.sub.cancelAt !== null || c.sub.cancelAtPeriodEnd === 1 };
 }
 
 export function planChangeRoutes(app: Hono, deps: Deps): void {
   if (!billingConfigured(deps.config)) return;
+
+  /**
+   * POST /api/v1/billing/plan-change/undo (Plan 14 step 3): "Keep my current plan". Releases the session's own
+   * workspace's scheduled move to Personal at Stripe; the body is empty or {}. Counted per workspace
+   * (LIMITS_BILLING.planChange). Answers {"outcome": "kept"}, or 409 plan_change_not_scheduled.
+   * Teams (later): a role check here, only who may pay may change plan.
+   */
+  app.post(PLAN_CHANGE_PATHS.undo, async (c) => {
+    const auth = await requireAuth(c.req.raw, deps, { only: "session" });
+    if (auth instanceof Response) return auth;
+    if (auth.session === undefined) return json(401, { error: "unauthorized" });
+    const ws = auth.workspaceId;
+    if (!(await emptyBody(c.req.raw))) return apiError(400, "bad_request", "the body must be empty: the workspace is the session's");
+    const limit = await hitLimit(deps, LIMITS_BILLING.planChange, await workspaceKey(ws));
+    if (limit.over) return tooMany(limit.retryAfterSeconds);
+    const read = await readChange(deps, ws);
+    if (read === "before") return unavailable();
+    if (await closing(deps, ws, auth.session.userId)) return deletingAccount();
+    return downUndo(deps, KIT, ws, auth.session.userId, read.text);
+  });
 
   /**
    * POST /api/v1/billing/plan-change/preview: Stripe's preview of the change to `plan` for the session's own
@@ -588,7 +651,7 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     if (auth.session === undefined) return json(401, { error: "unauthorized" });
     const ws = auth.workspaceId;
     const plan = await bodyOf(c.req.raw, "plan");
-    if (plan !== "yearly" && plan !== "monthly") return apiError(400, "bad_request", 'the body must name the plan to change to: {"plan": "yearly"} or {"plan": "monthly"}');
+    if (plan !== "yearly" && plan !== "monthly" && plan !== "personal") return apiError(400, "bad_request", 'the body must name the plan to change to: {"plan": "yearly"}, {"plan": "monthly"} or {"plan": "personal"}');
     const limit = await hitLimit(deps, LIMITS_BILLING.planChange, await workspaceKey(ws));
     if (limit.over) return tooMany(limit.retryAfterSeconds);
     const st = await standingFor(deps, ws, auth.session.userId);
@@ -597,6 +660,20 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     const read = await readChange(deps, ws);
     if (read === "before") return unavailable();
     let text = read.text;
+    // A move-down record that waits for a person (stuck) is the operator's alert: never replaced (rework 2 S3).
+    if (downOf(text) !== null && needsPersonOrRetry(text)) return stuck();
+    // A move to Personal scheduled at Stripe (step 3) stands until its day or its undo: no other preview replaces it.
+    // Settled first from Stripe's facts (the schedule may have been released or changed in Stripe), then refused if it stands.
+    const down = downOf(text);
+    if (down !== null && DOWN_OPEN_STATES.includes(down.state)) {
+      if (downBusy(down, deps.now())) return busy();
+      await settleAfterNotice(deps, ws, (id, d) => factsOf(d, id, ws), auth.session.userId);
+      const again = await readChange(deps, ws);
+      if (again === "before") return unavailable();
+      const still = downOf(again.text);
+      if (still !== null && DOWN_OPEN_STATES.includes(still.state)) return scheduledAlready();
+      text = again.text;
+    }
     const held = recordOf(text);
     // A confirmation asking Stripe right now (or whose answer was lost a moment ago): nothing acts under it.
     if (held !== null && claimBusy(held, deps.now())) return busy();
@@ -614,6 +691,16 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
       text = done.text;
       // A heavy clean-up leaves this request too little of its budget for the preview (G4): done; the next press goes on.
       if (done.calls > PREVIEW_AFTER_CLEANUP) return busy();
+    }
+    // An earlier change whose overcharge over the cap waits for a person (merge gate B1) is never replaced by a new
+    // preview: its record is the operator's alert until plan-change clear (an Essentials subscriber may now preview).
+    // Nor any record that needs a person or a retry (the one predicate, rework 3 item 0).
+    if (needsPersonOrRetry(text)) return stuck();
+    // Step 3: Essentials to Personal, scheduled for the end of the paid period (src/plan-change-down.ts).
+    if (plan === "personal") {
+      const prices = await pricesOf(deps);
+      if (!movesOffered(row, standing, prices).includes("personal")) return notOffered();
+      return downPreview(deps, KIT, ws, row, prices, text);
     }
     if (row.subscription === null || row.customer === null || row.plan !== "personal") return notOffered();
     const now = await readChangeable(deps, row.subscription, ws);
@@ -669,6 +756,14 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     if (limit.over) return tooMany(limit.retryAfterSeconds);
     const read = await readChange(deps, ws);
     if (read === "before") return unavailable();
+    // Step 3's record: its own confirmation (src/plan-change-down.ts).
+    const down = downOf(read.text);
+    if (down !== null) {
+      if (down.token !== token) return staleToken();
+      const dst = await standingFor(deps, ws, userId);
+      if (dst instanceof Response) return dst;
+      return downConfirm(deps, KIT, ws, userId, dst.row, read.text!, down);
+    }
     const rec = recordOf(read.text);
     if (rec === null || rec.token !== token) return staleToken();
     const now = deps.now();

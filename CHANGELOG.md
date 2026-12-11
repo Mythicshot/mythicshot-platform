@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.121 (2026-12-11)
+
+- Changing plan, second part: an Essentials subscriber can schedule a move to Mythicshot Personal for the end of the time already paid, and undo it with "Keep my current plan" until then. Nothing is charged or sent back when it is scheduled. Like the move up, it is offered only on a site that sells both plans.
+- If a scheduled move falls through, the Billing card says so; if it cannot be undone from the site, the card says that and the operator is told.
+- The move up to Essentials: an overcharge above the small automatic credit is kept for a person and mailed to the operator; a change paid from account credit is counted as paid; deleting an account voids a change's open invoice and releases a scheduled move first.
+- Operators: `plan-change show` and `plan-change clear` handle a scheduled move, refuse to clear while Stripe still holds an invoice that can be paid or a schedule, and need `--paid-handled` after a payment was taken. The restricted Stripe key needs "Subscription schedules: write" before the move down is switched on.
+
 ## 0.1.120 (2026-12-11)
 
 - Changing plan, first part: a Mythicshot Personal subscriber can move up to Mythicshot Essentials, yearly or monthly, from the Billing card, with the exact figures from Stripe shown before anything is charged. It is offered only on a site that sells both Personal and Essentials

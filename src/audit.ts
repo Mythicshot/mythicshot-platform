@@ -173,11 +173,21 @@ export const AUDIT_EVENTS = [
   // `plan`, `plan_was`, and `voided`, `void_due`, `bank`, `late`, `differs`, `credited`, `credit_failed` or
   // `credit_over_cap` where they apply), written by the account (its confirmation or its
   // own preview's clean-up), by Stripe's notice under no account, or by the billing sweep (the server's id, `by`
-  // billing_sweep). Never a Stripe id.
+  // billing_sweep). Never a Stripe id. Plan 14 step 3 (a move to Personal scheduled for the end of the paid period):
+  // requested with amount 0; outcomes scheduled, refused, stripe_refused, and from the settling changed (the day came),
+  // schedule_gone (released, edited or ended outside the site), released, failed, released_for_deletion, undo_late (the
+  // day came while an undo was open: done, for a person), changed_while_stuck, undo_unavailable, released_after_change
+  // (our schedule released after the day), schedule_gone_after_change (DOWN_OUTCOMES, src/plan-change-down-rules.ts);
+  // credit_used on paid_unapplied when credit paid the change's invoice. A delete that
+  // finds a change's invoice paid writes paid_unapplied with at_deletion, amount and currency; several paid change
+  // invoices in the window are summed, with several 1.
   "plan_change_requested",
   "plan_change_outcome",
+  // Plan 14 step 3: the account undid its scheduled move to Personal ("Keep my current plan"): `plan`, `plan_was`,
+  // `by` account.
+  "plan_change_undone",
   // Plan 14, rework round 4 F2: the operator removed a workspace's plan change (`plan-change clear`), under the operator's
-  // fixed id with `by` cli and the state it was in.
+  // fixed id with `by` cli and the state it was in; `paid_handled` 1 when cleared with --paid-handled (Plan 14 step 3).
   "plan_change_cleared",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];

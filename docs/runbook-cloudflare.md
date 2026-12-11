@@ -861,6 +861,7 @@ A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the A
 
 - Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding, deleting a draft of, or stopping the collection of the invoice of a change that was not paid; write includes read). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_preview` and `permission`; nothing is changed.
 - Subscriptions: write (already needed for a delete's cancel): the change itself.
+- Subscription schedules: write (a move down to Personal, scheduled for the end of the paid period: the schedule made from the subscription, its phases, and its release on "Keep my current plan", on a delete, or when the subscription is cancelled on Stripe's page; write includes read). Without it the move down answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_schedule`; nothing is changed.
 - PaymentMethods: read (the card the change is charged to). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `payment_method`; nothing is changed.
 - Customers: read (when the subscription has no payment method of its own, Stripe charges the customer's default, read with it); without it such a subscriber's preview answers 502 the same way (`customer_payment_method`).
 - PaymentIntents: read (what an unpaid change's payment waits for: the bank's approval, a refused card, a payment in flight). Without it an unpaid change is voided at once and the subscriber is told it did not go through.
@@ -868,7 +869,9 @@ A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the A
 
 An existing listener (the endpoint registered in Stripe under Developers, Webhooks) must also be given two more events: `customer.subscription.pending_update_expired` and `customer.subscription.pending_update_applied`. Without them an abandoned bank approval is still voided, but only at the next preview, another notice or the daily billing sweep, up to a day later.
 
-**How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card.
+No other event is needed for the move down: the site follows it from `customer.subscription.updated` (which the listener already has) and the daily billing sweep; the `subscription_schedule.*` events are not used.
+
+**How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card; an Essentials subscriber's shows Mythicshot Personal with the day it changes, and after confirming, the Billing card says "Changes to Mythicshot Personal on <date>."
 
 ### A plan change needs a person
 
@@ -877,6 +880,14 @@ The monitor's billing-prices check mails "A plan change needs a person" with the
 - Paid without the change (`paid_unapplied`): the subscriber paid for Essentials and is still on Personal. Either give them the plan they paid for: in Stripe, change the subscription's price to the Essentials price WITHOUT proration (Stripe's "Don't prorate" / `proration_behavior=none`); the site then marks the change done by itself at Stripe's notice. Or refund the payment in Stripe (a credit note for the whole of it on that invoice clears the record by itself), then run `plan-change clear <workspace id>`.
 - Stuck (`stuck`): the site could not tell for a day what Stripe holds. Look at the subscription's open invoices in Stripe and void by hand any left by the change (billing reason "Subscription update"; never a renewal), then run `plan-change clear <workspace id>`. Clear refuses while Stripe still holds a pending update: wait for it to end (about a day).
 - An overcharge not credited: credit the difference to the customer's balance in Stripe by hand.
+- A move down to Personal done with `stuck` (`undo_late`): the subscriber pressed "Keep my current plan" but Stripe changed the price on the day before the release landed. They were charged for Personal. Decide with them (a refund or a move back up), then clear the record as below.
+- A payment taken for a change, from the card or from credit: refund or credit it in Stripe before clearing the record (the server command on the Docker and cPanel routes has `--paid-handled` for this; here, clear it with the command above once it is refunded or credited).
+- Move-down outcomes: `scheduled`, `refused`, `stripe_refused`, `changed`, `changed_while_stuck`, `undo_late`, `undo_unavailable`, `schedule_gone`, `released`, `failed`, `released_for_deletion`, `released_after_change`, `schedule_gone_after_change`.
+- A scheduled move to Personal that waits for a person (`stuck`, with `stuckFrom` undo, foreign or release in the record the command above prints): the card shows the move with no undo. Look at the subscription's schedule in Stripe. Clearing the record cancels nothing by itself: release the schedule in Stripe first if the move should not happen (the move then does not happen), then clear the record; leave the schedule if it should.
+- A scheduled move to Personal stuck after an undo the site could not do (`undo_unavailable`): Stripe holds the schedule on another price. Look at it in Stripe, release it if the subscriber should keep their plan, then clear the record.
+- A move to Personal done with `attached`: the site's release of its schedule after the day did not land; the sweep retries it, and after two days the record is marked stuck and mailed. Release the schedule in Stripe, then clear the record.
+- A move down to Personal failed with `foreign` and `stuck`: after a lost answer the subscription named a schedule the site did not make (made in Stripe outside the change's own minutes, or not as the site makes one). The site never releases it. Decide in Stripe whether it stays, then run `plan-change clear <workspace id>`.
+- A move down to Personal stuck (state `down_scheduling` or `down_releasing`, `stuck`): the site could not tell for a day whether Stripe holds the schedule. Look at the subscription in Stripe: if it has a schedule the subscriber did not keep (they pressed "Keep my current plan", or the move failed), release it in Stripe (Subscriptions, the subscription, the schedule, Release), then run `plan-change clear <workspace id>`. Clear refuses while the subscription still has a schedule on it, because the move would then happen on its day with nothing on the site to show or undo it.
 
 > [!warning] Proration charges twice
 > Changing the price in Stripe WITH proration charges the subscriber again for a year they already paid for: always choose no proration when you apply a plan the subscriber paid for.

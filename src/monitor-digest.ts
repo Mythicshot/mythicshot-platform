@@ -26,6 +26,7 @@
 import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, trialEndSql, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { isBeforePlanChange } from "./plan-change-rules.ts";
+import { needsSql } from "./plan-change-down-rules.ts";
 import { paidWords } from "./billing-rules.ts";
 import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
@@ -128,7 +129,9 @@ export async function priceAndPlanProblems(deps: Deps, since: number, until: num
   const prices = "SELECT 'price' AS kind, a.workspace_id AS workspace_id, a.detail AS detail, (SELECT w.stripe_subscription_id FROM workspace w WHERE w.id = a.workspace_id) AS subscription, a.at AS at, a.id AS id" +
     " FROM audit a WHERE a.event = 'billing_price_mismatch' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL";
   const plan = " UNION ALL SELECT 'plan' AS kind, w.id AS workspace_id, NULL AS detail, NULL AS subscription, 0 AS at, w.id AS id FROM workspace w WHERE w.plan_change IS NOT NULL" +
-    " AND (json_extract(w.plan_change, '$.state') = 'paid_unapplied' OR json_extract(w.plan_change, '$.stuck') = 1 OR json_extract(w.plan_change, '$.creditDue') IS NOT NULL)";
+    // The one predicate of a record that needs a person (src/plan-change-down-rules.ts, needsSql); a retry that keeps
+    // failing for two days becomes stuck and is mailed then (Plan 14 step 3, rework 3).
+    ` AND ${needsSql("w.plan_change", { retry: false })}`;
   let rows: Row[];
   try {
     rows = await deps.db.all<Row>(`SELECT kind, workspace_id, detail, subscription FROM (${prices}${plan}) ORDER BY at, id LIMIT ${ROWS_AT_MOST}`, [since, until]);

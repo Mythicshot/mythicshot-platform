@@ -314,11 +314,21 @@ describe("the fill", () => {
     // statements (one more call), and a cancel whose stored state changed meanwhile is recorded on its own with
     // record_changed (one more): both as rare as a delete, so the profiles need no rate and scripts/measure-db.ts writes neither.
     // 92 (0.1.119): action_started (src/billing.ts, startedRow), the "about to do this" row before a delete asks Stripe to cancel, expire or void, one per such step, as rare as a delete of a paying account; the command line's files-copy writes it through its shared statement (recordServerRow), no call more. No profile rate, and scripts/measure-db.ts writes none.
+    // 103 (Plan 14 step 3, rework round 2): action_started before the release on the day of the move
+    // (src/plan-change-down-rules.ts), and plan_change_undone for an undo found applied on resend (src/plan-change-down.ts):
+    // one per move down at most, rarer than a day's sign-ins, no profile rate.
+    // 101 (Plan 14 step 3, rework 8): plan_change_outcome paid_unapplied with at_deletion (src/billing.ts), when a delete
+    // finds a change's invoice paid, as rare as a delete during a bank approval that went through.
+    // 100 (Plan 14 step 3): plan_change_requested and plan_change_undone (src/plan-change-down.ts), the move down's
+    // plan_change_outcome (src/plan-change-down-rules.ts, one shared statement) and plan_change_cleared for a move down
+    // (src/node/admin.ts), one or two rows per move to Personal a subscriber schedules or undoes, rarer than a day's
+    // sign-ins: no profile rate, and scripts/measure-db.ts writes none.
+    // 96 (Plan 14, merge gate B5): billing_invoices_voided for a plan change's own invoice at a delete (src/billing.ts, voidPlanChangeInvoice), as rare as a delete during a bank approval.
     // 95 (Plan 14, rework round 4): plan_change_cleared (src/node/admin.ts), an operator's command, rarest of all.
     // 94 (Plan 14): plan_change_requested (src/plan-change.ts) and plan_change_outcome (src/plan-change-rules.ts, one
     // shared statement), one pair or so per change of plan a subscriber confirms, rarer than a day's sign-ins: no profile
     // rate, and scripts/measure-db.ts writes neither.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(95); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(103); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

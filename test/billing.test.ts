@@ -122,7 +122,7 @@ describe("the settings switch", () => {
     expect(stripe.calls).toEqual([]);
   });
 
-  it("the route table without the settings is the table with them minus billing's eleven routes and the Admin page's two (a plan given for free, the trial's end)", () => {
+  it("the route table without the settings is the table with them minus billing's twelve routes and the Admin page's two (a plan given for free, the trial's end)", () => {
     const keys = (deps: Deps) => createApp(deps).routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
     const on = keys({ config: BILLING_CONFIG } as Deps);
     const offKeys = keys({ config: { publicImageBase: "", setupCode: null } } as Deps);
@@ -141,6 +141,7 @@ describe("the settings switch", () => {
         // Changing plan (Plan 14, src/plan-change.ts): only with billing too.
         "POST /api/v1/billing/plan-change/preview",
         "POST /api/v1/billing/plan-change",
+        "POST /api/v1/billing/plan-change/undo",
         "PUT /api/v1/admin/workspaces/:id/plan",
         "PUT /api/v1/admin/workspaces/:id/trial-end",
       ].sort(),

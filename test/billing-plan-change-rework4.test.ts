@@ -245,7 +245,7 @@ describe("G4 and G6", () => {
     s.stripe.change = "bank";
     await confirm(s, (await previewFor(s, "yearly")).json.token);
     changeInvoices(s)[0]!.status = "draft";
-    for (let n = 0; n < 25; n++) s.stripe.invoices.set(`in_1Paid${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Paid${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid" }));
+    for (let n = 0; n < 25; n++) s.stripe.invoices.set(`in_1Paid${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Paid${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid", billing_reason: "subscription_cycle" }));
     for (let n = 0; n < 3; n++) s.stripe.invoices.set(`in_1Draft${n}aaaaaaaaaaaaaaaa`, inv(`in_1Draft${n}aaaaaaaaaaaaaaaa`, S0 + 10 + n, { status: "draft" }));
     s.stripe.lapsePending(A.subscription);
     const card = s.stripe.subscriptions.get(A.subscription)!.default_payment_method;
@@ -272,7 +272,7 @@ describe("G4 and G6", () => {
     s.stripe.hook = async (call) => {
       if (call.method === "POST" && call.path === `/v1/subscriptions/${A.subscription}`) {
         s.stripe.hook = null;
-        for (let n = 0; n < 25; n++) s.stripe.invoices.set(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid" }));
+        for (let n = 0; n < 25; n++) s.stripe.invoices.set(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid", billing_reason: "subscription_cycle" }));
         for (let n = 0; n < 2; n++) s.stripe.invoices.set(`in_1Drafts${n}aaaaaaaaaaaaaaa`, inv(`in_1Drafts${n}aaaaaaaaaaaaaaa`, S0 + 10 + n, { status: "draft" }));
         for (const i of changeInvoices(s)) i.status = "draft";
       }
@@ -291,7 +291,7 @@ describe("G4 and G6", () => {
     lose(t);
     await confirm(t, q.json.token);
     for (const i of changeInvoices(t)) i.status = "draft";
-    for (let n = 0; n < 25; n++) t.stripe.invoices.set(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid" }));
+    for (let n = 0; n < 25; n++) t.stripe.invoices.set(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, inv(`in_1Seen${String(n).padStart(2, "0")}aaaaaaaaaaaaaaa`, S0 + 40 + n, { status: "paid", billing_reason: "subscription_cycle" }));
     for (let n = 0; n < 2; n++) t.stripe.invoices.set(`in_1Drafts${n}aaaaaaaaaaaaaaa`, inv(`in_1Drafts${n}aaaaaaaaaaaaaaa`, S0 + 10 + n, { status: "draft" }));
     t.tick(CLAIM_STALE_MS + 1000);
     t.stripe.lapsePending(A.subscription);

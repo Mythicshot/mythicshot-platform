@@ -322,9 +322,10 @@ describe("the plan stored from Stripe", () => {
     const rb = (await state(s.deps, s.sb.headers)).json;
     expect([ra.state, ra.plan, ra.interval, ra.allowance_bytes]).toEqual(["subscribed", "Mythicshot Personal", "year", PERSONAL_BYTES]);
     expect([rb.state, rb.plan, rb.interval, rb.allowance_bytes]).toEqual(["subscribed", "Mythicshot Essentials", "month", PLAN_BYTES]);
-    // The same keys, but for the Personal subscriber's Change plan (Plan 14), which only it is offered.
+    // The same keys, Change plan (Plan 14) included: Personal moves up, Essentials down to Personal (step 3).
     expect(ra.change_plan).toEqual(["yearly", "monthly"]);
-    expect(Object.keys(ra).filter((k) => k !== "change_plan")).toEqual(Object.keys(rb));
+    expect(rb.change_plan).toEqual(["personal"]);
+    expect(Object.keys(ra)).toEqual(Object.keys(rb));
     const audit = await s.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'billing_changed' AND workspace_id = ?", [s.a.workspaceId]);
     expect(audit.map((r) => [JSON.parse(r.detail).plan_was, JSON.parse(r.detail).plan])).toEqual([["none", "personal"]]);
     // The billing row reads the plan as one value.

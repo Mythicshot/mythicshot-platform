@@ -66,7 +66,8 @@ import type { Config, Deps, FileStore } from "../ports.ts";
 import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
 import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
-import { claimBusy, readChange, recordOf, type ChangeRecord } from "../plan-change-rules.ts";
+import { claimBusy, readChange, recordOf, takenBy, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
+import { DOWN_OPEN_STATES, downBusy, downOf, type DownRecord } from "../plan-change-down-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
@@ -293,10 +294,14 @@ const usage = (name: string): string[] => [
   "      Give a workspace a plan for free, or take it back, as the Admin page does. Recorded in the audit record.",
   "  plan list",
   "      List the workspaces with a free plan, with the plan and its end date.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (the two plan-change usage lines and their descriptions)
   "  plan-change show <workspace id>",
   "      On a site with billing: print the workspace's plan change in hand (Mythicshot Personal to Essentials): its state, the amounts and the Stripe ids. Changes nothing.",
   "  plan-change clear <workspace id>",
   "      Remove it, so the subscriber can ask for a new preview: after money taken without the change was put right in Stripe, or a change stuck at Stripe was looked at. Refuses while Stripe still holds the change. Recorded in the audit record.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (the --paid-handled usage line and its description)
+  "  plan-change clear <workspace id> --paid-handled",
+  "      The same, after a payment taken for the change was refunded or credited in Stripe. Recorded in the audit record as handled.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -344,11 +349,13 @@ export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audi
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
 /** What plan-change says (Plan 14, rework round 4 F2). Ids, states and amounts only; never a secret or an address. */
 export const PLAN_CHANGE_SAID = {
-  // UNAPPROVED wording (every line of plan-change)
+  // Approved wording (Ember for Alex, 11 Dec 2026) (every line of plan-change, the over-cap sentence in `show`,
+  // invoiceOpen, creditOwed, showDown, scheduleHeld, paidTaken, the downFlags texts and " Credit used: {n} {currency}."
+  // in show included)
   none: "This workspace has no plan change on record.",
   show: (ws: string, r: ChangeRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
-    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}. Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.`,
+    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}.${r.creditUsed === undefined ? "" : ` Credit used: ${r.creditUsed} ${r.cur}.`} Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this.`}`,
     `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.price}, invoice ${r.invoice ?? "none"}.`,
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
   ],
@@ -357,6 +364,23 @@ export const PLAN_CHANGE_SAID = {
   noStripe: "Stripe could not be read, so nothing was cleared. Try again later.",
   cleared: (ws: string, state: string) => `The plan change of ${ws} was cleared (it was ${state}). The subscriber can ask for a new preview. Recorded in the audit record.`,
   lost: "The plan change changed while this ran, so nothing was cleared. Run this again.",
+  invoiceOpen: "The change's invoice is still open at Stripe and could still be paid, so nothing was cleared. Void it in Stripe first, then run this again.",
+  creditOwed: "A credit for an overcharge is still owed on this change, so nothing was cleared. Credit it in Stripe (or wait for the next sweep to), then run this again.",
+  showDown: (ws: string, r: DownRecord): string[] => [
+    `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Essentials, ${r.plan_was} to Mythicshot Personal on ${new Date(r.ends).toISOString().slice(0, 10)}.`,
+    `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.to}, schedule ${r.schedule ?? "none"}.`,
+    `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
+  ],
+  scheduleHeld: "Stripe still holds a schedule on this subscription, so nothing was cleared. Release it in Stripe first (the move then does not happen), then run this again.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 4: after the move)
+  attachedHeld: "Stripe still holds the site's schedule on this subscription after the move, so nothing was cleared. Release it in Stripe first (the plan stays Mythicshot Personal), then run this again.",
+  paidTaken: "A payment was taken for this change, so nothing was cleared. Refund or credit it in Stripe, then run this again with --paid-handled.",
+  downFlags: (r: DownRecord): string => {
+    // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 10: where a stuck mark came from)
+    const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
+    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
+    return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
+  },
 } as const;
 
 export const PLAN_SAID = {
@@ -480,7 +504,7 @@ type Parsed =
   | { kind: "jobs-stop" }
   | { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null }
   | { kind: "plan-list" }
-  | { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }
+  | { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -544,6 +568,8 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   // plan-change show|clear <workspace id>, exactly.
   if (argv[0] === "plan-change") {
     if (argv.length === 3 && (argv[1] === "show" || argv[1] === "clear") && /^ws_[0-9a-f]{24}$/.test(argv[2])) return { kind: "plan-change", action: argv[1], workspaceId: argv[2] };
+    // clear … --paid-handled: a payment taken for the change was refunded or credited in Stripe by a person (rework 2 S6).
+    if (argv.length === 4 && argv[1] === "clear" && /^ws_[0-9a-f]{24}$/.test(argv[2]) && argv[3] === "--paid-handled") return { kind: "plan-change", action: "clear", workspaceId: argv[2], paidHandled: true };
     return null;
   }
   // The terms commands take words, not options: exactly these shapes and nothing more.
@@ -1852,7 +1878,7 @@ async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "e
  * change's subscription at Stripe (one call) when it may still hold the change, refusing while it holds a pending update
  * or a confirmation is being sent; one plan_change_cleared row under the operator's fixed id, by "cli", with the state.
  */
-async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+export async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   if (!billingConfigured(deps.config)) {
     out(PLAN_SAID.noBilling);
     return 0;
@@ -1862,6 +1888,9 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
     out(SAID.older);
     return 1;
   }
+  // Plan 14 step 3: a move to Personal scheduled at Stripe.
+  const down = downOf(read.text);
+  if (down !== null) return downChangeCommand(parsed, deps, out, opts, read.text!, down);
   const rec = recordOf(read.text);
   if (rec === null) {
     out(PLAN_CHANGE_SAID.none);
@@ -1872,11 +1901,26 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
     return 0;
   }
   const now = (opts.now ?? Date.now)();
+  let paidSeen = false;
+  // Money taken without the change: cleared only with --paid-handled, after it was refunded or credited (rework 4 item 7).
+  if (rec.state === "paid_unapplied") {
+    if (parsed.paidHandled !== true) {
+      out(PLAN_CHANGE_SAID.paidTaken);
+      return 1;
+    }
+    paidSeen = true;
+  }
   if (claimBusy(rec, now)) {
     out(PLAN_CHANGE_SAID.busy);
     return 1;
   }
-  // A state in which Stripe may still hold the change: its subscription read first.
+  // A credit still owed is lost with the record (merge gate B2): refused.
+  if (rec.state === "changed" && rec.creditDue !== undefined) {
+    out(PLAN_CHANGE_SAID.creditOwed);
+    return 1;
+  }
+  // A state in which Stripe may still hold the change: its subscription read first, and the change's own invoice, which
+  // must be void, paid or gone (merge gate B2). A subscription Stripe no longer has holds no pending update.
   if (rec.state === "confirming" || rec.state === "unknown" || rec.state === "bank" || rec.state === "processing" || rec.state === "void_due") {
     const billing = deps.config.billing!;
     const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey);
@@ -1887,20 +1931,151 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
       out(PLAN_CHANGE_SAID.noStripe);
       return 1;
     }
-    if (a.status !== 200 || a.body === null || typeof a.body !== "object") {
-      out(PLAN_CHANGE_SAID.noStripe);
-      return 1;
+    if (a.status !== 404) {
+      if (a.status !== 200 || a.body === null || typeof a.body !== "object") {
+        out(PLAN_CHANGE_SAID.noStripe);
+        return 1;
+      }
+      const pending = (a.body as Record<string, unknown>).pending_update;
+      if (pending !== null && pending !== undefined) {
+        out(PLAN_CHANGE_SAID.held);
+        return 1;
+      }
     }
-    const pending = (a.body as Record<string, unknown>).pending_update;
-    if (pending !== null && pending !== undefined) {
-      out(PLAN_CHANGE_SAID.held);
-      return 1;
+    // No invoice known (a lost answer, a refused card's void not confirmed): any open, or PAID, change invoice in its
+    // window refuses (rework 10: a paid one is money taken that a person must see); every page of Stripe's list is read.
+    if (rec.invoice === undefined && (rec.state === "unknown" || rec.state === "void_due" || rec.state === "confirming")) {
+      const { from, to } = windowOf(rec);
+      let after: string | null = null;
+      for (let page = 0; ; page++) {
+        if (page === 20) {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        let l;
+        try {
+          const form: [string, string][] = [["customer", rec.customer], ["subscription", rec.sub], ["created[gte]", String(from)], ["created[lte]", String(to)], ["limit", "100"]];
+          if (after !== null) form.push(["starting_after", after]);
+          l = await stripe.call("GET", "/v1/invoices", form);
+        } catch {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        const body = l.status === 200 && l.body !== null && typeof l.body === "object" ? (l.body as Record<string, unknown>) : null;
+        const data = body === null ? null : body.data;
+        if (!Array.isArray(data)) {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        const change = (i: unknown) => i !== null && typeof i === "object" && (i as Record<string, unknown>).billing_reason === "subscription_update";
+        // Paid from the card or from the customer's credit (rework 2 R1): money taken, its own refusal unless handled (S6).
+        const paidFor = (i: unknown) => (i as Record<string, unknown>).status === "paid" && takenBy(i as Record<string, unknown>) !== null;
+        if (data.some((i) => change(i) && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft"))) {
+          out(PLAN_CHANGE_SAID.invoiceOpen);
+          return 1;
+        }
+        if (data.some((i) => change(i) && paidFor(i))) {
+          if (parsed.paidHandled !== true) {
+            out(PLAN_CHANGE_SAID.paidTaken);
+            return 1;
+          }
+          paidSeen = true;
+        }
+        const last = data.at(-1) as Record<string, unknown> | undefined;
+        if (body!.has_more !== true || last === undefined || typeof last.id !== "string") break;
+        after = last.id;
+      }
     }
+    if (rec.invoice !== undefined) {
+      let g;
+      try {
+        g = await stripe.call("GET", `/v1/invoices/${rec.invoice}`);
+      } catch {
+        out(PLAN_CHANGE_SAID.noStripe);
+        return 1;
+      }
+      const status = g.status === 200 && g.body !== null && typeof g.body === "object" ? (g.body as Record<string, unknown>).status : null;
+      if (g.status !== 404 && status !== "void" && status !== "paid") {
+        out(g.status === 200 ? PLAN_CHANGE_SAID.invoiceOpen : PLAN_CHANGE_SAID.noStripe);
+        return 1;
+      }
+      // The change's own invoice paid (from the card or from credit): the same refusal as the list's (rework 3 item 5).
+      if (status === "paid" && takenBy(g.body as Record<string, unknown>) !== null) {
+        if (parsed.paidHandled !== true) {
+          out(PLAN_CHANGE_SAID.paidTaken);
+          return 1;
+        }
+        paidSeen = true;
+      }
+    }
+  }
+  // --paid-handled where no payment is involved: refused with the usage, never taken silently (rework 4 item 7).
+  if (parsed.paidHandled === true && !paidSeen) {
+    for (const line of usage(usageName(process.env))) out(line);
+    return 2;
   }
   const at = { ...deps, now: () => now };
   try {
     await deps.db.batch([
       { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, read.text] },
+      auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli", ...(paidSeen ? { paid_handled: 1 } : {}) } }, { onlyAfterOneChange: true }),
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    out(PLAN_CHANGE_SAID.lost);
+    return 1;
+  }
+  out(PLAN_CHANGE_SAID.cleared(parsed.workspaceId, rec.state));
+  return 0;
+}
+
+/**
+ * plan-change show|clear for a move to Personal (Plan 14 step 3): show prints the record; clear removes it, refusing
+ * while a confirmation or an undo is being sent, and, for a move that may be scheduled, while Stripe's subscription still
+ * names a schedule (one call): clearing then would leave a move the site no longer shows or can undo.
+ */
+async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions, text: string, rec: DownRecord): Promise<number> {
+  if (parsed.action === "show") {
+    for (const line of PLAN_CHANGE_SAID.showDown(parsed.workspaceId, rec)) out(line);
+    out(PLAN_CHANGE_SAID.downFlags(rec));
+    return 0;
+  }
+  // A move down takes no payment: --paid-handled is refused with the usage (rework 4 item 7).
+  if (parsed.paidHandled === true) {
+    for (const line of usage(usageName(process.env))) out(line);
+    return 2;
+  }
+  const now = (opts.now ?? Date.now)();
+  if (downBusy(rec, now)) {
+    out(PLAN_CHANGE_SAID.busy);
+    return 1;
+  }
+  // Open, or done with our schedule still attached (rework 3 item 7): Stripe read first.
+  if (DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1)) {
+    const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(deps.config.billing!.apiKey);
+    let a;
+    try {
+      a = await stripe.call("GET", `/v1/subscriptions/${rec.sub}`);
+    } catch {
+      out(PLAN_CHANGE_SAID.noStripe);
+      return 1;
+    }
+    if (a.status !== 404) {
+      if (a.status !== 200 || a.body === null || typeof a.body !== "object") {
+        out(PLAN_CHANGE_SAID.noStripe);
+        return 1;
+      }
+      const sch = (a.body as Record<string, unknown>).schedule;
+      if (sch !== null && sch !== undefined) {
+        out(rec.state === "down_done" ? PLAN_CHANGE_SAID.attachedHeld : PLAN_CHANGE_SAID.scheduleHeld);
+        return 1;
+      }
+    }
+  }
+  const at = { ...deps, now: () => now };
+  try {
+    await deps.db.batch([
+      { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, text] },
       auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli" } }, { onlyAfterOneChange: true }),
     ]);
   } catch (err) {
