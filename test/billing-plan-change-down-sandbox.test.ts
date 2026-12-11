@@ -8,7 +8,8 @@ import { billingSweep } from "../src/billing-sweep.ts";
 import { notThisChange, windowOf } from "../src/plan-change-rules.ts";
 import { type Json } from "./bundle.ts";
 import { PERSONAL_PRICE, YEARLY_PRICE } from "./fake-stripe.ts";
-import { A, DAY, MONTHLY_PRICE, audits, confirm, monthly, personal, previewFor, record, site, state, updated, yearly, type Site } from "./plan-change-world.ts";
+import { A, DAY, MONTHLY_PRICE, audits, confirm, monthly, personal, post, previewFor, record, site, state, updated, yearly, type Site } from "./plan-change-world.ts";
+import { PLAN_CHANGE_PATHS } from "../src/plan-change.ts";
 import { budgetSeen } from "./bundle.ts";
 import { billingPricesCheck } from "../src/monitor-checks.ts";
 import type { CheckContext } from "../src/monitor.ts";
@@ -548,5 +549,83 @@ describe("sandbox fixes rework 3", () => {
     expect((await confirm(s, p.json.token)).status).toBe(502);
     // The worst confirmation: the preview refused, its refused row, the release (and its read), the write: 15 calls.
     expect(budgetSeen.get("POST /api/v1/billing/plan-change")).toBe(15);
+  });
+});
+
+describe("sandbox fixes rework 4", () => {
+  const undoIt = (s: Site) => post(s, PLAN_CHANGE_PATHS.undo, {});
+
+  it("MAJOR: undo_unavailable only when its stuck write landed; a competing write gives no answer and no false promise", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    subOf(s).items.data[0].price = { ...subOf(s).items.data[0].price, id: MONTHLY_PRICE };
+    s.stripe.hook = async (call) => {
+      if (call.method === "GET" && call.path === `/v1/subscriptions/${A.subscription}`) {
+        s.stripe.hook = null;
+        const r = (await record(s, s.a.workspaceId))!;
+        await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, checked: s.deps.now() + 1 }), s.a.workspaceId]);
+      }
+    };
+    const u = await undoIt(s);
+    expect(u.json.error).toBe("plan_change_no_answer");
+    expect((await record(s, s.a.workspaceId))!.stuck).toBeUndefined();
+  });
+
+  it("1: the same token again on a held move, or past its moment, is a token of the past", async () => {
+    const s = await site();
+    const end = Math.floor(s.deps.now() / 1000) + 3 * 3600;
+    await essentials(s, { end });
+    const p = await scheduled(s, s.sa, end);
+    const r = (await record(s, s.a.workspaceId))!;
+    await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, stuck: 1, stuckFrom: "foreign" }), s.a.workspaceId]);
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_stale");
+    await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(r), s.a.workspaceId]);
+    s.tick(4 * 3_600_000);
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_stale");
+  });
+
+  it("2 and 3: an unchecked claim already stuck from unsure is never released at or after the day; the day makes it unchecked", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    const r = (await record(s, s.a.workspaceId))!;
+    await s.deps.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify({ ...r, stuck: 1, stuckFrom: "unsure", ends: s.deps.now() + 10 * MIN }), s.a.workspaceId]);
+    s.tick(20 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    expect(releases(s)).toEqual([]);
+    expect((await record(s, s.a.workspaceId))!.state).toBe("down_scheduling");
+    s.stripe.applyScheduleOn(A.subscription);
+    // The sweep's own claim gone stale before the notice settles it.
+    s.tick(6 * MIN);
+    await updated(s);
+    expect((await record(s, s.a.workspaceId))!).toMatchObject({ state: "down_done", stuckFrom: "unchecked" });
+  });
+
+  it("4: an undo that finds another schedule on the subscription is unavailable (held), never 'nothing is scheduled'", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    const ours = subOf(s).schedule as string;
+    s.stripe.schedules.get(ours)!.status = "released";
+    subOf(s).schedule = "sub_sched_1Operatorhhhhhhh";
+    s.stripe.schedules.set("sub_sched_1Operatorhhhhhhh", { id: "sub_sched_1Operatorhhhhhhh", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
+    const u = await undoIt(s);
+    expect([u.status, u.json.error]).toEqual([409, "plan_change_undo_unavailable"]);
+    expect((await record(s, s.a.workspaceId))!.stuck).toBe(1);
+  });
+});
+
+describe("sandbox fixes rework 4: the return audit", () => {
+  it("an undo on a subscription Stripe says is unpaid with our schedule still on it is unavailable (held), never 'nothing is scheduled'", async () => {
+    const s = await site();
+    await essentials(s);
+    await scheduled(s);
+    subOf(s).status = "unpaid";
+    const u = await post(s, PLAN_CHANGE_PATHS.undo, {});
+    expect([u.status, u.json.error]).toEqual([409, "plan_change_undo_unavailable"]);
+    expect((await record(s, s.a.workspaceId))!.stuck).toBe(1);
   });
 });

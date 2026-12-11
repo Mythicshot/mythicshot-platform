@@ -419,7 +419,7 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     // The day came on a claim whose amount was never checked: a person hears money moved without it (rework 2 m-B 3).
     const unchecked = rec.state === "down_scheduling" && rec.dayChecked !== 1;
     const outcome: DownOutcome = late ? "undo_late" : unchecked ? "changed_unchecked" : rec.stuck === 1 ? "changed_while_stuck" : "changed";
-    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(unchecked && !late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "unchecked" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
+    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(unchecked && !late ? { stuck: 1 as const, stuckFrom: "unchecked" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
   };
   // No answer while a confirmation's or an undo's claim is fresh: nothing written over it (round 5, money 6).
   if (facts === null && busy(rec)) return "none";
@@ -518,7 +518,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       // Still no answer an hour after the claim went stale: released, never left to act on the day (rework 2 m-B 2).
       // Or from an hour before the day, whichever comes first (sandbox fixes rework 3 item 1).
       const tooLong = day === null && (now >= (rec.first ?? rec.claimed ?? now) + DOWN_CLAIM_STALE_MS + 60 * 60 * 1000 || now >= rec.ends - 60 * 60 * 1000);
-      if (day === null && !tooLong) return unsure();
+      // Never at or after the day: the day ends it as changed_unchecked, for a person (rework 4 item 3).
+      if (day === null && (!tooLong || now >= rec.ends)) return unsure();
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
       if (r === null) return unsure();
       if (day === null) return decide("down_failed", "unchecked_released");

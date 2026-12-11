@@ -25,7 +25,7 @@ import { auditStatement } from "./audit.ts";
 import { closing, deletingAccount, refused, stripeUnavailable, subscriptionOf, type Subscription } from "./billing.ts";
 import { PERSONAL_BYTES, type BillingRow, type PriceList } from "./billing-rules.ts";
 import { allowanceOf } from "./billing-rules.ts";
-import { DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_DECIDED_STATES, checkDay, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
+import { DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_DECIDED_STATES, checkDay, scheduledOf, downBusy, downNext, downNonce, downOf, downOutcomeRow, downResendable, needsPersonOrRetry, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownOutcome, type DownRecord } from "./plan-change-down-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { formatBytes, usageOf } from "./usage.ts";
 
@@ -289,8 +289,9 @@ function restatedOf(phase: unknown): [string, string][] {
 export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: string, row: BillingRow, text: string, rec: DownRecord): Promise<Response> {
   const now = deps.now();
   const scheduledAnswer = () => kit.json(200, { outcome: "scheduled", plan: "personal", at: rec.ends });
-  // Decided already: the same answer to a repeat; a move undone, done or gone since is a token of the past.
-  if (rec.state === "down_scheduled") return scheduledAnswer();
+  // Decided already: the same answer to a repeat while the card shows the move (rework 4 item 1); held, past its moment,
+  // undone, done or gone since, a token of the past.
+  if (rec.state === "down_scheduled") return scheduledOf(text, now) !== null ? scheduledAnswer() : kit.staleToken();
   // An undo in hand (rework 4 item 9); once its claim is stale, a token of the past (round 5, money 7).
   if (rec.state === "down_releasing") return downBusy(rec, now) ? kit.busy() : kit.staleToken();
   if (rec.state === "down_refused") return kit.changedSince();
@@ -497,8 +498,14 @@ export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string,
   }
   // Our schedule attached but the price neither the old one nor Personal (changed in Stripe): nothing released here; the
   // record is for a person (stuck from the undo, with its outcome row: rework 3 M2), and the card stops offering the undo.
-  if (facts.schedule === r0.schedule && facts.price !== r0.from) {
-    await writeDown(deps, ws, text, downNext(r0, { stuck: 1, stuckFrom: "undo", checked: now }), [downOutcomeRow(deps, ws, userId, r0, "undo_unavailable")]).catch(() => "lost");
+  // Also another schedule on the subscription: it may still move the plan (rework 4 item 4), held from foreign. Said
+  // unavailable only when the stuck write and its outcome row landed (rework 4 MAJOR); else no answer.
+  const another = facts.schedule !== null && facts.schedule !== r0.schedule;
+  // Our schedule still on it while the subscription is not active or past due: it may still act; held too (rework 4 audit).
+  const oursBadStatus = facts.schedule === r0.schedule && facts.status !== "active" && facts.status !== "past_due";
+  if ((facts.schedule === r0.schedule && facts.price !== r0.from) || another || oursBadStatus) {
+    const marked = downNext(r0, { stuck: 1, stuckFrom: another ? "foreign" : "undo", ...(another ? { foreign: 1 as const } : {}), checked: now });
+    if ((await writeDown(deps, ws, text, marked, [downOutcomeRow(deps, ws, userId, r0, "undo_unavailable")]).catch(() => "lost" as const)) !== "ok") return kit.noAnswer();
     return unavailable();
   }
   // A past-due subscription may undo too (rework 2 P1); anything else that is not the move any more is settled.
@@ -531,6 +538,8 @@ async function keptIfSo(deps: Deps, kit: Kit, rec: DownRecord): Promise<Response
   const s = await readSubscription(deps, rec.sub);
   if (s === null) return kit.noAnswer();
   if (s !== "missing" && s.price === rec.from && s.schedule === null && (s.status === "active" || s.status === "past_due")) return kit.json(200, { outcome: "kept" });
+  // A schedule still on the subscription may move the plan: never "nothing is scheduled" then (rework 4 audit).
+  if (s !== "missing" && s.schedule !== null) return kit.noAnswer();
   return notScheduled(kit);
 }
 
