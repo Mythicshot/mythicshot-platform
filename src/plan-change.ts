@@ -667,10 +667,12 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     const down = downOf(text);
     if (down !== null && DOWN_OPEN_STATES.includes(down.state)) {
       if (downBusy(down, deps.now())) return busy();
-      await settleAfterNotice(deps, ws, (id, d) => factsOf(d, id, ws), auth.session.userId);
+      const settled = await settleAfterNotice(deps, ws, (id, d) => factsOf(d, id, ws), auth.session.userId);
       const again = await readChange(deps, ws);
       if (again === "before") return unavailable();
       const still = downOf(again.text);
+      // A stale claim the settling could get no answer for is no move scheduled: said as no answer (round 5 R4).
+      if (still !== null && settled === "unknown" && (still.state === "down_scheduling" || still.state === "down_releasing")) return noAnswer();
       if (still !== null && DOWN_OPEN_STATES.includes(still.state)) return scheduledAlready();
       text = again.text;
     }

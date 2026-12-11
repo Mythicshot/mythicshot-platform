@@ -177,7 +177,7 @@ export const AUDIT_EVENTS = [
   // requested with amount 0; outcomes scheduled, refused, stripe_refused, and from the settling changed (the day came),
   // schedule_gone (released, edited or ended outside the site), released, failed, released_for_deletion, undo_late (the
   // day came while an undo was open: done, for a person), changed_while_stuck, undo_unavailable, released_after_change
-  // (our schedule released after the day), schedule_gone_after_change (DOWN_OUTCOMES, src/plan-change-down-rules.ts);
+  // (our schedule released after the day), schedule_gone_after_change, schedule_restored (DOWN_OUTCOMES, src/plan-change-down-rules.ts);
   // credit_used on paid_unapplied when credit paid the change's invoice. A delete that
   // finds a change's invoice paid writes paid_unapplied with at_deletion, amount and currency; several paid change
   // invoices in the window are summed, with several 1.
@@ -343,6 +343,11 @@ function idField(v: unknown): string | null {
   if (v === undefined || v === null) return null;
   if (typeof v !== "string" || !ROW_ID.test(v)) refuse();
   return v;
+}
+
+/** True when `s` is a word the audit record takes as a detail value: its shape, and no part of a secret. */
+export function recordableWord(s: unknown): s is string {
+  return typeof s === "string" && WORD.test(s) && !SECRET_PREFIX.test(s) && !LONG_HEX.test(s);
 }
 
 /** Throws unless `s` is a word that is no part of a secret. */

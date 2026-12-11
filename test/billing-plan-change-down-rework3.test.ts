@@ -99,10 +99,14 @@ describe("money, minor", () => {
     await scheduled(s);
     const id = s.stripe.subscriptions.get(A.subscription)!.schedule as string;
     s.stripe.schedules.get(id)!.status = "released";
+    // Released in Stripe with no schedule left: said dropped (activation rework 2 m4: never while another is attached).
+    s.stripe.subscriptions.get(A.subscription)!.schedule = null;
+    await updated(s);
+    // Then a schedule made in Stripe, before the next preview.
     s.stripe.subscriptions.get(A.subscription)!.schedule = "sub_sched_1Foreignzzzzzzzz";
     s.stripe.schedules.set("sub_sched_1Foreignzzzzzzzz", { id: "sub_sched_1Foreignzzzzzzzz", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
-    await updated(s);
     const before = (await record(s, s.a.workspaceId))!;
+    expect(before.dropped).toBe(1);
     expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
     expect(await record(s, s.a.workspaceId)).toEqual(before);
   });

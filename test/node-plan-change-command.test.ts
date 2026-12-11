@@ -160,7 +160,7 @@ describe("plan-change", () => {
     const s = await site("unknown");
     try {
       await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
-      expect((await run(s, ["plan-change", "show", s.ws])).lines).toContain("Flags: stuck (the operator was told), foreign (a schedule made in Stripe is on the subscription), dropped (the card says the move is no longer scheduled).");
+      expect((await run(s, ["plan-change", "show", s.ws])).lines).toContain("Flags: stuck (the operator was told), foreign (a schedule made or edited in Stripe is on the subscription), dropped (the card says the move is no longer scheduled).");
     } finally {
       s.db.close();
     }
@@ -204,6 +204,46 @@ describe("plan-change", () => {
       expect((await run(s, ["plan-change", "show", s.ws])).lines.at(-1)).toContain("stuck (the operator was told; from a release that keeps failing)");
     } finally {
       s.db.close();
+    }
+  });
+
+  it("round 5: --paid-handled with no record is the usage; an overcharge over the cap needs --paid-handled; the flag and usage words", async () => {
+    const none = await site("unknown");
+    try {
+      await none.db.run("UPDATE workspace SET plan_change = NULL WHERE id = ?", [none.ws]);
+      expect((await run(none, ["plan-change", "clear", none.ws, "--paid-handled"])).code).toBe(2);
+    } finally {
+      none.db.close();
+    }
+    const over = await site("changed", { overDue: 150, charged: 5350 });
+    try {
+      expect(await run(over, ["plan-change", "clear", over.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.paidTaken] });
+      expect((await run(over, ["plan-change", "clear", over.ws, "--paid-handled"])).code).toBe(0);
+    } finally {
+      over.db.close();
+    }
+    const help = await run(none, ["help"]).catch(() => ({ code: 0, lines: [] as string[] }));
+    expect(help.lines.join("\n")).toContain("(a move between Mythicshot Personal and Essentials)");
+    expect(PLAN_CHANGE_SAID.downFlags({ foreign: 1 } as never)).toContain("foreign (a schedule made or edited in Stripe is on the subscription)");
+  });
+
+  it("activation rework 1 item 4: clear on a gone move still attached reads Stripe and refuses; the over-cap sentence names --paid-handled", async () => {
+    const gone = { v: 1, kind: "down", token: "b".repeat(32), state: "down_gone", plan_was: "yearly", sub: "sub_A", customer: "cus_A", from: "price_FAKE_YEARLY", to: "price_FAKE_PERSONAL", ends: NOW + 86_400_000, amount: 3600, cur: "usd", at: NOW - 200 * 86_400_000, schedule: "sub_sched_1Aaaaaaaaaaaaaaa", attached: 1, stuck: 1, stuckFrom: "foreign", foreign: 1 };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(gone), s.ws]);
+      s.stripe.subscriptions.get("sub_A")!.schedule = gone.schedule;
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.scheduleHeld] });
+      s.stripe.subscriptions.get("sub_A")!.schedule = null;
+      expect((await run(s, ["plan-change", "clear", s.ws])).code).toBe(0);
+    } finally {
+      s.db.close();
+    }
+    const over = await site("changed", { overDue: 150, charged: 5350 });
+    try {
+      expect((await run(over, ["plan-change", "show", over.ws])).lines.join("\n")).toContain("Charged 150 usd over the cap: credit it by hand in Stripe, then clear this with --paid-handled.");
+    } finally {
+      over.db.close();
     }
   });
 

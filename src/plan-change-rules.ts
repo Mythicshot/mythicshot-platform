@@ -16,7 +16,7 @@ import { auditStatement } from "./audit.ts";
 import { plansOnSale, type BillingRow, type Plan, type PriceList, type Standing } from "./billing-rules.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { SWEEP_ACTOR } from "./removal-rules.ts";
-import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, downOf, needsSql, settleDown } from "./plan-change-down-rules.ts";
+import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, RETRIES_RELEASE_SQL, downOf, needsSql, retriesRelease, settleDown } from "./plan-change-down-rules.ts";
 
 /**
  * The most calls a move down's settling makes (rework 2 R3, counted by path): the subscription read, its claim's write,
@@ -713,7 +713,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
     // A move down (Plan 14 step 3): settled from the subscription's facts; the sweep also reads its schedule.
     const down = downOf(read.text);
     if (down !== null) {
-      if (!DOWN_OPEN_STATES.includes(down.state) && !(down.state === "down_done" && down.attached === 1)) return "none";
+      if (!DOWN_OPEN_STATES.includes(down.state) && !retriesRelease(down)) return "none";
       if (room !== undefined && !room(DOWN_SETTLE_CALLS)) return "skipped";
       const facts = await readSub(down.sub, deps);
       const r = await settleDown(deps, workspaceId, read.text, down, facts === null ? null : { price: facts.price, status: facts.status ?? null, schedule: facts.schedule ?? null, cancelling: facts.cancelling === true }, by, by === "sweep");
@@ -734,7 +734,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
  * the one looked at longest ago first (`checked`: M6), and the one that clears a decided change after DECIDED_KEEP_MS (P3).
  * Fixed text.
  */
-export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.attached') = 1 OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
+export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR ${RETRIES_RELEASE_SQL} OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
 export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND NOT ${needsSql("plan_change", { retry: true })} AND json_extract(plan_change, '$.at') < ? AND (json_extract(plan_change, '$.dropped') IS NULL OR coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.at')) < ?)`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */

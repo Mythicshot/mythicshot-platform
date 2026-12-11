@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.122 (2026-12-11)
+
+- Changing plan: the Billing card shows a scheduled move, "Keep my current plan" and its explanations whatever prices the site has loaded, so they no longer vanish right after a restart.
+- A scheduled move that is still open a day after its date, or whose schedule was changed by hand in Stripe, is held for a person: the card says the move is being checked, the operator is told, and the site never releases a schedule it did not make.
+- Operators: `plan-change clear` needs `--paid-handled` for an overcharge over the cap too, and checks Stripe for any schedule still attached.
+- A signed notice from Stripe that the site refuses for its shape now records what kind of notice it was in the audit record.
+
 ## 0.1.121 (2026-12-11)
 
 - Changing plan, second part: an Essentials subscriber can schedule a move to Mythicshot Personal for the end of the time already paid, and undo it with "Keep my current plan" until then. Nothing is charged or sent back when it is scheduled. Like the move up, it is offered only on a site that sells both plans.

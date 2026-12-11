@@ -294,14 +294,16 @@ const usage = (name: string): string[] => [
   "      Give a workspace a plan for free, or take it back, as the Admin page does. Recorded in the audit record.",
   "  plan list",
   "      List the workspaces with a free plan, with the plan and its end date.",
-  // Approved wording (Ember for Alex, 11 Dec 2026) (the two plan-change usage lines and their descriptions)
+  // Approved wording (Ember for Alex, 11 Dec 2026) (the two plan-change usage lines and their descriptions; round 5 R7:
+  // "a move between Mythicshot Personal and Essentials")
   "  plan-change show <workspace id>",
-  "      On a site with billing: print the workspace's plan change in hand (Mythicshot Personal to Essentials): its state, the amounts and the Stripe ids. Changes nothing.",
+  "      On a site with billing: print the workspace's plan change in hand (a move between Mythicshot Personal and Essentials): its state, the amounts and the Stripe ids. Changes nothing.",
   "  plan-change clear <workspace id>",
   "      Remove it, so the subscriber can ask for a new preview: after money taken without the change was put right in Stripe, or a change stuck at Stripe was looked at. Refuses while Stripe still holds the change. Recorded in the audit record.",
   // Approved wording (Ember for Alex, 11 Dec 2026) (the --paid-handled usage line and its description)
   "  plan-change clear <workspace id> --paid-handled",
-  "      The same, after a payment taken for the change was refunded or credited in Stripe. Recorded in the audit record as handled.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (round 5 R6: the description naming an overcharge over the cap)
+  "      The same, after a payment taken for the change (or an overcharge over the cap) was refunded or credited in Stripe. Recorded in the audit record as handled.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -355,7 +357,9 @@ export const PLAN_CHANGE_SAID = {
   none: "This workspace has no plan change on record.",
   show: (ws: string, r: ChangeRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
-    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}.${r.creditUsed === undefined ? "" : ` Credit used: ${r.creditUsed} ${r.cur}.`} Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this.`}`,
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 4: the over-cap sentence ending "then clear
+    // this with --paid-handled.")
+    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}.${r.creditUsed === undefined ? "" : ` Credit used: ${r.creditUsed} ${r.cur}.`} Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this with --paid-handled.`}`,
     `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.price}, invoice ${r.invoice ?? "none"}.`,
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
   ],
@@ -378,7 +382,12 @@ export const PLAN_CHANGE_SAID = {
   downFlags: (r: DownRecord): string => {
     // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 10: where a stuck mark came from)
     const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
-    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 9: "foreign (a schedule made or edited in
+    // Stripe is on the subscription)")
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 2 m1: "reshaped (edited in Stripe around the move's
+    // moment; the site never releases it)" and, for a foreign or reshaped record, "attached (a schedule is still on the
+    // subscription after the move)")
+    const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? (r.stuckFrom === "foreign" || r.reshaped === 1 ? "attached (a schedule is still on the subscription after the move)" : "attached (the site's schedule is still on the subscription after the move)") : null, r.reshaped === 1 ? "reshaped (edited in Stripe around the move's moment; the site never releases it)" : null].filter((x) => x !== null);
     return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
   },
 } as const;
@@ -1879,7 +1888,13 @@ async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "e
  * or a confirmation is being sent; one plan_change_cleared row under the operator's fixed id, by "cli", with the state.
  */
 export async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  // --paid-handled with nothing that could have been paid (no billing, no record): the usage (round 5 R6).
+  const needless = () => {
+    for (const line of usage(usageName(process.env))) out(line);
+    return 2;
+  };
   if (!billingConfigured(deps.config)) {
+    if (parsed.paidHandled === true) return needless();
     out(PLAN_SAID.noBilling);
     return 0;
   }
@@ -1893,6 +1908,7 @@ export async function planChangeCommand(parsed: { kind: "plan-change"; action: "
   if (down !== null) return downChangeCommand(parsed, deps, out, opts, read.text!, down);
   const rec = recordOf(read.text);
   if (rec === null) {
+    if (parsed.paidHandled === true) return needless();
     out(PLAN_CHANGE_SAID.none);
     return 0;
   }
@@ -1903,7 +1919,8 @@ export async function planChangeCommand(parsed: { kind: "plan-change"; action: "
   const now = (opts.now ?? Date.now)();
   let paidSeen = false;
   // Money taken without the change: cleared only with --paid-handled, after it was refunded or credited (rework 4 item 7).
-  if (rec.state === "paid_unapplied") {
+  // An overcharge over the cap is money too: the same (round 5 R6).
+  if (rec.state === "paid_unapplied" || rec.overDue !== undefined) {
     if (parsed.paidHandled !== true) {
       out(PLAN_CHANGE_SAID.paidTaken);
       return 1;
@@ -2051,7 +2068,8 @@ async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId
     return 1;
   }
   // Open, or done with our schedule still attached (rework 3 item 7): Stripe read first.
-  if (DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1)) {
+  // Any record with the schedule still attached (done, or gone with a schedule edited in Stripe: activation rework 1 item 4).
+  if (DOWN_OPEN_STATES.includes(rec.state) || rec.attached === 1) {
     const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(deps.config.billing!.apiKey);
     let a;
     try {

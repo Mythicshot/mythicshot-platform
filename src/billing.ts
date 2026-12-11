@@ -36,7 +36,7 @@
 // or client secret is ever logged or put in an error or an address. The audit record holds the
 // workspace's id and short words only (src/audit.ts refuses anything else).
 import type { Hono } from "hono";
-import { actorNameOf, auditStatement, newAuditId } from "./audit.ts";
+import { actorNameOf, auditStatement, newAuditId, recordableWord } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -1138,11 +1138,29 @@ function clientSecret(v: unknown): v is string {
  * the value. One audit row, a billing problem for the admin, so a refused real answer is never
  * only "the payment service did not answer". A failure to record changes nothing.
  */
-export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null): Promise<void> {
+export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null, more: Record<string, string | number> = {}): Promise<void> {
+  await refusedNoticeRows(deps, { call, field }, more, workspaceId);
+}
+
+/**
+ * The billing_answer_refused row: with `more` when given; if the audit record refuses that row (a value it will not
+ * take), the plain row with the call and the field alone (activation rework 1 item 5), so the refusal is never lost.
+ * "full", "plain", or "none" when neither could be written (the answer stays refused either way).
+ */
+export async function refusedNoticeRows(deps: Deps, base: { call: string; field: string }, more: Record<string, string | number> = {}, workspaceId: string | null = null): Promise<"full" | "plain" | "none"> {
+  if (Object.keys(more).length > 0) {
+    try {
+      await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { ...base, ...more } })]);
+      return "full";
+    } catch {
+      // The plain row below.
+    }
+  }
   try {
-    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field } })]);
+    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: base })]);
+    return "plain";
   } catch {
-    // The answer stays refused either way.
+    return "none";
   }
 }
 
@@ -1372,14 +1390,15 @@ async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, admin
   if (read === "before") return "ok";
   const rec = downOf(read.text);
   // Open, or done with our schedule still attached after the move (rework 4 item 3).
-  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1))) return "ok";
+  // Open, or decided with the schedule still attached (after the move, or a schedule edited in Stripe: round 5 R5).
+  if (rec === null || rec.schedule === undefined || !(DOWN_OPEN_STATES.includes(rec.state) || rec.attached === 1)) return "ok";
   if (!room(7)) return "more";
   const by = await cancelledBy(deps, adminId);
   if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
   // A key of its own for this attempt (rework M3): a 500 Stripe saved for an earlier key never blocks the delete.
   const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, { token: rec.token, claim: downNonce() }));
   if (r === null) return "failed";
-  const after = rec.state === "down_done" ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
+  const after = rec.attached === 1 ? downNext(rec, {}, { attached: "released" }) : downNext(rec, { state: "down_gone" });
   await writeDown(deps, workspaceId, read.text, after, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
   return "ok";
 }
@@ -1483,24 +1502,29 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     let dropped = false;
     let attached = false;
     let held = false;
+    let checking = false;
     let blocked = false;
     if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
       const change = await readChange(deps, auth.workspaceId);
       if (change !== "before") {
         scheduled = scheduledOf(change.text, now);
-        held = heldOf(change.text);
+        held = heldOf(change.text, now);
+        checking = checkingOf(change.text);
         blocked = blocksMoves(change.text, row.plan, now);
         // Said under a free plan given meanwhile too (rework 4 item 17).
         dropped = ((standing.kind === "subscribed" && standing.endsAt === null) || standing.kind === "granted") && droppedOf(change.text, now);
+        // Being checked is never said with "no longer scheduled" (activation rework 1 M1).
+        if (checking) dropped = false;
       }
     }
     if (row.subscription !== null && row.plan === "personal") {
       const change = await readChange(deps, auth.workspaceId);
       attached = change !== "before" && attachedOf(change.text);
-      held = held || (change !== "before" && heldOf(change.text));
+      held = held || (change !== "before" && heldOf(change.text, now));
+      checking = checking || (change !== "before" && checkingOf(change.text));
     }
-    const moves = scheduled !== null || blocked || held ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), checkout });
+    const moves = scheduled !== null || blocked || held || checking ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), ...(held ? { plan_change_held: true } : {}), ...(checking ? { plan_change_checking: true } : {}), checkout });
   });
 
   /**
@@ -1736,11 +1760,42 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     }
     if (!isObj(event) || typeof event.type !== "string" || idOf(event.id, "event") === null || !isObj(event.data) || !isObj(event.data.object)) {
       // Signed by Stripe, yet of a shape not taken: noted, so it can be looked at.
-      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data");
+      await refused(deps, "notice", !isObj(event) ? "body" : typeof event.type !== "string" ? "type" : idOf(event.id, "event") === null ? "id" : "data", null, isObj(event) ? noticeKind(event) : {});
       return listenerRefused();
     }
     return handleNotice(deps, event.id as string, event.type, event.data.object);
   });
+}
+
+/**
+ * What kind a signed notice refused for its shape was, for its billing_answer_refused row: its `type`, its top-level
+ * `object` and its `api_version` when present and of the expected shape, and which of the top-level keys data,
+ * related_object and context it has (names only, as has_<key>: 1). Never a value from inside data, never anything
+ * free-form. The audit record takes words only (a letter first, letters, digits and _, at most 40), so each value is
+ * written with '.' and '-' as '_' (the version after "v_", as it starts with a digit), and left out when it does not
+ * fit then.
+ */
+function noticeKind(event: Obj): Record<string, string | number> {
+  // A word the audit record takes: its shape, and never what looks like part of a secret (activation rework 1 item 5).
+  const word = (v: string, prefix = "") => {
+    const w = prefix + v.replace(/[.-]/g, "_");
+    return recordableWord(w) ? w : null;
+  };
+  const out: Record<string, string | number> = {};
+  if (typeof event.type === "string" && /^[a-z0-9_.]{1,80}$/.test(event.type)) {
+    const w = word(event.type);
+    if (w !== null) out.type = w;
+  }
+  if (typeof event.object === "string" && /^[a-z0-9_.]{1,80}$/.test(event.object)) {
+    const w = word(event.object);
+    if (w !== null) out.object = w;
+  }
+  if (typeof event.api_version === "string" && /^[0-9a-z.-]{1,40}$/.test(event.api_version)) {
+    const w = word(event.api_version, "v_");
+    if (w !== null) out.api_version = w;
+  }
+  for (const k of ["data", "related_object", "context"] as const) if (Object.prototype.hasOwnProperty.call(event, k)) out[`has_${k}`] = 1;
+  return out;
 }
 
 // ---- The listener's work ----

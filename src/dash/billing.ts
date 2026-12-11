@@ -277,6 +277,19 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
  * The box of plans' words for the plans on sale (Plan 14): each plan's name, and its note with the price Stripe gives
  * ("$36 a year. 1 GB."); the yearly plan's note says its free months (the approved ", two months free" for two).
  */
+/**
+ * The Billing card's own words for a plan change in hand (round 5 O1): the scheduled move and its undo, its refusals,
+ * and the held, checking and dropped lines. Built whenever the billing script is (a site with billing), whatever the
+ * prices kept: only the offer of moves (the Change plan button and its box, changeBoxWords) needs the prices.
+ */
+function cardChangeWords() {
+  return {
+    stuck: PLAN_CHANGE_MORE_WORDS.stuck,
+    // Plan 14 step 3: the Billing card's scheduled move and its undo (the mockup's #bc-sched), word for word.
+    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept, dropped: DOWN_WORDS.dropped, checking: DOWN_WORDS.checking, footBefore: DOWN_WORDS.footBefore, goBefore: DOWN_WORDS.goBefore, personal: PERSONAL_PLAN_NAME, refused: { plan_change_too_late: DOWN_WORDS.tooLate, plan_change_not_scheduled: DOWN_WORDS.notScheduled, plan_change_undo_unavailable: DOWN_WORDS.undoUnavailable, plan_change_no_answer: DOWN_WORDS.noAnswer, plan_change_busy: DOWN_WORDS.busy } },
+  };
+}
+
 function changeBoxWords(offer: Offer) {
   const w = PLAN_CHANGE_WORDS;
   const free = offer.monthsFree === undefined ? "" : offer.monthsFree === 2 ? w.twoMonthsFree : PLAN_CHANGE_MORE_WORDS.monthsFree(offer.monthsFree);
@@ -293,8 +306,6 @@ function changeBoxWords(offer: Offer) {
     paidTitle: PLAN_CHANGE_MORE_WORDS.paidTitle,
     stuck: PLAN_CHANGE_MORE_WORDS.stuck,
     noAnswer: PLAN_CHANGE_MORE_WORDS.noAnswer,
-    // Plan 14 step 3: the Billing card's scheduled move and its undo (the mockup's #bc-sched), word for word.
-    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept, dropped: DOWN_WORDS.dropped, footBefore: DOWN_WORDS.footBefore, goBefore: DOWN_WORDS.goBefore, personal: PERSONAL_PLAN_NAME, refused: { plan_change_too_late: DOWN_WORDS.tooLate, plan_change_not_scheduled: DOWN_WORDS.notScheduled, plan_change_undo_unavailable: DOWN_WORDS.undoUnavailable, plan_change_no_answer: DOWN_WORDS.noAnswer, plan_change_busy: DOWN_WORDS.busy } },
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -352,19 +363,19 @@ const PLAN_CHANGE_PART = `
     if (d.plan !== "personal" || typeof d.ends !== "number" || !isFinite(d.ends) || d.lines.length === 0) return d;
     var lines = d.lines.slice();
     lines[0] = [lines[0][0], localDay(d.ends)];
-    return { token: d.token, plan: d.plan, ends: d.ends, title: d.title, lines: lines, total: d.total, foot: CHANGE.down.footBefore + undoUntil(d.ends) + CHANGE.down.stop, go: CHANGE.down.goBefore + localDay(d.ends), warn: d.warn };
+    return { token: d.token, plan: d.plan, ends: d.ends, title: d.title, lines: lines, total: d.total, foot: CARD.down.footBefore + undoUntil(d.ends) + CARD.down.stop, go: CARD.down.goBefore + localDay(d.ends), warn: d.warn };
   }
   function schedLine(s, line) {
     var sc = s.scheduled_change;
-    if (CHANGE === null || sc === null || typeof sc !== "object" || typeof sc.plan !== "string" || typeof sc.at !== "number") return null;
+    if (sc === null || typeof sc !== "object" || typeof sc.plan !== "string" || typeof sc.at !== "number") return null;
     var p = el("p", "pc-sched");
     p.id = "bc-sched";
-    var t = el("span", "", CHANGE.down.changesTo + sc.plan + CHANGE.down.on + localDay(sc.at) + CHANGE.down.stop);
+    var t = el("span", "", CARD.down.changesTo + sc.plan + CARD.down.on + localDay(sc.at) + CARD.down.stop);
     t.id = "bc-sched-text";
     p.appendChild(t);
     // Held: the undo could not be done and a person was told; said under the line on every load (rework 3 item 15).
     if (sc.held === true) {
-      var h = el("span", "hint", CHANGE.down.refused.plan_change_undo_unavailable);
+      var h = el("span", "hint", CARD.down.refused.plan_change_undo_unavailable);
       h.id = "bc-held";
       p.appendChild(document.createTextNode(" "));
       p.appendChild(h);
@@ -372,7 +383,7 @@ const PLAN_CHANGE_PART = `
     }
     // No undo while a confirmation or an undo is still in hand (the server says when it may be pressed).
     if (sc.undo !== true) return p;
-    var u = button("btn sm quiet", CHANGE.down.undo, "bc-undo");
+    var u = button("btn sm quiet", CARD.down.undo, "bc-undo");
     var giveBack = function (said) {
       u.disabled = false;
       sayOn(line, said);
@@ -382,9 +393,9 @@ const PLAN_CHANGE_PART = `
       Dash.api("POST", "/api/v1/billing/plan-change/undo", {}).then(function (res) {
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         var d = res.data;
-        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CHANGE.down.kept, function () { giveBack(CHANGE.down.kept); }); return; }
+        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CARD.down.kept, function () { giveBack(CARD.down.kept); }); return; }
         // A refusal of the undo: its own line, on the card drawn again from the state (or on this one if that cannot be read).
-        var said = d !== null && typeof d === "object" && typeof d.error === "string" && Object.prototype.hasOwnProperty.call(CHANGE.down.refused, d.error) ? CHANGE.down.refused[d.error] : null;
+        var said = d !== null && typeof d === "object" && typeof d.error === "string" && Object.prototype.hasOwnProperty.call(CARD.down.refused, d.error) ? CARD.down.refused[d.error] : null;
         if (said !== null && d.error !== "plan_change_no_answer" && d.error !== "plan_change_busy") { redraw(said, function () { giveBack(said); }); return; }
         giveBack(said !== null ? said : Dash.failure(res));
       }, function () {
@@ -730,7 +741,7 @@ const PLAN_CHANGE_PART = `
             // The Next payment row of the card of before written in the same day (rework 3 item 18).
             var next = $("bc-next");
             if (at !== null && next !== null) next.textContent = localDay(at);
-            sayOn(line, at === null ? Dash.failure(res) : CHANGE.down.changesTo + CHANGE.down.personal + CHANGE.down.on + localDay(at) + CHANGE.down.stop);
+            sayOn(line, at === null ? Dash.failure(res) : CARD.down.changesTo + CARD.down.personal + CARD.down.on + localDay(at) + CARD.down.stop);
           });
           return;
         }
@@ -802,6 +813,8 @@ export function billingScript(offer: Offer | null): string {
   var FREE = ${JSON.stringify(FREE_PLAN_WORDS)};
   var FREE_NOTICE_DAYS = ${FREE_PLAN_NOTICE_DAYS};
   var CHANGE = ${JSON.stringify(change)};
+  // The card's own words for a plan change in hand, whatever the prices kept (round 5 O1).
+  var CARD = ${JSON.stringify(cardChangeWords())};
   // A free plan's last free day from its stored end, the one convention the card uses while it runs and once it
   // ended, as the warning mail does (Alex's approved wording): the day of the moment just before the end.
   function lastFree(end) { return end - 1; }
@@ -989,13 +1002,15 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       // the customer's undo, said (rework 17).
       var sched = schedLine(s, line);
       if (sched !== null) c.appendChild(sched);
-      if (sched === null && s.plan_change_dropped === true && CHANGE !== null) {
-        var dh = el("p", "hint", CHANGE.down.dropped);
+      if (sched === null && s.plan_change_dropped === true) {
+        var dh = el("p", "hint", CARD.down.dropped);
         dh.id = "bc-dropped";
         c.appendChild(dh);
       }
       // A move-down record waiting for a person for another reason: step 2's approved line (rework 3 item 15).
-      if (s.plan_change_held === true && CHANGE !== null) c.appendChild(el("p", "hint", CHANGE.stuck));
+      if (s.plan_change_held === true) c.appendChild(el("p", "hint", CARD.stuck));
+      // A move whose schedule was edited in Stripe: being checked (round 5 R5).
+      if (s.plan_change_checking === true) c.appendChild(el("p", "hint", CARD.down.checking));
       var moves = sched !== null ? [] : changeMoves(s);
       if (moves.length > 0) acts.appendChild(changeButton(moves, line, currentOf(s)));
       if (s.manage === true) acts.appendChild(manageButton(line));
@@ -1011,12 +1026,14 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       // dropped, or a record held for a person, is said here too (rework 4 item 17).
       var gsched = schedLine(s, line);
       if (gsched !== null) c.appendChild(gsched);
-      if (gsched === null && s.plan_change_dropped === true && CHANGE !== null) {
-        var gdh = el("p", "hint", CHANGE.down.dropped);
+      if (gsched === null && s.plan_change_dropped === true) {
+        var gdh = el("p", "hint", CARD.down.dropped);
         gdh.id = "bc-dropped";
         c.appendChild(gdh);
       }
-      if (s.plan_change_held === true && CHANGE !== null) c.appendChild(el("p", "hint", CHANGE.stuck));
+      if (s.plan_change_held === true) c.appendChild(el("p", "hint", CARD.stuck));
+      // A move whose schedule was edited in Stripe: being checked (round 5 R5).
+      if (s.plan_change_checking === true) c.appendChild(el("p", "hint", CARD.down.checking));
       if (freeSoon(s) !== null) acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "ending") {
       title.textContent = ${planTitle};
