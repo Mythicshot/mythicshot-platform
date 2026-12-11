@@ -56,8 +56,9 @@ import {
   type Style,
   type Typeface,
 } from "../draw/model.ts";
-import { RETEXT_SIZE_RANGE, layoutRetext, retextFrom, retextState, withTypeface, type Measure } from "../draw/retext.ts";
-import { Fills, holesOf, isTouch, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
+import { RETEXT_SIZE_RANGE, layoutRetext, retextFrom, retextState, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
+import { FillPolicy, Fills, holesOf, isTouch, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
+import { attemptSave } from "./save-wait.ts";
 import { serveTouch, type WorkerScope } from "./touch-worker.ts";
 import { noteFor, withNote } from "./note.ts";
 import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } from "../draw/render.ts";
@@ -308,8 +309,30 @@ let plan: Plan = planFills([], { crop: { x: 0, y: 0, w: 1, h: 1 }, W: 1, H: 1, p
 function replan(): void {
   if (base === null) return;
   plan = planFills(items, view());
-  if (touchDragged() === null) fills.plan(plan);
+  // Nothing is sent while anything is dragged; a failed fill is tried again once per committed change.
+  const t = policy.tick(drag !== null, version);
+  if (t.plan) fills.plan(plan, { retry: t.retry });
 }
+
+const policy = new FillPolicy();
+
+/** Whether the size control is Replace text's (its selected object, or its tool with nothing selected). */
+const retextSized = () => {
+  const it = selItem();
+  return it !== null ? it.kind === "retext" : tool === "retext";
+};
+
+/**
+ * A value as the toolbar shows it: Replace text's size (CSS pixels) in the annotation size's own unit and
+ * mapping (sizeShown), so a number means the same text size for Text and for Replace text.
+ */
+const shownValue = (prop: "width" | "size") => (prop === "size" && retextSized() ? sizeShown(curStyle().size) : curStyle()[prop]);
+
+/** The size control's range in its own unit: Replace text's 6 to 400 pixels, converted; else the annotation sizes. */
+const sizeRange = () => (retextSized() ? { min: Math.round(sizeShown(RETEXT_SIZE_RANGE.min) * 10) / 10, max: Math.round(sizeShown(RETEXT_SIZE_RANGE.max) * 10) / 10 } : SIZE_RANGE);
+
+/** The touch-ups whose fill failed (their new text is not drawn over the unerased old one). */
+const failedTouches = () => new Set(items.filter((it) => isTouch(it) && fills.state(it.id) === "failed").map((it) => it.id));
 
 /** The status line for a touch-up the engine would refuse (nothing is erased). */
 const refusal = (reason: "invalid" | "outside" | "large" | "joint", it: Item | null = null) => refusalLine(reason, it !== null && it.kind === "retext");
@@ -343,7 +366,7 @@ function draw(): void {
   const live = drag === null || drag.mode === "press" || drag.mode === "crop" || drag.mode === "read" ? null : drag.mode === "draw" ? drag.it.id : sel;
   replan();
   const dragged = touchDragged();
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged])), holesOf(plan));
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged])), holesOf(plan), plan.firstPass, failedTouches());
   renderChrome();
   refresh();
 }
@@ -495,7 +518,7 @@ function refresh(): void {
     if (s.type === "checkbox") s.checked = cs.shadow;
     else setOn(s, cs.shadow);
   }
-  for (const d of all<HTMLInputElement>(".ie-dv")) if (d.readOnly) d.value = cs[d.dataset.prop as "width" | "size"].toFixed(1) + (d.dataset.suffix ?? "");
+  for (const d of all<HTMLInputElement>(".ie-dv")) if (d.readOnly) d.value = shownValue(d.dataset.prop as "width" | "size").toFixed(1) + (d.dataset.suffix ?? "");
   const obfSel = it !== null && it.kind === "obfuscate";
   for (const e of all(".ie-hidewrap")) e.hidden = !(tool === "obfuscate" || obfSel);
   for (const s of all<HTMLSelectElement>(".ie-hide")) s.value = obfSel ? it.mode : hideMode;
@@ -524,8 +547,8 @@ function refresh(): void {
   for (const [q, on] of shown) for (const e of all(q)) (e.closest<HTMLElement>(".ie-panel .ie-prow") ?? e).hidden = !on;
   if (touchKind !== null) for (const e of all(".ie-c-fillc")) e.hidden = true;
   for (const d of all<HTMLInputElement>(".ie-dv[data-prop=size]")) {
-    d.dataset.min = String(touchKind === "retext" ? RETEXT_SIZE_RANGE.min : SIZE_RANGE.min);
-    d.dataset.max = String(touchKind === "retext" ? RETEXT_SIZE_RANGE.max : SIZE_RANGE.max);
+    d.dataset.min = String(sizeRange().min);
+    d.dataset.max = String(sizeRange().max);
   }
   for (const e of all(".ie-selonly")) e.hidden = it === null;
   $("ie-edit-text").hidden = !hasText(it) && rt === null;
@@ -883,7 +906,8 @@ function commitText(): void {
       sel = it.id;
       draw();
       pic().focus({ preventScroll: true });
-      return say(TOUCH_WORDS.placed);
+      // Placed over a fill that failed: nothing was erased, and it says so, never "Text replaced".
+      return say(fills.state(it.id) === "failed" ? TOUCH_WORDS.fillFailed : TOUCH_WORDS.placed);
     }
     // Edited again: a new text is one undo step; nothing typed, or the same, keeps it as it was.
     if (v === "") {
@@ -1227,12 +1251,15 @@ function cancelDrag(): void {
 function initDragValue(el: HTMLInputElement): void {
   const prop = el.dataset.prop as "width" | "size";
   const speed = Number(el.dataset.speed);
-  // Replace text's size has its own range (old text is often smaller than an annotation's).
-  const range = () => (prop === "width" ? WIDTH_RANGE : selItem()?.kind === "retext" || (selItem() === null && tool === "retext") ? RETEXT_SIZE_RANGE : SIZE_RANGE);
-  const set = (v: number) => setStyle({ [prop]: Math.round(clamp(v, range().min, range().max) * 10) / 10 });
+  // Every value in the control's own unit (shownValue); Replace text's size is turned back into its pixels.
+  const range = () => (prop === "width" ? WIDTH_RANGE : sizeRange());
+  const set = (v: number) => {
+    const shown = Math.round(clamp(v, range().min, range().max) * 10) / 10;
+    setStyle({ [prop]: prop === "size" && retextSized() ? sizeFromShown(shown) : shown });
+  };
   const edit = () => {
     el.readOnly = false;
-    el.value = curStyle()[prop].toFixed(1);
+    el.value = shownValue(prop).toFixed(1);
     el.select();
   };
   const done = (keep: boolean) => {
@@ -1250,7 +1277,7 @@ function initDragValue(el: HTMLInputElement): void {
     el.focus();
     capture(el, e.pointerId);
     const x0 = e.clientX;
-    const v0 = curStyle()[prop];
+    const v0 = shownValue(prop);
     let movedAway = false;
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
@@ -1279,7 +1306,7 @@ function initDragValue(el: HTMLInputElement): void {
       const step = ({ ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
       if (step !== undefined) {
         e.preventDefault();
-        set(curStyle()[prop] + step);
+        set(shownValue(prop) + step);
       } else if (e.key === "Enter") {
         e.preventDefault();
         edit();
@@ -1469,7 +1496,8 @@ function showChoice(c: Choice): void {
 }
 
 function openSave(): void {
-  if (busy || base === null || drag !== null) return;
+  if (busy || base === null) return;
+  if (drag !== null) return say(TOUCH_WORDS.finishFirst);
   if (text !== null) commitText();
   // A crop frame not applied is removed and said, so nothing is saved as if it were cropped (the desktop
   // has no rule for it: it saves the whole picture and keeps the frame).
@@ -1509,24 +1537,16 @@ function closeSave(): void {
  */
 function asSaved(from: ImageBitmap): HTMLCanvasElement {
   replan();
-  return flatten(from, W, H, items, env, crop, fills.puts(), holesOf(plan)).canvas as HTMLCanvasElement;
+  return flatten(from, W, H, items, env, crop, fills.puts(), holesOf(plan), plan.firstPass).canvas as HTMLCanvasElement;
 }
 
-/** How long Save and Download wait for the touch-ups' fills (one at the engine's cap takes seconds). */
-const FILL_WAIT_MS = 60_000;
+/** The touch-ups that must be filled for the picture as it will be saved (those not wholly cropped away). */
+const touchesToFill = () => items.filter((it) => isTouch(it) && !plan.outside.has(it.id));
 
-/**
- * Whether every touch-up is filled, waiting for those still being made (Plan 21): Save and Download never
- * make a picture with a fill missing, so one failed or not made in time refuses them.
- */
-async function touchUpsReady(): Promise<boolean> {
+/** Whether every touch-up is filled now (no waiting: the one wait is the save attempt's, src/image/save-wait.ts). */
+function touchUpsReady(): boolean {
   replan();
-  const need = items.filter((it) => isTouch(it) && !plan.outside.has(it.id));
-  if (need.some((it) => fills.state(it.id) === "none")) return false;
-  let timer = 0;
-  await Promise.race([fills.idle(), new Promise<void>((r) => (timer = window.setTimeout(r, FILL_WAIT_MS)))]);
-  clearTimeout(timer);
-  return need.every((it) => fills.state(it.id) === "ready");
+  return touchesToFill().every((it) => fills.state(it.id) === "ready");
 }
 
 /** Takes the wait's own line off the status line (any other line stays). */
@@ -1534,35 +1554,54 @@ function clearFinishing(): void {
   if (msg?.text === TOUCH_WORDS.finishing) msg = null;
 }
 
-/** Ends a wait for the touch-ups' fills before a save (the dialog's Cancel, or Esc). */
-let saveWait: (() => void) | null = null;
+/** The save or download attempt under way (waiting for the fills), which the dialog's Cancel or Esc ends. */
+let attempt: { cancel(): void } | null = null;
 
 /** The dialog's buttons while it waits for the fills: Cancel alone works. */
 function dialogWaits(on: boolean): void {
   for (const b of all<HTMLButtonElement>("#ie-dialog [data-save]")) b.disabled = on && b.dataset.save !== "cancel";
 }
 
-/**
- * Before Save or Download, with the dialog still open: every touch-up filled, waiting for those still being
- * made (the status line says so, and Cancel ends the wait); "blocked" when one failed or is not made in time.
- */
-async function fillsBeforeSave(): Promise<"ready" | "blocked" | "cancelled"> {
+/** Ends a save attempt waiting for the fills: nothing is saved after it, the buttons come back for the next time. */
+function cancelAttempt(): void {
+  attempt?.cancel();
+  attempt = null;
+  dialogWaits(false);
+  clearFinishing();
+}
+
+/** Starts Save or Download from the dialog, waiting first, if it must, for the touch-ups' fills (one attempt, one wait). */
+function startAttempt(how: string, chosen: Choice): void {
+  if (attempt !== null || drag !== null) return;
+  if (text !== null) commitText();
   replan();
-  if (fills.pending()) {
-    say(TOUCH_WORDS.finishing);
-    dialogWaits(true);
-    let timer = 0;
-    const r = await Promise.race([
-      fills.idle().then(() => "done" as const),
-      new Promise<"cancelled">((res) => (saveWait = () => res("cancelled"))),
-      new Promise<"done">((res) => (timer = window.setTimeout(() => res("done"), FILL_WAIT_MS))),
-    ]);
-    clearTimeout(timer);
-    saveWait = null;
-    dialogWaits(false);
-    if (r === "cancelled") return "cancelled";
-  }
-  return (await touchUpsReady()) ? "ready" : "blocked";
+  const a = attemptSave({
+    pending: () => {
+      replan();
+      return fills.pending();
+    },
+    ready: touchUpsReady,
+    idle: () => fills.idle(),
+    later: (fn, ms) => {
+      const t = window.setTimeout(fn, ms);
+      return () => clearTimeout(t);
+    },
+    say: (line) => (line === "" ? (clearFinishing(), refresh()) : say(line)),
+    waiting: dialogWaits,
+    close: closeSave,
+    go: () => {
+      if (how === "replace" || how === "new") void save(how, chosen);
+      else if (how === "download") void download(chosen);
+    },
+    blocked: () => {
+      say(TOUCH_WORDS.saveBlocked);
+      toast(TOUCH_WORDS.saveBlocked);
+    },
+  });
+  attempt = a;
+  void a.done.then(() => {
+    if (attempt === a) attempt = null;
+  });
 }
 
 async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
@@ -1587,7 +1626,7 @@ async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
   };
   try {
     // Every touch-up filled first; else nothing is made or sent.
-    if (!(await touchUpsReady())) return finish(TOUCH_WORDS.saveBlocked);
+    if (!touchUpsReady()) return finish(TOUCH_WORDS.saveBlocked);
     const note = noteFor(shownTouches(items, plan, W, H));
     const sent = asSaved(base);
     const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality), note);
@@ -1731,7 +1770,7 @@ async function download(chosen: Choice): Promise<void> {
   const title = item.title;
   let line: string = MAKE_FAILED.failed;
   try {
-    if (!(await touchUpsReady())) throw new Error(TOUCH_WORDS.saveBlocked);
+    if (!touchUpsReady()) throw new Error(TOUCH_WORDS.saveBlocked);
     const sent = asSaved(base);
     const e = downloadEncoding(chosen.format, chosen.quality);
     const mime = mimeOf(e);
@@ -1824,30 +1863,14 @@ function wire(): void {
     if (b.classList.contains("ie-later")) return say(notYet(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     if (b.dataset.save !== undefined) {
       const how = b.dataset.save;
-      // Cancel changes nothing (and ends a wait for the touch-ups' fills).
+      // Cancel changes nothing (and ends a wait for the touch-ups' fills: nothing is saved after it).
       if (how === "cancel") {
-        saveWait?.();
-        clearFinishing();
+        cancelAttempt();
         closeSave();
         return refresh();
       }
-      if (saveWait !== null) return;
       // The Format row as chosen, read before the dialog closes.
-      const chosen = choice();
-      void (async () => {
-        if (drag !== null) return;
-        if (text !== null) commitText();
-        const ready = await fillsBeforeSave();
-        if (ready === "cancelled") return;
-        closeSave();
-        if (ready === "blocked") {
-          say(TOUCH_WORDS.saveBlocked);
-          return toast(TOUCH_WORDS.saveBlocked);
-        }
-        clearFinishing();
-        if (how === "replace" || how === "new") void save(how, chosen);
-        else if (how === "download") void download(chosen);
-      })();
+      startAttempt(how, choice());
       return;
     }
     // While a save runs, only the view changes (zoom, the panel): nothing that edits.
@@ -1913,8 +1936,7 @@ function wire(): void {
     if ($("ie").hidden || narrow.matches || busy) return;
     if (!$("ie-dialog").hidden) {
       if (e.key === "Escape") {
-        saveWait?.();
-        clearFinishing();
+        cancelAttempt();
         closeSave();
         refresh();
       }

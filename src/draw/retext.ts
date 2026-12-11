@@ -5,6 +5,7 @@
 // are tested alone (test/touch-tools.test.ts).
 import { BOLD_OFFSET, BOLD_SLOPE, CAP_RATIO } from "../touch/constants.ts";
 import type { TextAnalysis } from "../touch/text.ts";
+import { fontPx } from "./text.ts";
 import type { Box, FillMode, Keep, RetextItem, Style, Typeface } from "./shapes.ts";
 
 /** Each typeface as the browser's own generic family (decision 9: the old face cannot be known from pixels). */
@@ -12,6 +13,15 @@ export const FAMILY: Readonly<Record<Typeface, string>> = { interface: "system-u
 
 /** The sizes new text may be given, in CSS pixels: wider than the annotation text's, since old text is often small. */
 export const RETEXT_SIZE_RANGE = { min: 6, max: 400 } as const;
+
+/**
+ * Replace text's size (CSS pixels) as the size control shows it: in the annotation size's own unit and
+ * mapping (src/draw/text.ts, fontPx: an annotation of size S is drawn at fontPx(S) CSS pixels), so a number
+ * means the same text size for Text and for Replace text.
+ */
+export const sizeShown = (px: number): number => px / fontPx(1);
+/** The CSS pixels of a size typed or dragged in the size control (sizeShown's inverse). */
+export const sizeFromShown = (v: number): number => fontPx(v);
 
 /** The engine's size in half pixels for a cap height (SPEC.md 8.16): cap height over the typeface's ratio, rounded half up. */
 const halfSize = (cap: number, face: Typeface) => Math.floor((cap * 4000 + CAP_RATIO[face]) / (2 * CAP_RATIO[face]));

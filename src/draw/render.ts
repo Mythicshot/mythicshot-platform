@@ -80,7 +80,7 @@ function hide(ctx: Ctx, it: Item & { kind: "obfuscate" }, W: number, H: number, 
  * Draws `base` cut to `crop` (W x H, its default the whole of a W x H base) and every item onto `ctx`,
  * which is W x H; the item `live` (being dragged) has its shadow made fresh and not kept.
  */
-export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, shadows = new ShadowCache(), live: number | null = null, crop: Crop = { x: 0, y: 0, w: W, h: H }, puts: readonly Put<unknown>[] = [], holes: readonly Box[] = []): void {
+export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, shadows = new ShadowCache(), live: number | null = null, crop: Crop = { x: 0, y: 0, w: W, h: H }, puts: readonly Put<unknown>[] = [], holes: readonly Box[] = [], firstPass: ReadonlySet<number> = new Set(), failed: ReadonlySet<number> = new Set()): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "source-over";
@@ -93,25 +93,26 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
     ctx.fillStyle = NEUTRAL_FILL;
     for (const h of holes) ctx.fillRect(h.x, h.y, h.w, h.h);
   }
-  // A part to hide that a touch-up reaches is hidden in that picture first (the engine read it so), so the
-  // hiding below never mixes a patch with pixels it did not hide (a block half patched would tell the sum
-  // of its other half): what shows there is made from the hidden picture only.
-  // Every block of it that a touch-up reaches is made neutral as a whole first, so a hidden block shows either
-  // its whole mean, as before, or nothing at all: never the mean of a part of it.
+  // The hiding done before the touch-ups are put in, by the one rule the fills read it by (firstPassOf,
+  // src/image/touch.ts: every part to hide meeting a touch-up's work area, and those overlapping it): so
+  // the engine reads exactly what is drawn, and the hiding below never mixes a patch with pixels it did not
+  // hide (a block half patched would tell the sum of its other half). Every block of it that a touch-up
+  // reaches is made neutral as a whole first, so a hidden block shows either its whole mean, as before, or
+  // nothing at all: never the mean of a part of it.
   for (const it of items) {
-    if (kindOf(it).layer !== "hide") continue;
+    if (kindOf(it).layer !== "hide" || !firstPass.has(it.id)) continue;
     const a = pixelArea(it as Item & { kind: "obfuscate" }, W, H);
     if (a === null) continue;
     const covers = holes.map((h) => blocksOver(a, h, scale.w, scale.h)).filter((c) => c !== null);
-    if (covers.length === 0) continue;
     ctx.fillStyle = NEUTRAL_FILL;
     for (const c of covers) ctx.fillRect(c.x, c.y, c.w, c.h);
     hide(ctx, it as Item & { kind: "obfuscate" }, W, H, scale);
   }
-  // The touch-ups' patches, then Replace text's new text where its area is filled: the picture as touched up.
+  // The touch-ups' patches, then Replace text's new text: over its patch, or over the neutral one while it is
+  // being filled (the person's own text, nothing of the picture), or alone where its area was cropped away;
+  // never over a fill that failed.
   for (const p of puts) ctx.putImageData(p.image as ImageData, p.x, p.y, p.dx, p.dy, p.dw, p.dh);
-  const filled = new Set(puts.map((p) => p.id));
-  for (const it of items) if (kindOf(it).layer === "touch" && filled.has(it.id)) kindOf(it).draw(painter(ctx), it, env.widthOf, null);
+  for (const it of items) if (kindOf(it).layer === "touch" && !failed.has(it.id)) kindOf(it).draw(painter(ctx), it, env.widthOf, null);
   for (const it of items) {
     const def = kindOf(it);
     if (def.layer === "touch") continue;
@@ -138,8 +139,8 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
 }
 
 /** The picture cut to `crop` with its touch-ups put in and its items drawn in, on a fresh canvas of its own: what Save and Download make (the crop is never left out). */
-export function flatten(base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, crop: Crop, puts: readonly Put<unknown>[] = [], holes: readonly Box[] = []): Surface {
+export function flatten(base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, crop: Crop, puts: readonly Put<unknown>[] = [], holes: readonly Box[] = [], firstPass: ReadonlySet<number> = new Set()): Surface {
   const out = env.surface(W, H);
-  renderPicture(out.ctx, base, W, H, items, env, new ShadowCache(), null, crop, puts, holes);
+  renderPicture(out.ctx, base, W, H, items, env, new ShadowCache(), null, crop, puts, holes, firstPass);
   return out;
 }

@@ -7,7 +7,7 @@
 //
 // Coordinates are the picture's own pixels. The list order is the drawing order, newest on top.
 import { KINDS, kindOf, stepRadius } from "./kinds.ts";
-import { clamp, norm, type Box, type Colour, type HideAs, type Item, type Kind, type Point } from "./shapes.ts";
+import { clamp, inside, norm, type Box, type Colour, type HideAs, type Item, type Kind, type Point } from "./shapes.ts";
 import type { WidthOf } from "./text.ts";
 
 export * from "./shapes.ts";
@@ -37,14 +37,29 @@ export const bounds = (it: Item, widthOf: WidthOf): Box => kindOf(it).bounds(it,
 /** Whether `p` touches the item within `tol` picture pixels plus half its line width (the desktop's Item::hit). */
 export const hits = (it: Item, p: Point, tol: number, widthOf: WidthOf): boolean => kindOf(it).hit(it, p, tol + it.style.width / 2, widthOf);
 
+/** Box annotations hit anywhere in their box though nothing is drawn inside it: hit only near their edge over a touch-up. */
+const EDGE_ONLY = new Set(["ellipse", "circle", "group"]);
+const openBox = (it: Item) => (it.kind === "highlight" || it.kind === "obfuscate" ? true : EDGE_ONLY.has(it.kind) && it.style.fill === null);
+
 /**
  * The topmost item under `p`, or null. A touch-up is part of the picture, painted under every annotation
- * (Plan 21), so annotations are hit first, then touch-ups, each topmost first.
+ * (Plan 21), so annotations are hit first, then touch-ups, each topmost first; but where a touch-up is
+ * under `p`, an open box annotation (an unfilled ellipse, circle or group, a highlight, an area to hide)
+ * counts only near its edge, as an unfilled rectangle always does, so the touch-up inside it can be clicked.
  */
 export function itemAt(items: readonly Item[], p: Point, tol: number, widthOf: WidthOf): Item | null {
-  for (const touch of [false, true]) {
-    for (let i = items.length - 1; i >= 0; i--) if ((kindOf(items[i]).layer === "touch") === touch && hits(items[i], p, tol, widthOf)) return items[i];
+  const touchUnder = items.some((it) => kindOf(it).layer === "touch" && hits(it, p, tol, widthOf));
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (kindOf(it).layer === "touch" || !hits(it, p, tol, widthOf)) continue;
+    if (touchUnder && openBox(it)) {
+      const b = bounds(it, widthOf);
+      const t = tol + it.style.width / 2;
+      if (inside({ x: b.x + t, y: b.y + t, w: b.w - 2 * t, h: b.h - 2 * t }, p, 0)) continue;
+    }
+    return it;
   }
+  for (let i = items.length - 1; i >= 0; i--) if (kindOf(items[i]).layer === "touch" && hits(items[i], p, tol, widthOf)) return items[i];
   return null;
 }
 

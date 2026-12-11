@@ -11,7 +11,8 @@ import { cropBy, defaultStyle, moved, movedWithin, resized, settled, type Crop, 
 import { TOUCH_NEUTRAL, blocksOver, hideArea } from "../src/draw/pixels.ts";
 import { ShadowCache, renderPicture, type RenderEnv } from "../src/draw/render.ts";
 import { Fills, answer, holesOf, planFills, textJob, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
-import { blank, noise, rect, type Pic } from "./touch-pictures.ts";
+import { Mask4, blank, glyphs, noise, rect, type Pic } from "./touch-pictures.ts";
+import { blockSize } from "../src/editor/picture.ts";
 
 const style = defaultStyle();
 const env: RenderEnv = { surface: () => { throw new Error("no layer is needed"); }, widthOf: (s) => s.length * 10 };
@@ -61,7 +62,8 @@ function pixelCtx(W: number, H: number) {
 }
 
 /** An editor's picture state on one loaded picture: its items and crop, its fills (the real engine, answered at once), flattened as Save flattens. */
-function editor(original: Pic) {
+function editor(original: Pic, opts: { paddedMax?: number } = {}) {
+  const run = (r: FillRequest) => answer(r, opts.paddedMax);
   let crop: Crop = { x: 0, y: 0, w: original.width, h: original.height };
   let items: Item[] = [];
   const queue: FillRequest[] = [];
@@ -79,27 +81,29 @@ function editor(original: Pic) {
     plan = planFills(items, view());
     expect(plan.refused.size, "nothing refused").toBe(0);
     fills.plan(plan);
-    while (queue.length > 0) fills.answer(answer(queue.shift()!));
+    while (queue.length > 0) fills.answer(run(queue.shift()!));
   };
   const flatten = async () => {
     await fills.idle();
     expect(fills.failed()).toBe(false);
     const out = pixelCtx(crop.w, crop.h);
-    renderPicture(out.ctx, original as unknown as CanvasImageSource, crop.w, crop.h, items, env, new ShadowCache(), null, crop, fills.puts(), holesOf(plan));
+    renderPicture(out.ctx, original as unknown as CanvasImageSource, crop.w, crop.h, items, env, new ShadowCache(), null, crop, fills.puts(), holesOf(plan), plan.firstPass, new Set(items.filter((i) => fills.state(i.id) === "failed").map((i) => i.id)));
     return out;
   };
   /** Reads old text in a box on the picture shown, as the page does. */
   const readText = async (box: Rect) => {
-    const p = fills.readText(textJob(box, items, view(), "interface") as TextJob);
-    while (queue.length > 0) fills.answer(answer(queue.shift()!));
+    const job = textJob(box, items, view(), "interface");
+    if ("refused" in job) return job;
+    const p = fills.readText(job as TextJob);
+    while (queue.length > 0) fills.answer(run(queue.shift()!));
     return p;
   };
   return { set, flatten, read: readText, puts: () => fills.puts(), busy: () => items.some((i) => fills.busy(i.id)), get items() { return items; }, get crop() { return crop; } };
 }
 
 /** A screenshot-like picture: a plain card on a ground, rows with lines, and "words" (dark blocks). */
-function screenshot(): Pic {
-  const p = blank(180, 120, [244, 245, 248, 255]);
+function screenshot(width = 180, height = 120): Pic {
+  const p = blank(width, height, [244, 245, 248, 255]);
   rect(p, 10, 10, 160, 100, [255, 255, 255, 255]);
   for (let y = 28; y < 110; y += 16) rect(p, 10, y, 160, 1, [210, 214, 220, 255]);
   rect(p, 90, 10, 1, 100, [225, 225, 230, 255]);
@@ -292,9 +296,9 @@ describe("a touch-up is part of the picture", () => {
 });
 
 /** The pair of pictures that differ only inside `boxes`, and the flattened result of the same edits on each. */
-async function pair(boxes: Rect[], edits: (ed: ReturnType<typeof editor>) => void | Promise<void>, seedB = 2): Promise<[Uint8ClampedArray, Uint8ClampedArray]> {
-  const a = editor(secretIn(screenshot(), boxes, 1));
-  const b = editor(secretIn(screenshot(), boxes, seedB));
+async function pair(boxes: Rect[], edits: (ed: ReturnType<typeof editor>) => void | Promise<void>, seedB = 2, size: [number, number] = [180, 120], paddedMax?: number): Promise<[Uint8ClampedArray, Uint8ClampedArray]> {
+  const a = editor(secretIn(screenshot(...size), boxes, 1), { paddedMax });
+  const b = editor(secretIn(screenshot(...size), boxes, seedB), { paddedMax });
   await edits(a);
   await edits(b);
   return [(await a.flatten()).px, (await b.flatten()).px];
@@ -311,10 +315,12 @@ describe("nothing inside a touch-up reaches a hidden area, nor through one (P1)"
       ["partly under the erase (erase reaching into it)", obf(20, 50, 60, 40, mode)],
     ];
     for (const [what, o] of cases) {
-      it(`${mode}, an Obfuscate area ${what}, either first: the same bytes whatever was in the box`, async () => {
-        for (const items of [[o, e()], [e(), o]]) {
-          const [a, b] = await pair([box], (ed) => ed.set(items));
-          expect(same(a, b), JSON.stringify(items.map((i) => i.kind))).toBe(true);
+      it(`${mode}, an Obfuscate area ${what}, either first: the same bytes whatever was in the box (blocks of 8 and 15, and the region given alone)`, async () => {
+        for (const [size, paddedMax] of [[[180, 120], undefined], [[900, 600], undefined], [[180, 120], 0]] as [[number, number], number | undefined][]) {
+          for (const items of [[o, e()], [e(), o]]) {
+            const [a, b] = await pair([box], (ed) => ed.set(items), 2, size, paddedMax);
+            expect(same(a, b), JSON.stringify([size, paddedMax, items.map((i) => i.kind)])).toBe(true);
+          }
         }
       });
     }
@@ -381,5 +387,98 @@ describe("what a crop removed never reaches the saved picture (P2)", () => {
     undone.set([erasing(1, 10, 10, 20, 8)], crop);
     undone.set([erasing(1, 40, 30, 20, 8)], { x: 0, y: 0, w: 180, h: 120 });
     expect(same((await plain.flatten()).px, (await undone.flatten()).px)).toBe(true);
+  });
+});
+
+describe("a reading never reads what an earlier touch-up removed (round 2, M1)", () => {
+  /** A white picture with a "word" (glyphs) to read at 115..., and a secret word under an earlier erase at 20..., its colour and length the secret. */
+  function words(colour: [number, number, number, number], secret: string): Pic {
+    const p = blank(300, 120, [255, 255, 255, 255]);
+    const m = new Mask4(300, 120);
+    glyphs(m, "TILE", 115 * 4, 56 * 4, 64, 6);
+    m.paintOn(p, [26, 32, 44, 255]);
+    const s = new Mask4(300, 120);
+    glyphs(s, secret, 20 * 4, 56 * 4, 64, 8);
+    s.paintOn(p, colour);
+    return p;
+  }
+  const A = () => words([200, 20, 20, 255], "HELLO");
+  const B = () => words([20, 20, 200, 255], "HI");
+  const erase = erasing(1, 18, 36, 92, 24);
+  const earlierText: Item = { id: 1, kind: "retext", area: { x: 18, y: 36, w: 92, h: 24 }, mode: "lines", text: "x", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: 20, right: 60, baseline: 56, cap: 16, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: 20, y: 56 }, ink: { x: 20, y: 40, w: 4, h: 16 }, style } as Item;
+
+  for (const [what, earlier] of [["an erase", erase], ["an earlier Replace text's area", earlierText]] as const) {
+    for (const [where, box, crop] of [
+      ["over the erased word", { x: 16, y: 34, w: 96, h: 28 }, null],
+      ["straddling it and its neighbour", { x: 90, y: 34, w: 90, h: 28 }, null],
+      ["with only its ring touching it", { x: 113, y: 36, w: 66, h: 24 }, null],
+      ["inside an applied crop, ring touching", { x: 103, y: 26, w: 66, h: 24 }, { x: 10, y: 10, w: 280, h: 100 }],
+    ] as const) {
+      it(`${what}, the reading box ${where}: the same answer whatever was erased`, async () => {
+        const answers = [];
+        for (const pic of [A(), B()]) {
+          const ed = editor(pic);
+          const c = crop ?? { x: 0, y: 0, w: 300, h: 120 };
+          ed.set([moved(earlier, -c.x, -c.y)], c);
+          answers.push(await ed.read(box));
+        }
+        expect(answers[0]).toEqual(answers[1]);
+        if (where.startsWith("over") || where.startsWith("straddling")) expect(answers[0]).toEqual({ refused: "covered" });
+      });
+    }
+  }
+});
+
+describe("nothing beyond what Obfuscate alone shows (round 2, m2)", () => {
+  /** The picture with the pixels of every block cell of `area` reversed in order: the same block means, nothing else the same. */
+  function permuted(p: Pic, area: Rect): Pic {
+    const out = { ...p, data: new Uint8ClampedArray(p.data) };
+    const b = blockSize(p.width, p.height);
+    const cuts = (len: number) => {
+      const n = Math.max(1, Math.floor(len / b));
+      return Array.from({ length: n }, (_, i) => [i * b, i === n - 1 ? len : (i + 1) * b]);
+    };
+    for (const [y0, y1] of cuts(area.h)) for (const [x0, x1] of cuts(area.w)) {
+      const cell: number[] = [];
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) cell.push(((area.y + y) * p.width + area.x + x) * 4);
+      const vals = cell.map((i) => p.data.slice(i, i + 4)).reverse();
+      cell.forEach((i, k) => out.data.set(vals[k], i));
+    }
+    return out;
+  }
+  const area = { x: 60, y: 28, w: 48, h: 32 };
+  for (const mode of ["pixelate", "blur"] as const) {
+    it(`${mode}: an erase or a Replace text's area adjacent, over or inside, in both orders`, async () => {
+      const obf: Item = { id: 1, kind: "obfuscate", ...area, mode, style };
+      const retextArea = (r: Rect): Item => ({ id: 2, kind: "retext", area: r, mode: "lines", text: "", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: r.x, right: r.x + r.w, baseline: r.y + r.h, cap: 7, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: r.x, y: r.y + r.h }, ink: { x: r.x, y: r.y, w: 4, h: 4 }, style }) as Item;
+      const touches = [erasing(2, 30, 40, 28, 12), erasing(2, 90, 40, 40, 12), erasing(2, 70, 36, 20, 10), retextArea({ x: 90, y: 40, w: 40, h: 12 })];
+      for (const size of [[180, 120], [900, 600]] as [number, number][]) {
+        const a = secretIn(screenshot(...size), [area], 7);
+        const b = permuted(a, area);
+        for (const t of touches) {
+          for (const items of [[obf, t], [t, obf]]) {
+            const ea = editor(a);
+            const eb = editor(b);
+            ea.set(items);
+            eb.set(items);
+            expect(same((await ea.flatten()).px, (await eb.flatten()).px), JSON.stringify([size, t, items[0].kind])).toBe(true);
+          }
+        }
+      }
+    });
+  }
+});
+
+describe("Replace text's new text and its area's fill (round 2, minors 4 and 6)", () => {
+  const r = (over: Partial<Item> = {}): Item => ({ id: 3, kind: "retext", area: { x: 20, y: 20, w: 40, h: 12 }, mode: "lines", text: "New", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: 22, right: 58, baseline: 30, cap: 7, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: 22, y: 30 }, ink: { x: 22, y: 22, w: 20, h: 9 }, style, ...over }) as Item;
+  const texts = (items: Item[], failed: number[]) => {
+    const out = pixelCtx(180, 120);
+    renderPicture(out.ctx, screenshot() as unknown as CanvasImageSource, 180, 120, items, env, new ShadowCache(), null, { x: 0, y: 0, w: 180, h: 120 }, [], [{ x: 18, y: 18, w: 44, h: 16 }], new Set(), new Set(failed));
+    return out.calls.filter((c) => c === "text").length;
+  };
+  it("drawn over the neutral patch while its fill is made; never over a failed one; drawn when its area was cropped away", () => {
+    expect(texts([r()], [])).toBe(1);
+    expect(texts([r()], [3])).toBe(0);
+    expect(texts([r({ area: { x: -80, y: 20, w: 40, h: 12 } } as Partial<Item>)], [])).toBe(1);
   });
 });

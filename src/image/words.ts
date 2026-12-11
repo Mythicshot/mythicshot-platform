@@ -151,6 +151,8 @@ export const TOUCH_WORDS = {
   readFailed: "The text could not be read. Drag the box again.",
   // Approved wording (Ember for Alex, 11 Dec 2026): Save or Download waiting for the touch-ups' fills (Cancel stops it).
   finishing: "Finishing the touch-ups before saving…",
+  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Ctrl+S while something is being dragged.
+  finishFirst: "Finish what you are doing, then save.",
 } as const;
 
 /** NEW: why the new picture was not made in the browser. */

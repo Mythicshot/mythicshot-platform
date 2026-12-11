@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultStyle, type Item } from "../src/draw/model.ts";
 import { blocksOver, hideArea } from "../src/draw/pixels.ts";
-import { Fills, KEPT_BYTES, NEUTRAL, PADDED_MAX_PIXELS, answer, eraseArea, holesOf, planFills, sourceOf, textJob, textRegion, transferOf, type FillAnswer, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
+import { Fills, FillPolicy, KEPT_BYTES, NEUTRAL, PADDED_MAX_PIXELS, answer, eraseArea, firstPassOf, holesOf, planFills, sourceOf, textJob, textRegion, transferOf, type FillAnswer, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
 import { serveTouch } from "../src/image/touch-worker.ts";
 import { ERASE_MAX_WORK_PIXELS } from "../src/touch/constants.ts";
 import { erase, eraseWithStats, readable, type Box } from "../src/touch/erase.ts";
@@ -132,8 +132,9 @@ describe("planning the fills", () => {
     expect(plan.refused.size).toBe(0);
     const part = plan.parts.get(4)!;
     const job = plan.jobs.get(part.key)!;
-    expect([job.box, job.mode, job.hides, job.patch, part.part, job.origin]).toEqual([{ x: 20, y: 30, w: 40, h: 10 }, "lines", [], { x: 18, y: 28, w: 44, h: 14 }, { x: 18, y: 28, w: 44, h: 14 }, { x: 50, y: 40 }]);
-    expect(job.work).toEqual({ x: 14, y: 24, w: 52, h: 22 });
+    // Away from the crop's edges the job is the loaded picture's own (round 2): read there, put back shifted.
+    expect([job.box, job.mode, job.hides, job.patch, part.part, job.origin, job.shift]).toEqual([{ x: 70, y: 70, w: 40, h: 10 }, "lines", [], { x: 68, y: 68, w: 44, h: 14 }, { x: 18, y: 28, w: 44, h: 14 }, { x: 0, y: 0 }, { x: 50, y: 40 }]);
+    expect(job.work).toEqual({ x: 64, y: 64, w: 52, h: 22 });
   });
 
   it("an applied crop is the picture's edge: a box at it reads nothing past it, and the crop is part of the job", () => {
@@ -203,10 +204,12 @@ describe("planning the fills", () => {
     const base = job(items, view(p));
     expect(job([...items, { id: 7, kind: "rect", x: 0, y: 0, w: 5, h: 5, style }], view(p)).key).toBe(base.key);
     expect(job([hidden(1, 61, 25, 30, 30), items[1], items[2]], view(p)).key).not.toBe(base.key);
-    // Under a crop the picture is the crop: the hidden area is named on it, and the job is another.
+    // Under a crop away from it, the same job (round 2); at the crop's edge, the crop's own.
     const shifted = items.map((i) => ({ ...i, x: (i as { x: number }).x - 10, y: (i as { y: number }).y - 5 })) as Item[];
-    const cut = job(shifted, view(p, { x: 10, y: 5, w: 290, h: 195 }));
-    expect(cut.hides).toEqual([{ x: 50, y: 20, w: 30, h: 30, mode: "pixelate" }]);
+    expect(job(shifted, view(p, { x: 10, y: 5, w: 290, h: 195 })).key).toBe(base.key);
+    const edge = items.map((i) => ({ ...i, x: (i as { x: number }).x - 18, y: (i as { y: number }).y - 5 })) as Item[];
+    const cut = job(edge, view(p, { x: 18, y: 5, w: 282, h: 195 }));
+    expect(cut.hides).toEqual([{ x: 42, y: 20, w: 30, h: 30, mode: "pixelate" }]);
     expect(cut.key).not.toBe(base.key);
   });
 });
@@ -295,7 +298,7 @@ describe("the queue of fills", () => {
     expect([fills.state(1), sent.length]).toEqual(["ready", 2]);
   });
 
-  it("a failed fill is said and stays failed while nothing changes; any change of what is wanted (Undo, a move) tries it again; a lost worker fails only the job it held", async () => {
+  it("a failed fill is said and stays failed while nothing is committed; a committed change (Undo, a move) tries it again; a lost worker fails only the job it held", async () => {
     const { sent, changed, fills, reply } = harness(p);
     fills.plan(planFills([erased(1, 10, 10, 20, 10), erased(2, 100, 100, 20, 10)], view(p)));
     fills.answer({ id: sent[0].id, ok: false });
@@ -305,9 +308,9 @@ describe("the queue of fills", () => {
     // Drawn again with nothing changed: not tried again.
     fills.plan(planFills([erased(1, 10, 10, 20, 10), erased(2, 100, 100, 20, 10)], view(p)));
     expect(sent).toHaveLength(2);
-    // Something else wanted, then back (an Undo): both tried again.
-    fills.plan(planFills([erased(1, 10, 10, 20, 10)], view(p)));
-    fills.plan(planFills([erased(1, 10, 10, 20, 10), erased(2, 100, 100, 20, 10)], view(p)));
+    // Something else wanted, then back (an Undo): committed changes, so both are tried again.
+    fills.plan(planFills([erased(1, 10, 10, 20, 10)], view(p)), { retry: true });
+    fills.plan(planFills([erased(1, 10, 10, 20, 10), erased(2, 100, 100, 20, 10)], view(p)), { retry: true });
     expect(sent.length).toBe(3);
     expect([fills.state(1), fills.state(2)]).toEqual(["pending", "pending"]);
     reply();
@@ -349,6 +352,101 @@ describe("the queue of fills", () => {
     const read = fills.readText(textJob({ x: 20, y: 20, w: 40, h: 16 }, [], view(p), "interface") as TextJob);
     fills.answer({ id: sent[0].id, ok: false });
     expect(await read).toBeNull();
+  });
+});
+
+describe("a Replace text reading next to earlier touch-ups (round 2, M1)", () => {
+  const p = table(300, 200);
+  const retext = (id: number, area: Rect): Item => ({ id, kind: "retext", area, mode: "lines", text: "x", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: area.x, right: area.x + area.w, baseline: area.y + area.h, cap: 7, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: area.x, y: area.y + area.h }, ink: { x: area.x, y: area.y, w: 4, h: 4 }, style }) as Item;
+
+  it("a box over an earlier touch-up's patch (more than a sliver) has nothing honest to read: refused, nothing read", () => {
+    for (const earlier of [erased(1, 40, 40, 60, 14), retext(1, { x: 40, y: 40, w: 60, h: 14 })]) {
+      for (const box of [{ x: 38, y: 38, w: 70, h: 20 }, { x: 80, y: 36, w: 70, h: 20 }]) {
+        expect(textJob(box, [earlier], view(p), "interface"), JSON.stringify([earlier.kind, box])).toEqual({ refused: "covered" });
+      }
+    }
+    // Within a crop too.
+    expect(textJob({ x: 28, y: 28, w: 70, h: 20 }, [erased(1, 30, 30, 60, 14)], view(p, { x: 10, y: 10, w: 280, h: 180 }), "interface")).toEqual({ refused: "covered" });
+  });
+
+  it("a box whose ring only touches an earlier patch (or a sliver of the box) reads with that patch made neutral", () => {
+    const e = erased(1, 40, 40, 60, 14);
+    const ringOnly = textJob({ x: 103, y: 40, w: 60, h: 14 }, [e], view(p), "interface") as TextJob;
+    expect(ringOnly.holes).toEqual([{ x: 38, y: 38, w: 64, h: 18 }]);
+    const sliver = textJob({ x: 101, y: 40, w: 60, h: 14 }, [e], view(p), "interface") as TextJob;
+    expect("refused" in sliver).toBe(false);
+  });
+});
+
+describe("one rule for what is hidden before the touch-ups (round 2, m2)", () => {
+  it("every hidden area that meets a touch-up's work area, and every one overlapping those; the same list the jobs read", () => {
+    const hides = [
+      { id: 1, x: 10, y: 10, w: 30, h: 30 },
+      { id: 2, x: 35, y: 35, w: 30, h: 30 },
+      { id: 3, x: 200, y: 10, w: 20, h: 20 },
+      { id: 4, x: 60, y: 60, w: 10, h: 10 },
+    ];
+    expect([...firstPassOf(hides, [{ x: 0, y: 0, w: 12, h: 12 }])].sort()).toEqual([1, 2, 4]);
+    expect([...firstPassOf(hides, [])]).toEqual([]);
+    const p = table(300, 200);
+    const items = [hidden(1, 10, 10, 30, 30), hidden(2, 35, 35, 30, 30), erased(3, 0, 0, 8, 8)];
+    const plan = planFills(items, view(p));
+    expect([...plan.firstPass].sort()).toEqual([1, 2]);
+    expect(plan.jobs.get(plan.parts.get(3)!.key)!.hides.length).toBe(2);
+  });
+});
+
+describe("a crop and the jobs away from its edges (round 2, minor 5)", () => {
+  it("a job whose work area meets no edge of the crop is the same job, the same bytes, before and after it", () => {
+    const p = table(300, 200);
+    noise(p, 5, [128, 128, 128, 255], 80);
+    const box = { x: 120, y: 80, w: 40, h: 12 };
+    const before = planFills([erased(1, box.x, box.y, box.w, box.h)], view(p));
+    const crop = { x: 50, y: 40, w: 200, h: 150 };
+    const after = planFills([erased(1, box.x - crop.x, box.y - crop.y, box.w, box.h)], view(p, crop));
+    expect(after.parts.get(1)!.key).toBe(before.parts.get(1)!.key);
+    const { sent, fills, reply } = harness(p);
+    fills.plan(before);
+    reply();
+    const a = fills.puts()[0];
+    fills.plan(after);
+    expect(sent).toHaveLength(1);
+    const b = fills.puts()[0];
+    expect([b.x, b.y, b.dw, b.dh]).toEqual([a.x - crop.x, a.y - crop.y, a.dw, a.dh]);
+    expect(b.image).toBe(a.image);
+    // A job at the crop's edge is still the crop's own.
+    const edge = planFills([erased(1, 2, 60, 20, 10)], view(p, crop));
+    expect(edge.jobs.get(edge.parts.get(1)!.key)!.origin).toEqual({ x: 50, y: 40 });
+  });
+});
+
+describe("when failed fills are tried again (round 2, minor 2)", () => {
+  const p = table(200, 150);
+  it("only when asked (a committed change), and behind new jobs", () => {
+    const { sent, fills, reply } = harness(p);
+    const failedOne = planFills([erased(1, 10, 10, 20, 10)], view(p));
+    fills.plan(failedOne);
+    fills.answer({ id: sent[0].id, ok: false });
+    // Drawn again many times with another item changing (not committed): never tried again.
+    for (const x of [100, 101, 102]) fills.plan(planFills([erased(1, 10, 10, 20, 10), { ...erased(5, x, 100, 5, 5), kind: "rect" } as Item], view(p)));
+    expect(sent).toHaveLength(1);
+    // Committed, with a new erase made at the same time: the new one first, then the retry.
+    fills.plan(planFills([erased(1, 10, 10, 20, 10), erased(2, 100, 100, 20, 10)], view(p)), { retry: true });
+    expect(sent).toHaveLength(2);
+    expect(sent[1].job === "erase" && sent[1].box).toEqual({ x: 100, y: 100, w: 20, h: 10 });
+    reply();
+    expect(sent[2].job === "erase" && sent[2].box).toEqual({ x: 10, y: 10, w: 20, h: 10 });
+  });
+
+  it("the page's policy: nothing planned while anything is dragged; one retry once a change is committed", () => {
+    const f = new FillPolicy();
+    expect(f.tick(false, 1)).toEqual({ plan: true, retry: true });
+    expect(f.tick(false, 1)).toEqual({ plan: true, retry: false });
+    expect(f.tick(true, 2)).toEqual({ plan: false, retry: false });
+    expect(f.tick(true, 2)).toEqual({ plan: false, retry: false });
+    expect(f.tick(false, 2)).toEqual({ plan: true, retry: true });
+    expect(f.tick(false, 2)).toEqual({ plan: true, retry: false });
+    expect(f.tick(false, 3)).toEqual({ plan: true, retry: true });
   });
 });
 

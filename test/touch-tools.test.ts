@@ -6,7 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { KINDS, kindOf, type Painter } from "../src/draw/kinds.ts";
 import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
-import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, type Measure } from "../src/draw/retext.ts";
+import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
+import { fontPx } from "../src/draw/text.ts";
 import { TOUCH_WORDS, readingLine, refusalLine } from "../src/image/words.ts";
 import { TOOLS, dragTo, pressOutcome, startDrag, startStyles, toolOf } from "../src/draw/tools.ts";
 import { analyseText, type TextAnalysis } from "../src/touch/text.ts";
@@ -203,5 +204,34 @@ describe("the status lines for a refusal (the page's mapping)", () => {
     expect(TOUCH_WORDS.retextLarge).toBe("That box is too large. Drag closer around the words.");
     expect(TOUCH_WORDS.readFailed).toBe("The text could not be read. Drag the box again.");
     expect(TOUCH_WORDS.finishing).toBe("Finishing the touch-ups before saving…");
+  });
+});
+
+describe("a touch-up under a box annotation (round 2, minor 1)", () => {
+  const e: Item = { id: 9, kind: "erase", x: 20, y: 20, w: 60, h: 40, mode: "lines", style };
+  it("an unfilled box annotation over it counts only near its outline; a filled one keeps its whole box; without a touch-up, nothing changes", () => {
+    for (const kind of ["ellipse", "circle", "group"] as const) {
+      const over: Item = { id: 1, kind, x: 0, y: 0, w: 100, h: 80, style } as Item;
+      expect(itemAt([e, over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(9);
+      expect(itemAt([e, over], { x: 1, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
+      expect(itemAt([e, { ...over, style: { ...style, fill: "#ffffffff" } } as Item], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
+      expect(itemAt([over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
+    }
+    for (const kind of ["highlight", "obfuscate"] as const) {
+      const over = { id: 1, kind, x: 0, y: 0, w: 100, h: 80, mode: "blur", style } as Item;
+      expect(itemAt([e, over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(9);
+      expect(itemAt([e, over], { x: 99, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
+    }
+    // Annotations among themselves: unchanged (an ellipse over an arrow still takes its whole box).
+    const arrow: Item = { id: 2, kind: "arrow", x1: 10, y1: 40, x2: 90, y2: 40, style };
+    expect(itemAt([arrow, { id: 1, kind: "ellipse", x: 0, y: 0, w: 100, h: 80, style } as Item], { x: 50, y: 40 }, 2, () => 0)?.id).toBe(1);
+  });
+});
+
+describe("Replace text's size in the size control (round 2, minor 8)", () => {
+  it("reads in the annotation size's own unit and mapping: the same number means the same text height as for Text", () => {
+    for (const v of [10, 12, 20, 96]) expect(sizeFromShown(v)).toBeCloseTo(fontPx(v), 10);
+    for (const px of [6, 18, 400]) expect(sizeFromShown(sizeShown(px))).toBeCloseTo(px, 10);
+    expect(RETEXT_SIZE_RANGE).toEqual({ min: 6, max: 400 });
   });
 });
