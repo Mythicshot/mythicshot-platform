@@ -346,12 +346,11 @@ export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audi
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
 /** What plan-change says (Plan 14, rework round 4 F2). Ids, states and amounts only; never a secret or an address. */
 export const PLAN_CHANGE_SAID = {
-  // Approved wording (Ember for Alex, 11 Dec 2026) (every line of plan-change as of round 4; the over-cap sentence in
-  // `show` and the two refusals of the merge gate below are new and UNAPPROVED)
+  // Approved wording (Ember for Alex, 11 Dec 2026) (every line of plan-change, the over-cap sentence in `show`,
+  // invoiceOpen, creditOwed, showDown and scheduleHeld included)
   none: "This workspace has no plan change on record.",
   show: (ws: string, r: ChangeRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
-    // UNAPPROVED wording (the sentence after "Credited back: …" for an overcharge over the cap, merge gate B1)
     `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}. Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this.`}`,
     `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.price}, invoice ${r.invoice ?? "none"}.`,
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
@@ -361,11 +360,8 @@ export const PLAN_CHANGE_SAID = {
   noStripe: "Stripe could not be read, so nothing was cleared. Try again later.",
   cleared: (ws: string, state: string) => `The plan change of ${ws} was cleared (it was ${state}). The subscriber can ask for a new preview. Recorded in the audit record.`,
   lost: "The plan change changed while this ran, so nothing was cleared. Run this again.",
-  // UNAPPROVED wording (merge gate B2: the change's invoice may still be paid; a credit is still owed)
   invoiceOpen: "The change's invoice is still open at Stripe and could still be paid, so nothing was cleared. Void it in Stripe first, then run this again.",
   creditOwed: "A credit for an overcharge is still owed on this change, so nothing was cleared. Credit it in Stripe (or wait for the next sweep to), then run this again.",
-  // UNAPPROVED wording (Plan 14 step 3: a scheduled move to Mythicshot Personal in show, and the refusal while Stripe
-  // still holds a schedule on the subscription)
   showDown: (ws: string, r: DownRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Essentials, ${r.plan_was} to Mythicshot Personal on ${new Date(r.ends).toISOString().slice(0, 10)}.`,
     `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.to}, schedule ${r.schedule ?? "none"}.`,
@@ -1922,24 +1918,40 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
         return 1;
       }
     }
-    // No invoice known (a lost answer, a refused card's void not confirmed): any open change invoice in its window refuses.
+    // No invoice known (a lost answer, a refused card's void not confirmed): any open, or PAID, change invoice in its
+    // window refuses (rework 10: a paid one is money taken that a person must see); every page of Stripe's list is read.
     if (rec.invoice === undefined && (rec.state === "unknown" || rec.state === "void_due" || rec.state === "confirming")) {
       const { from, to } = windowOf(rec);
-      let l;
-      try {
-        l = await stripe.call("GET", "/v1/invoices", [["customer", rec.customer], ["subscription", rec.sub], ["created[gte]", String(from)], ["created[lte]", String(to)], ["limit", "100"]]);
-      } catch {
-        out(PLAN_CHANGE_SAID.noStripe);
-        return 1;
-      }
-      const data = l.status === 200 && l.body !== null && typeof l.body === "object" ? (l.body as Record<string, unknown>).data : null;
-      if (!Array.isArray(data)) {
-        out(PLAN_CHANGE_SAID.noStripe);
-        return 1;
-      }
-      if (data.some((i) => i !== null && typeof i === "object" && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft") && (i as Record<string, unknown>).billing_reason === "subscription_update")) {
-        out(PLAN_CHANGE_SAID.invoiceOpen);
-        return 1;
+      let after: string | null = null;
+      for (let page = 0; ; page++) {
+        if (page === 20) {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        let l;
+        try {
+          const form: [string, string][] = [["customer", rec.customer], ["subscription", rec.sub], ["created[gte]", String(from)], ["created[lte]", String(to)], ["limit", "100"]];
+          if (after !== null) form.push(["starting_after", after]);
+          l = await stripe.call("GET", "/v1/invoices", form);
+        } catch {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        const body = l.status === 200 && l.body !== null && typeof l.body === "object" ? (l.body as Record<string, unknown>) : null;
+        const data = body === null ? null : body.data;
+        if (!Array.isArray(data)) {
+          out(PLAN_CHANGE_SAID.noStripe);
+          return 1;
+        }
+        const change = (i: unknown) => i !== null && typeof i === "object" && (i as Record<string, unknown>).billing_reason === "subscription_update";
+        const paidFor = (i: unknown) => (i as Record<string, unknown>).status === "paid" && (i as Record<string, unknown>).amount_paid !== 0;
+        if (data.some((i) => change(i) && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft" || paidFor(i)))) {
+          out(PLAN_CHANGE_SAID.invoiceOpen);
+          return 1;
+        }
+        const last = data.at(-1) as Record<string, unknown> | undefined;
+        if (body!.has_more !== true || last === undefined || typeof last.id !== "string") break;
+        after = last.id;
       }
     }
     if (rec.invoice !== undefined) {

@@ -121,3 +121,52 @@ describe("B6: the sweep re-checks a change found failed within its hour", () => 
     expect((await audits(s, s.a.workspaceId)).at(-1)![0]).toBe("plan_change_outcome");
   });
 });
+
+describe("rework round 1 of step 3: items 8 and 9", () => {
+  it("8: a delete finding the change's invoice PAID records a billing problem (amount only) and goes on", async () => {
+    const s = await site();
+    await personal(s);
+    yearly(s);
+    s.stripe.change = "bank";
+    await confirm(s, (await previewFor(s, "yearly")).json.token);
+    const i = changeInvoices(s)[0]!;
+    Object.assign(i, { status: "paid", amount_paid: i.amount_due });
+    expect(await prepareDeletion(s.deps, s.a.workspaceId, s.a.userId, all, true)).toBe("ok");
+    const rows = await s.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'plan_change_outcome' AND workspace_id = ? AND json_extract(detail, '$.at_deletion') = 1", [s.a.workspaceId]);
+    expect(rows.map((r) => JSON.parse(r.detail))).toEqual([{ outcome: "paid_unapplied", plan: "yearly", plan_was: "personal", at_deletion: 1, amount: 5200, currency: "usd" }]);
+    expect(JSON.stringify(rows)).not.toMatch(/in_|sub_|cus_/);
+  });
+
+  it("9: every paid change invoice in the window is summed, more than one is flagged, and one of 0 is no payment", async () => {
+    const s = await site();
+    await personal(s);
+    yearly(s);
+    s.stripe.change = "fails";
+    const p = await previewFor(s, "yearly");
+    lose(s);
+    await confirm(s, p.json.token);
+    const i = changeInvoices(s)[0]!;
+    Object.assign(i, { status: "paid", amount_paid: 100 });
+    s.stripe.invoices.set("in_1Changebbbbbbbbbbbbbbb", { ...JSON.parse(JSON.stringify(i)), id: "in_1Changebbbbbbbbbbbbbbb", amount_paid: 200 });
+    s.stripe.invoices.set("in_1Changeccccccccccccccc", { ...JSON.parse(JSON.stringify(i)), id: "in_1Changeccccccccccccccc", amount_paid: 0 });
+    s.stripe.lapsePending(A.subscription);
+    s.tick(CLAIM_STALE_MS + 1000);
+    await updated(s);
+    const rec = (await record(s, s.a.workspaceId))!;
+    expect([rec.state, rec.charged]).toEqual(["paid_unapplied", 300]);
+    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", expect.objectContaining({ outcome: "paid_unapplied", several: 1 })]);
+    // Only a 0-amount one: no payment, cleaned up as before.
+    const t = await site();
+    await personal(t);
+    yearly(t);
+    t.stripe.change = "fails";
+    const q = await previewFor(t, "yearly");
+    lose(t);
+    await confirm(t, q.json.token);
+    Object.assign(changeInvoices(t)[0]!, { status: "paid", amount_paid: 0 });
+    t.stripe.lapsePending(A.subscription);
+    t.tick(CLAIM_STALE_MS + 1000);
+    await updated(t);
+    expect((await record(t, t.a.workspaceId))!.state).not.toBe("paid_unapplied");
+  });
+});

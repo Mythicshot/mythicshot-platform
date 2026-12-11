@@ -13,6 +13,10 @@ const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">
 export class FakeText {
   parent: FakeElement | null = null;
   constructor(public text: string) {}
+  // A browser's body.children holds elements only; the page reader keeps text nodes beside them, so a script walking
+  // body.children (the dashboard's modal rules) finds these, and they take its marks as nothing.
+  setAttribute(): void {}
+  removeAttribute(): void {}
 }
 
 type Listener = (event: FakeEvent) => void;
@@ -67,6 +71,9 @@ export class FakeElement {
   }
   get id(): string {
     return this.attrs.get("id") ?? "";
+  }
+  set id(v: string) {
+    this.attrs.set("id", String(v));
   }
   get className(): string {
     return this.attrs.get("class") ?? "";
@@ -158,6 +165,33 @@ export class FakeElement {
   remove(): void {
     this.parent?.removeChild(this);
   }
+  /** `child` put before `ref` (at the end when ref is null), as the DOM does. */
+  insertBefore<T extends FakeElement | FakeText>(child: T, ref: FakeElement | FakeText | null): T {
+    if (child.parent) child.parent.removeChild(child);
+    child.parent = this;
+    const at = ref === null ? -1 : this.children.indexOf(ref);
+    if (at < 0) this.children.push(child);
+    else this.children.splice(at, 0, child);
+    return child;
+  }
+  get nextSibling(): FakeElement | FakeText | null {
+    if (this.parent === null) return null;
+    const list = this.parent.children;
+    return list[list.indexOf(this) + 1] ?? null;
+  }
+  /** True while the element is in its document. */
+  get isConnected(): boolean {
+    return this.doc.root.contains(this);
+  }
+  /** The elements under this one with any of the tag names of a comma-separated list ("button, input"). */
+  querySelectorAll(sel: string): FakeElement[] {
+    const tags = sel.split(",").map((t) => t.trim().toLowerCase());
+    if (tags.some((t) => !/^[a-z][a-z0-9]*$/.test(t))) throw new Error(`the stand-in takes tag names only: ${sel}`);
+    return this.all().filter((e) => tags.includes(e.tagName));
+  }
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn));
+  }
   contains(other: FakeElement | null): boolean {
     for (let at: FakeElement | null = other; at !== null; at = at.parent) if (at === this) return true;
     return false;
@@ -248,6 +282,9 @@ export class FakeDocument {
   /** Listeners on the document: events dispatched on any element bubble up to them. */
   addEventListener(type: string, fn: (event: FakeEvent) => void): void {
     this.root.addEventListener(type, fn);
+  }
+  removeEventListener(type: string, fn: (event: FakeEvent) => void): void {
+    this.root.removeEventListener(type, fn);
   }
   getElementById(id: string): FakeElement | null {
     this.log?.push("document");

@@ -128,6 +128,18 @@ describe("plan-change", () => {
     }
   });
 
+  it("rework 10: with no invoice known, clear refuses on a PAID change invoice in the window too, also on a later page of Stripe's list", async () => {
+    const s = await site("unknown");
+    try {
+      const inv = (id: string, status: string, reason: string) => ({ id, object: "invoice", status, billing_reason: reason, customer: "cus_A", subscription: "sub_A", parent: { subscription_details: { subscription: "sub_A" } }, created: Math.floor((NOW - 3_000_000) / 1000), amount_paid: 5200 });
+      for (let n = 0; n < 120; n++) s.stripe.invoices.set(`in_1Cycle${String(n).padStart(16, "0")}`, inv(`in_1Cycle${String(n).padStart(16, "0")}`, "paid", "subscription_cycle"));
+      s.stripe.invoices.set("in_1Paidzzzzzzzzzzzzzzzz", { ...inv("in_1Paidzzzzzzzzzzzzzzzz", "paid", "subscription_update"), created: Math.floor((NOW - 3_600_000) / 1000) });
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.invoiceOpen] });
+    } finally {
+      s.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

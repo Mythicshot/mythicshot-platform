@@ -190,7 +190,14 @@ export class FakeStripe implements Stripe {
    * subscription cancels its schedule. Applying the next phase (applyScheduleOn) changes the price.
    */
   schedules = new Map<string, Json>();
-  private scheduleByKey = new Map<string, StripeAnswer>();
+  /**
+   * Plan 14 step 3 (rework M3): the schedule calls' idempotency, as Stripe keeps it. Every answer to a keyed request is
+   * saved with what was asked (method, path, form), errors included (Stripe saves a 500 and replays it for the key's 24
+   * hours); the same key again with the same request replays it, with another path or form it is refused (400
+   * idempotency_error). An answer a test changes in its hook is saved as changed; one whose hook throws keeps the answer
+   * the fake made (Stripe acted; the answer was lost on the way).
+   */
+  private savedByKey = new Map<string, { asked: string; answer: StripeAnswer }>();
   /** The invoice list ignores its filters (subscription, customer), to check that the code reads each invoice's own. */
   invoiceListIgnoresFilters = false;
   /** Every invoice void answers 500, as when Stripe gives no definite answer to it. */
@@ -203,8 +210,21 @@ export class FakeStripe implements Stripe {
     const call: StripeCall = { method, path, form: form === undefined ? null : form.map(([k, v]) => [k, v] as [string, string]), key };
     this.calls.push(call);
     if (this.down) throw new Error("stripe: unreachable");
+    const keyed = key !== undefined && method === "POST" && path.startsWith("/v1/subscription_schedules");
+    const asked = JSON.stringify([method, path, form ?? []]);
+    if (keyed) {
+      const saved = this.savedByKey.get(key);
+      if (saved !== undefined && saved.asked !== asked) return { status: 400, body: { error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } } };
+      if (saved !== undefined) {
+        const replay = JSON.parse(JSON.stringify(saved.answer)) as StripeAnswer;
+        if (this.hook !== null) await this.hook(call, replay);
+        return replay;
+      }
+    }
     const answer = { ...this.answer(method, path, form, key), date: new Date(this.clock() + this.skewMs).toUTCString() };
+    if (keyed) this.savedByKey.set(key, { asked, answer: JSON.parse(JSON.stringify(answer)) });
     if (this.hook !== null) await this.hook(call, answer);
+    if (keyed) this.savedByKey.set(key, { asked, answer: JSON.parse(JSON.stringify(answer)) });
     return answer;
   }
 
@@ -363,11 +383,8 @@ export class FakeStripe implements Stripe {
     const missing = { status: 404, body: { error: { code: "resource_missing" } } };
     const bad = (message: string) => ({ status: 400, body: { error: { type: "invalid_request_error", message } } });
     const f = Object.fromEntries(form);
-    const keyed = (answer: StripeAnswer) => {
-      if (key !== undefined && answer.status === 200) this.scheduleByKey.set(key, answer);
-      return answer;
-    };
-    if (key !== undefined && this.scheduleByKey.has(key)) return this.scheduleByKey.get(key)!;
+    const keyed = (answer: StripeAnswer) => answer;
+    void key;
     if (method === "POST" && parts.length === 3) {
       const subId = f.from_subscription;
       if (subId === undefined) return bad("from_subscription is required here");
@@ -382,7 +399,13 @@ export class FakeStripe implements Stripe {
       const price = typeof item.price === "string" ? item.price : item.price.id;
       const end = Number(item.current_period_end);
       const start = Number(item.current_period_start ?? end - 365 * 86_400);
-      const sch: Json = { id, object: "subscription_schedule", created: Math.floor(this.clock() / 1000), status: "active", subscription: subId, customer: sub.customer, end_behavior: "release", current_phase: { start_date: start, end_date: end }, phases: [{ start_date: start, end_date: end, items: [{ price, quantity: 1 }] }] };
+      // Phase 0 carries what the subscription has beyond its price (rework 7): discounts, default tax rates, metadata.
+      const carried: Json = {
+        ...(Array.isArray(sub.discounts) ? { discounts: sub.discounts.map((d: unknown) => ({ coupon: null, discount: typeof d === "string" ? d : (d as Json).id, promotion_code: null })) } : {}),
+        ...(Array.isArray(sub.default_tax_rates) ? { default_tax_rates: JSON.parse(JSON.stringify(sub.default_tax_rates)) } : {}),
+        ...(sub.metadata !== undefined && sub.metadata !== null ? { metadata: { ...sub.metadata } } : {}),
+      };
+      const sch: Json = { id, object: "subscription_schedule", created: Math.floor(this.clock() / 1000), status: "active", subscription: subId, customer: sub.customer, end_behavior: "release", current_phase: { start_date: start, end_date: end }, phases: [{ start_date: start, end_date: end, items: [{ price, quantity: 1 }], ...carried }] };
       this.schedules.set(id, sch);
       sub.schedule = id;
       return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });
@@ -393,6 +416,7 @@ export class FakeStripe implements Stripe {
     if (method === "POST" && parts.length === 5 && parts[4] === "release") {
       if (sch.status !== "active" && sch.status !== "not_started") return bad("You cannot release a schedule that is not active");
       sch.status = "released";
+      sch.released_subscription = sch.subscription;
       const sub = this.subscriptions.get(sch.subscription);
       if (sub !== undefined && sub.schedule === sch.id) sub.schedule = null;
       return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });

@@ -24,7 +24,8 @@
 import { auditStatement } from "./audit.ts";
 import { closing, deletingAccount, refused, stripeUnavailable, subscriptionOf, type Subscription } from "./billing.ts";
 import { PERSONAL_BYTES, type BillingRow, type PriceList } from "./billing-rules.ts";
-import { downOf, downOutcomeRow, releaseSchedule, scheduleIsTheMove, writeDown, type DownRecord } from "./plan-change-down-rules.ts";
+import { allowanceOf } from "./billing-rules.ts";
+import { downBusy, downNonce, downOf, downOutcomeRow, downResendable, releaseKey, releaseSchedule, scheduleIsTheMove, settleDown, writeDown, type DownRecord } from "./plan-change-down-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { formatBytes, usageOf } from "./usage.ts";
 
@@ -58,9 +59,24 @@ export const DOWN_UNCONFIRMED = {
   // page (the fake cancels the schedule). Either way the read-back sees the subscription cancelling or ended, or no
   // schedule, and the card stops showing the move; the site charges nothing. Safe.
   cancelWithSchedule: "the schedule is canceled",
+  // UNCONFIRMED in the sandbox (rework 7): that the create answer's phase 0 carries the subscription's discounts, default
+  // tax rates and metadata, and that restating them (phases[0][discounts][i][coupon|discount|promotion_code],
+  // phases[n][default_tax_rates][i], phases[0][metadata][key]) keeps them as they were. If Stripe refused the form, as
+  // updateForm (safe); if it dropped one silently, the rest of the paid period is unchanged (already paid), and the
+  // Personal year would be charged without a discount the customer had on Essentials: not a double charge, but to check.
+  restated: "discounts, default_tax_rates, metadata of phase 0",
+  // UNCONFIRMED in the sandbox, and not in the repository's notes of Stripe's documents (rework, the fake left as it is):
+  // whether Stripe's own customer page lets a subscriber cancel (cancel_at_period_end) while a schedule manages the
+  // subscription. Either way the settling releases the schedule once it sees the subscription cancelling. Safe.
+  portalCancelWithSchedule: "cancel_at_period_end on a scheduled subscription",
+  // UNCONFIRMED in the sandbox: whether the seller-of-record arrangement (Managed Payments) allows subscription
+  // schedules beyond what the trial of 9 Dec 2026 showed (made, scheduled, released): the changeover itself, and the
+  // phases' exact form. Should it refuse, every refusal is recorded and nothing is charged. Safe.
+  managedPaymentsSchedules: "schedules under the seller-of-record arrangement",
 } as const;
 
 /** The approved mockup's words for the move down (render.mjs: the confirmation step, the warning, the Billing card's scheduled line and its undo). */
+// Approved wording (Alex, mockup of 30 Nov 2026)
 export const DOWN_WORDS = {
   title: "Move to Mythicshot Personal",
   keepUntil: "You keep Mythicshot Essentials until",
@@ -75,6 +91,8 @@ export const DOWN_WORDS = {
   on: " on ",
   undo: "Keep my current plan",
   kept: "You keep your current plan.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (rework 17: a move dropped without the customer's undo)
+  dropped: "Your move to Mythicshot Personal is no longer scheduled. Your plan stays as it is.",
 } as const;
 
 /** The helpers of src/plan-change.ts both steps share. */
@@ -88,6 +106,8 @@ export type Kit = {
   changedSince: () => Response;
   busy: () => Response;
   noAnswer: () => Response;
+  /** The settling of a stale claim, as Stripe's notice settles (rework 6): the column's text after it, or null for no definite answer. */
+  settle: (deps: Deps, ws: string, userId: string) => Promise<string | null>;
 };
 
 export type DownScreen = { title: string; lines: [string, string][]; total: [string, string]; foot: string; go: string; warn: string | null };
@@ -138,18 +158,23 @@ export async function readSubscription(deps: Deps, id: string): Promise<Subscrip
 }
 
 /** Whether a subscription read now may have a move down scheduled on it: the record's own, active, on `from`, with no schedule, pending update or cancellation. */
-function downChangeable(s: Subscription, row: BillingRow, from: string): boolean {
+function downChangeable(s: Subscription, row: Pick<BillingRow, "customer" | "subscription">, from: string): boolean {
   return s.customer === row.customer && s.id === row.subscription && s.status === "active" && s.price === from && !s.pending && s.schedule === null && s.cancelAt === null && s.cancelAtPeriodEnd === 0 && s.periodEnd !== null;
 }
+/** The same subscription, still as the move needs it, whatever its schedule: active, on `from`, not cancelling, the same period's end (rework 12). */
+function stillAsPreviewed(s: Subscription, rec: DownRecord): boolean {
+  return s.customer === rec.customer && s.id === rec.sub && s.status === "active" && s.price === rec.from && !s.pending && s.cancelAt === null && s.cancelAtPeriodEnd === 0 && s.periodEnd === rec.ends;
+}
 
-/** How long a preview of a move down may be confirmed (as step 2's), and how long a lost answer is busy before the same confirmation may be sent again. */
+/** How long a preview of a move down may be confirmed (as step 2's). */
 const DOWN_PREVIEW_LIFE_MS = 15 * 60 * 1000;
-const DOWN_UNKNOWN_BUSY_MS = 30 * 1000;
 
 /**
  * The preview of a move down ({"plan": "personal"}), for an Essentials subscriber the moves allow. Reads the
- * subscription (one call) and the workspace's use, keeps the record (compare-and-set on `text`) and answers the screen.
- * No Stripe preview: nothing is charged now, and the Personal year's amount is the Personal price as Stripe states it.
+ * subscription (one call) and the workspace's use, keeps the record (compare-and-set on `text`) and answers the screen
+ * with `ends`, the moment of the move, so the page writes its days in the viewer's own time (rework M1). No Stripe
+ * preview: nothing is charged now. A subscription that names a schedule this site did not make is not offered, and the
+ * record says so, so the state answer stops offering it (rework 16).
  */
 export async function downPreview(deps: Deps, kit: Kit, ws: string, row: BillingRow, prices: PriceList, text: string | null): Promise<Response> {
   const personal = prices.prices.personal;
@@ -157,23 +182,56 @@ export async function downPreview(deps: Deps, kit: Kit, ws: string, row: Billing
   if (personal === undefined || personal.amount === null || personal.currency === null) return kit.notOffered();
   const s = await readSubscription(deps, row.subscription);
   if (s === null || s === "missing") return stripeUnavailable();
-  if (s.price === null || !downChangeable(s, row, s.price) || s.price === personal.id) return kit.notOffered();
-  const used = (await usageOf(deps, ws)).used;
-  const token = kit.newToken();
-  const rec: DownRecord = { v: 1, kind: "down", token, state: "down_previewed", plan_was: row.plan, sub: row.subscription, customer: row.customer, from: s.price, to: personal.id, ends: s.periodEnd!, amount: personal.amount, cur: personal.currency, at: deps.now() };
-  if ((await writeDown(deps, ws, text, rec)) === "lost") return kit.busy();
-  // A workspace with an allowance of its own keeps it on Personal: no warning about Personal's.
-  const allowance = row.own_allowance !== null ? null : PERSONAL_BYTES;
-  return kit.json(200, { token, plan: "personal", ...downScreen({ ends: rec.ends, amount: rec.amount, cur: rec.cur, used, allowance }, kit) });
+  if (s.price === null || s.periodEnd === null) return kit.notOffered();
+  const base: DownRecord = { v: 1, kind: "down", token: kit.newToken(), state: "down_previewed", plan_was: row.plan, sub: row.subscription, customer: row.customer, from: s.price, to: personal.id, ends: s.periodEnd, amount: personal.amount, cur: personal.currency, at: deps.now() };
+  if (s.schedule !== null) {
+    await writeDown(deps, ws, text, { ...base, state: "down_refused", foreign: 1 }).catch(() => "lost");
+    return kit.notOffered();
+  }
+  if (!downChangeable(s, row, s.price) || s.price === personal.id) return kit.notOffered();
+  const usage = await usageOf(deps, ws);
+  if ((await writeDown(deps, ws, text, base)) === "lost") return kit.busy();
+  // The allowance after the move, by the storage rule (an allowance of the workspace's own, or an exempt one, is kept):
+  // warned only when the move lowers it below what is used (rework 13).
+  const after = allowanceOf({ ...row, plan: "personal" }, deps.config.storageAllowanceBytes ?? null, deps.now());
+  const lowers = after !== null && (usage.allowance === null || after < usage.allowance);
+  return kit.json(200, { token: base.token, plan: "personal", ends: base.ends, ...downScreen({ ends: base.ends, amount: base.amount, cur: base.cur, used: usage.used, allowance: lowers ? after : null }, kit) });
+}
+
+const idOf = (v: unknown): string | null => (typeof v === "string" ? v : isObj(v) && typeof v.id === "string" ? v.id : null);
+const ID = /^[A-Za-z0-9_]{1,250}$/;
+/**
+ * What the create answer's phase 0 carries beyond its price and dates, as the update restates it (rework 7): its
+ * discounts (coupon, discount or promotion code), its default tax rates (also on the Personal phase) and its metadata.
+ * Anything not of the expected shape is left out.
+ */
+function restatedOf(phase: unknown): [string, string][] {
+  if (!isObj(phase)) return [];
+  const out: [string, string][] = [];
+  const discounts = Array.isArray(phase.discounts) ? phase.discounts : [];
+  discounts.forEach((d, i) => {
+    for (const k of ["coupon", "discount", "promotion_code"] as const) {
+      const v = isObj(d) ? idOf(d[k]) : null;
+      if (v !== null && ID.test(v)) out.push([`phases[0][discounts][${i}][${k}]`, v]);
+    }
+  });
+  const rates = Array.isArray(phase.default_tax_rates) ? phase.default_tax_rates : [];
+  rates.forEach((r, i) => {
+    const v = idOf(r);
+    if (v !== null && ID.test(v)) for (const n of [0, 1]) out.push([`phases[${n}][default_tax_rates][${i}]`, v]);
+  });
+  if (isObj(phase.metadata)) for (const [k, v] of Object.entries(phase.metadata)) if (/^[A-Za-z0-9_.-]{1,40}$/.test(k) && typeof v === "string" && v.length <= 500) out.push([`phases[0][metadata][${k}]`, v]);
+  return out;
 }
 
 /**
  * The confirmation of a move down (the preview's token). Takes the change in hand (compare-and-set, a fresh nonce, with
- * its plan_change_requested row), reads the subscription again (it must be as previewed, or, on a confirmation sent
- * again, already carry the schedule this change made), makes the schedule, keeps its id at once, sets its phases, and
- * answers {"outcome": "scheduled", "plan": "personal", "at": <ms>}. A lost answer leaves down_scheduling: the same
- * confirmation sent again after 30 seconds replays Stripe's answers (the same keys), never a second schedule; the
- * sweep settles a stale one (released unless it is exactly the move).
+ * its plan_change_requested row), reads the subscription again (it must be as previewed; on a confirmation sent again
+ * that already made its schedule, still active, not cancelling, the same period: rework 12), makes the schedule, keeps
+ * its id at once, sets its phases, and answers {"outcome": "scheduled", "plan": "personal", "at": <ms>}. A lost answer
+ * leaves down_scheduling: the same confirmation sent again from 30 seconds to 5 minutes after its last claim replays
+ * Stripe's answers (the same keys), never a second schedule; after that only the settling acts (rework M4), and a new
+ * preview gives a new token (rework M3: Stripe replays a saved 500 for its key).
  */
 export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: string, row: BillingRow, text: string, rec: DownRecord): Promise<Response> {
   const now = deps.now();
@@ -184,11 +242,13 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   if (rec.state === "down_failed") return stripeUnavailable();
   if (rec.state !== "down_previewed" && rec.state !== "down_scheduling") return kit.staleToken();
   const again = rec.state === "down_scheduling";
-  if (again && (rec.claimed ?? 0) > now - DOWN_UNKNOWN_BUSY_MS) return kit.busy();
-  if (again && (rec.first ?? 0) <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
-  if (!again && rec.at <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
+  if (again) {
+    const r = downResendable(rec, now);
+    if (r === "busy") return kit.busy();
+    if (r === "stale" || (rec.first ?? 0) <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
+  } else if (rec.at <= now - DOWN_PREVIEW_LIFE_MS) return kit.staleToken();
   if (row.subscription !== rec.sub || row.plan !== rec.plan_was) return kit.notOffered();
-  const claimed: DownRecord = { ...rec, state: "down_scheduling", claim: kit.newToken(), claimed: now, first: rec.first ?? now };
+  const claimed: DownRecord = { ...rec, state: "down_scheduling", claim: downNonce(), claimed: now, first: rec.first ?? now };
   try {
     await deps.db.batch([
       { sql: "UPDATE workspace SET plan_change = ? WHERE id = ? AND plan_change IS ?", params: [JSON.stringify(claimed), ws, text] },
@@ -203,22 +263,31 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   const finish = async (state: DownRecord["state"], outcome: string) => {
     await writeDown(deps, ws, held, { ...cur, state }, [downOutcomeRow(deps, ws, userId, rec, outcome)]).catch(() => "lost");
   };
-  // No definite answer: the claim stays (down_scheduling, with the schedule's id if known); sent again later, or settled by the sweep.
+  // No definite answer: the claim stays (down_scheduling, with the schedule's id if known); sent again, or settled.
   const lost = () => kit.noAnswer();
+  const releaseAnd = async (id: string, state: DownRecord["state"], outcome: string, answer: () => Response): Promise<Response> => {
+    const r = await releaseSchedule(deps, id, releaseKey(ws, cur));
+    if (r === null) return lost();
+    await finish(state, outcome);
+    return answer();
+  };
   const s = await readSubscription(deps, rec.sub);
   if (s === null || s === "missing") return lost();
   // A confirmation sent again whose first sending made the schedule: the subscription names it (or the record does).
   const ours = again && s.schedule !== null && (cur.schedule === undefined || s.schedule === cur.schedule);
-  if (!ours) {
-    const asPreviewed = downChangeable(s, row, rec.from) && s.periodEnd === rec.ends;
-    if (!asPreviewed) {
-      // Sent again and the schedule may exist unknown to us (another schedule on it): left to the sweep, never released blind.
-      if (again && s.schedule !== null) return lost();
-      await finish("down_refused", "refused");
-      return kit.changedSince();
-    }
+  if (ours && !stillAsPreviewed(s, rec)) {
+    // Changed since (cancelling, past due, another period): its own schedule released, never phases set on it.
+    if (cur.schedule !== undefined) return releaseAnd(cur.schedule, "down_refused", "refused", kit.changedSince);
+    return lost();
+  }
+  if (!ours && !(downChangeable(s, row, rec.from) && s.periodEnd === rec.ends)) {
+    // Sent again and the subscription names a schedule the record does not: left to the settling, never released blind.
+    if (again && s.schedule !== null) return lost();
+    await finish("down_refused", "refused");
+    return kit.changedSince();
   }
   if (await closing(deps, ws, userId)) {
+    if (cur.schedule !== undefined) return releaseAnd(cur.schedule, "down_refused", "refused", deletingAccount);
     if (!again) {
       await finish("down_refused", "refused");
       return deletingAccount();
@@ -258,9 +327,9 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   }
   if (start === null) {
     await refused(deps, "plan_change_schedule", "phases", ws);
-    return releaseAndFail(scheduleId);
+    return releaseAnd(scheduleId, "down_failed", "stripe_refused", stripeUnavailable);
   }
-  // 2. Its phases: the current one restated up to the period's end, then the Personal year.
+  // 2. Its phases: the current one restated up to the period's end (with what the creation answered it carries), then the Personal year.
   let u;
   try {
     u = await stripe.call(
@@ -277,6 +346,7 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
         ["phases[1][iterations]", "1"],
         ["phases[1][proration_behavior]", "none"],
         ["phases[1][automatic_tax][enabled]", "true"],
+        ...restatedOf(phases[0]),
         ["end_behavior", "release"],
       ],
       `plan_change_phases_${ws}_${rec.token}`,
@@ -291,37 +361,83 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   if (u.status >= 500 || u.status === 409 || u.status === 429 || (u.status === 200 && !isObj(u.body))) return lost();
   // Refused, or an answer that is not the move: the schedule made a moment ago is released, so nothing is left at Stripe.
   await refused(deps, "plan_change_schedule", u.status === 200 ? "phases" : `status_${u.status}`, ws);
-  return releaseAndFail(scheduleId);
-
-  async function releaseAndFail(id: string): Promise<Response> {
-    const r = await releaseSchedule(deps, id, `plan_change_release_${ws}_${rec.token}`);
-    if (r === null) return lost();
-    await finish("down_failed", "stripe_refused");
-    return stripeUnavailable();
-  }
+  return releaseAnd(scheduleId, "down_failed", "stripe_refused", stripeUnavailable);
 }
 
 /**
- * "Keep my current plan" (POST …/plan-change/undo, an empty body): releases the workspace's scheduled move at Stripe
- * (one call, two when the release is not answered as released), compare-and-set on the record, with a
- * plan_change_undone row. Answers {"outcome": "kept"}; 409 plan_change_not_scheduled when nothing is scheduled. A lost
- * answer leaves down_releasing, which the next press (after 30 seconds) or the sweep finishes.
+ * "Keep my current plan" (POST …/plan-change/undo, an empty body). A claim gone stale is settled first (rework 6). Then,
+ * from the subscription read now (one call): at or after the move's moment, or with the Personal price already on it,
+ * the undo is refused (409 plan_change_too_late; the move written done when the price is there: rework M1). Else it is
+ * taken in hand (compare-and-set, a fresh nonce: the release's key carries it, rework M3), the schedule released, and
+ * the subscription read again: "kept" only when Stripe shows it on the price moved from with no schedule, with a
+ * plan_change_undone row. A schedule Stripe had already ended is 409 plan_change_not_scheduled. At most 4 Stripe calls
+ * after the settling's.
  */
-export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string, text: string | null): Promise<Response> {
-  const rec = downOf(text);
-  const now = deps.now();
-  const open = rec !== null && rec.schedule !== undefined && (rec.state === "down_scheduled" || rec.state === "down_releasing");
-  if (!open) return notScheduled(kit);
-  if (rec.state === "down_releasing" && (rec.claimed ?? 0) > now - DOWN_UNKNOWN_BUSY_MS) return kit.busy();
-  const claimed: DownRecord = { ...rec, state: "down_releasing", claim: kit.newToken(), claimed: now };
+export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string, text0: string | null): Promise<Response> {
+  let text = text0;
+  let rec = downOf(text);
+  let now = deps.now();
+  const tooLate = () => kit.json(409, { error: "plan_change_too_late", detail: "the move to Mythicshot Personal has taken effect or is taking effect now; it can no longer be undone here" });
+  const shown = (r: DownRecord | null) => r !== null && (r.state === "down_scheduled" || r.state === "down_releasing" || (r.state === "down_scheduling" && r.schedule !== undefined));
+  if (!shown(rec)) return notScheduled(kit);
+  // A confirmation or an undo still in hand: wait; an undo whose answer was lost may be pressed again from 30 seconds.
+  if (rec!.state !== "down_scheduled" && downBusy(rec!, now)) {
+    if (!(rec!.state === "down_releasing" && downResendable(rec!, now) === "now")) return kit.busy();
+  } else if (rec!.state !== "down_scheduled") {
+    // Stale: settled first, under the settling's own claim.
+    const after = await kit.settle(deps, ws, userId);
+    if (after === null) return kit.noAnswer();
+    text = after;
+    rec = downOf(text);
+    now = deps.now();
+    if (rec === null) return notScheduled(kit);
+    if (rec.state === "down_released" || rec.state === "down_failed" || rec.state === "down_gone") return keptIfSo(deps, kit, rec);
+    if (rec.state === "down_done") return tooLate();
+    if (rec.state !== "down_scheduled") return kit.noAnswer();
+  }
+  const r0 = rec!;
+  if (r0.schedule === undefined) return notScheduled(kit);
+  if (now >= r0.ends) return tooLate();
+  const s = await readSubscription(deps, r0.sub);
+  if (s === null) return kit.noAnswer();
+  const facts = s === "missing" ? { price: null, status: "canceled", schedule: null, cancelling: false } : { price: s.price, status: s.status, schedule: s.schedule, cancelling: s.cancelAt !== null || s.cancelAtPeriodEnd === 1 };
+  if (facts.price === r0.to) {
+    await settleDown(deps, ws, text!, { ...r0, state: "down_scheduled" }, facts, userId, false).catch(() => "unknown");
+    return tooLate();
+  }
+  if (facts.price !== r0.from || facts.schedule !== r0.schedule || facts.status !== "active") {
+    if (r0.state === "down_scheduled") await settleDown(deps, ws, text!, r0, facts, userId, false).catch(() => "unknown");
+    return notScheduled(kit);
+  }
+  const claimed: DownRecord = { ...r0, state: "down_releasing", claim: downNonce(), claimed: now, ufirst: r0.ufirst ?? now };
   if ((await writeDown(deps, ws, text, claimed)) === "lost") return kit.busy();
-  const r = await releaseSchedule(deps, rec.schedule!, `plan_change_release_${ws}_${rec.token}`);
+  const held = JSON.stringify(claimed);
+  const r = await releaseSchedule(deps, r0.schedule, releaseKey(ws, claimed));
   if (r === null) return kit.noAnswer();
-  const next: DownRecord = { ...claimed, state: r === "released" ? "down_released" : "down_gone" };
-  await writeDown(deps, ws, JSON.stringify(claimed), next, [auditStatement(deps, { event: "plan_change_undone", userId, workspaceId: ws, detail: { plan: "personal", plan_was: rec.plan_was, by: "account", ...(r === "ended" ? { ended: 1 } : {}) } }, { onlyAfterOneChange: true })]);
+  if (r === "ended") {
+    await writeDown(deps, ws, held, { ...claimed, state: "down_gone", checked: now }, [downOutcomeRow(deps, ws, userId, r0, "schedule_gone")]).catch(() => "lost");
+    return notScheduled(kit);
+  }
+  const back = await readSubscription(deps, r0.sub);
+  if (back === null || back === "missing") return kit.noAnswer();
+  if (back.price === r0.to) {
+    await writeDown(deps, ws, held, { ...claimed, state: "down_done", checked: now }, [downOutcomeRow(deps, ws, userId, r0, "changed")]).catch(() => "lost");
+    return tooLate();
+  }
+  if (back.price !== r0.from || back.schedule !== null) return kit.noAnswer();
+  await writeDown(deps, ws, held, { ...claimed, state: "down_released", checked: now }, [auditStatement(deps, { event: "plan_change_undone", userId, workspaceId: ws, detail: { plan: "personal", plan_was: r0.plan_was, by: "account" } }, { onlyAfterOneChange: true })]);
   return kit.json(200, { outcome: "kept" });
+}
+
+/** After a stale claim was settled with no move left at Stripe: "kept" only when Stripe shows the subscription on the price moved from with no schedule (one call). */
+async function keptIfSo(deps: Deps, kit: Kit, rec: DownRecord): Promise<Response> {
+  const s = await readSubscription(deps, rec.sub);
+  if (s === null) return kit.noAnswer();
+  if (s !== "missing" && s.price === rec.from && s.schedule === null && s.status === "active") return kit.json(200, { outcome: "kept" });
+  return notScheduled(kit);
 }
 
 function notScheduled(kit: Pick<Kit, "json">): Response {
   return kit.json(409, { error: "plan_change_not_scheduled", detail: "no move to Mythicshot Personal is scheduled for this workspace" });
 }
+

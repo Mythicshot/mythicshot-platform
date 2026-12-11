@@ -79,7 +79,7 @@ export const PLAN_CHANGE_MORE_WORDS = {
   tax: "Tax",
   paidFromCredit: "Paid from your credit",
   balance: "Balance on your account",
-  // UNAPPROVED wording ("card", for a payment method Stripe gives no brand and last four of: not in the approval note)
+  // Approved wording (Ember for Alex, 11 Dec 2026) ("card", for a payment method Stripe gives no brand and last four of)
   yourCard: "card",
   // Approved wording (Alex, 10 Dec 2026) (the yearly sentence with tax on top, and when the figures do not add up: a discount)
   renewsPlusTax: (date: string, price: string) => `Your plan changes at once: 5 GB from today. It renews on ${date} for ${price} plus tax.`,
@@ -91,7 +91,7 @@ export const PLAN_CHANGE_MORE_WORDS = {
   creditFallbackNoAmount: (card: string) => `Your plan changes at once: 5 GB from today. Credit on your account pays for the coming months; after that, your ${card} is charged each month.`,
   // Approved wording (Alex, 10 Dec 2026) (the monthly move charged now: less than a month of credit; with tax on top; with a discount)
   chargedThenMonthly: (card: string, price: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged ${price} a month from ${date}.`,
-  // UNAPPROVED wording (the two variants below are not in the approval note: with tax on top, and with a discount)
+  // Approved wording (Ember for Alex, 11 Dec 2026) (the two variants below: with tax on top, and with a discount)
   chargedThenMonthlyPlusTax: (card: string, price: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged ${price} a month plus tax from ${date}.`,
   chargedThenMonthlyNoAmount: (card: string, date: string) => `Your plan changes at once: 5 GB from today. After that, your ${card} is charged each month from ${date}.`,
   // Approved wording (Alex, 10 Dec 2026) (in place of the approved "Your plan changes at once: 5 GB from today." for a workspace with an allowance of its own, P13)
@@ -423,12 +423,13 @@ export function windowOf(rec: ChangeRecord): { from: number; to: number } {
  * are acted on, and any other kind in the window leaves the change unsettled (F1). True when none is left, with how many
  * were voided; false when Stripe gave no definite answer, another kind is there, or more are left than VOIDS_AT_MOST.
  */
-export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "first" | "claimed" | "at" | "invoice">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null } }> {
+export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "first" | "claimed" | "at" | "invoice">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null; several: boolean } }> {
   if (deps.stripe === undefined) return { ok: false, voided: 0 };
   const { from, to } = windowOf(rec as ChangeRecord);
   const acting: string[] = [];
-  // A change's invoice found PAID in the window (merge gate B3): money taken while the price did not change.
-  let paid: { id: string; amount: number | null } | undefined;
+  // A change's invoice found PAID in the window (merge gate B3): money taken while the price did not change. Every such
+  // invoice is summed and more than one flagged; one paid for 0 is no payment (rework 9).
+  let paid: { id: string; amount: number | null; several: boolean } | undefined;
   let after: string | null = null;
   for (let page = 0; ; page++) {
     if (page === LIST_PAGES_AT_MOST) return { ok: false, voided: 0 };
@@ -445,8 +446,10 @@ export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "
       if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE.test(inv.id)) return { ok: false, voided: 0 };
       if (inv.customer !== rec.customer && !(isObj(inv.customer) && inv.customer.id === rec.customer)) return { ok: false, voided: 0 };
       if (invoiceSubscription(inv) !== rec.sub) return { ok: false, voided: 0 };
-      if (inv.status === "paid" && inv.billing_reason === "subscription_update" && paid === undefined) {
-        paid = { id: inv.id, amount: typeof inv.amount_paid === "number" && Number.isSafeInteger(inv.amount_paid) ? inv.amount_paid : null };
+      if (inv.status === "paid" && inv.billing_reason === "subscription_update") {
+        const amount = typeof inv.amount_paid === "number" && Number.isSafeInteger(inv.amount_paid) ? inv.amount_paid : null;
+        if (amount === 0) continue;
+        paid = paid === undefined ? { id: inv.id, amount, several: false } : { id: paid.id, amount: paid.amount === null || amount === null ? null : paid.amount + amount, several: true };
         continue;
       }
       if (inv.status !== "open" && inv.status !== "draft") continue;
@@ -646,7 +649,7 @@ export async function cleanUp(depsIn: Deps, workspaceId: string, text: string, r
   // Found paid while the price did not change: money taken without the change, with its amount (B3).
   if (left.paid !== undefined) {
     console.error(PAID_UNAPPLIED);
-    return write({ ...decidedAs(rec, "paid_unapplied"), invoice: left.paid.id, ...(left.paid.amount === null ? {} : { charged: left.paid.amount }) }, "paid_unapplied", voided > 0 ? { voided } : {});
+    return write({ ...decidedAs(rec, "paid_unapplied"), invoice: left.paid.id, ...(left.paid.amount === null ? {} : { charged: left.paid.amount }) }, "paid_unapplied", { ...(voided > 0 ? { voided } : {}), ...(left.paid.several ? { several: 1 } : {}) });
   }
   const lapsed = rec.state === "bank" || rec.state === "processing";
   return write(decidedAs(rec, lapsed ? "expired" : "failed"), lapsed ? "expired" : "cleaned_up", voided > 0 ? { voided } : {});
@@ -700,7 +703,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
  * Fixed text.
  */
 export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
-export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.at') < ?`;
+export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.stuck') IS NULL AND json_extract(plan_change, '$.at') < ? AND (json_extract(plan_change, '$.dropped') IS NULL OR coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.at')) < ?)`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */
 // Approved wording (Alex, 10 Dec 2026)

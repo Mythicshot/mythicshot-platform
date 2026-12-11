@@ -743,7 +743,11 @@ describe("the dashboard's notices", () => {
     expect(BILLING_JS).toContain('"You can download everything from your ","."');
     expect(BILLING_JS).toContain('"/account#h-data"');
     expect(BILLING_JS).toContain("d.getUTCDate() + \" \" + MONTHS[d.getUTCMonth()] + \" \" + d.getUTCFullYear()");
-    expect(BILLING_JS).not.toMatch(/d\.getDate\(\)|d\.getMonth\(\)|d\.getFullYear\(\)/);
+    // The one exception, by the review of Plan 14 step 3 (rework M1): a scheduled move's day and its undo's last day are
+    // written in the viewer's own time (localDay, undoUntil), since Stripe acts at a moment and the undo stops then.
+    const utcOnly = BILLING_JS.replace(/function localDay\([\s\S]*?\n  \}\n/, "").replace(/function undoUntil\([\s\S]*?\n  \}\n/, "");
+    expect(utcOnly).not.toBe(BILLING_JS);
+    expect(utcOnly).not.toMatch(/d\.getDate\(\)|d\.getMonth\(\)|d\.getFullYear\(\)/);
   });
 });
 

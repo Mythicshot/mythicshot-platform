@@ -578,7 +578,24 @@ function decided(rec: ChangeRecord): Response {
 export { TARGET_NAMES };
 
 /** What step 3's module (src/plan-change-down.ts) uses of this one. */
-const KIT: Kit = { money: moneyWords, day: dayWords, json, newToken, notOffered, staleToken, changedSince, busy, noAnswer };
+const KIT: Kit = {
+  money: moneyWords,
+  day: dayWords,
+  json,
+  newToken,
+  notOffered,
+  staleToken,
+  changedSince,
+  busy,
+  noAnswer,
+  // A stale claim settled as Stripe's notice settles it (one subscription read, and the settling's own calls), then the column read again.
+  settle: async (deps, ws, userId) => {
+    const r = await settleAfterNotice(deps, ws, (id, d) => factsOf(d, id, ws), userId);
+    if (r === "unknown" || r === "skipped") return null;
+    const read = await readChange(deps, ws);
+    return read === "before" ? null : read.text;
+  },
+};
 
 /** The undo's body: none, or exactly {} (any key is refused: the workspace is the session's). */
 async function emptyBody(req: Request): Promise<boolean> {

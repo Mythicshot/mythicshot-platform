@@ -8,12 +8,11 @@ import { PERSONAL_BYTES, PLAN_BYTES, type BillingSettings } from "../src/billing
 import { billingSweep } from "../src/billing-sweep.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { CREDIT_LINE_PATH } from "../src/credit.ts";
-import { billingScript } from "../src/dash/billing.ts";
 import { PLAN_CHANGE_PATHS, dayWords } from "../src/plan-change.ts";
 import { DOWN_WORDS, downScreen } from "../src/plan-change-down.ts";
 import { usageOf } from "../src/usage.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
-import { BILLING, BILLING_ALL, OFFER_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, withShownPrice } from "./fake-stripe.ts";
+import { BILLING, BILLING_ALL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, withShownPrice } from "./fake-stripe.ts";
 import { A, DAY, S0, T0, confirm, planOf, post, previewFor, record, site, state, updated, type Site, type Who } from "./plan-change-world.ts";
 
 const END = S0 + 200 * 86_400;
@@ -43,15 +42,14 @@ async function scheduled(s: Site) {
 }
 
 describe("offered to an Essentials subscriber where both plans are sold", () => {
-  it("the state offers Personal; a site that does not sell Personal offers nothing; the box's words are the mockup's", async () => {
+  it("the state offers Personal; a site that does not sell Personal offers nothing", async () => {
     const s = await site();
     await essentials(s);
     expect((await state(s)).json.change_plan).toEqual(["personal"]);
     const t = await site({ ...BILLING, priceIdYearly: YEARLY_PRICE } as BillingSettings);
     await essentials(t);
     expect((await state(t)).json).not.toHaveProperty("change_plan");
-    const js = billingScript(OFFER_PERSONAL);
-    for (const w of ["Keep my current plan", "Changes to ", "You keep your current plan."]) expect(js).toContain(w);
+    // What the card and the box do with these answers is run in test/node-dash-plan-change-down.test.ts.
   });
 });
 
@@ -88,7 +86,7 @@ describe("the preview and the schedule", () => {
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: "yearly", mark: null });
     // The card shows the scheduled change, and offers no other move until it is undone.
     const st = (await state(s)).json;
-    expect(st.scheduled_change).toEqual({ plan: "Mythicshot Personal", at: END * 1000 });
+    expect(st.scheduled_change).toEqual({ plan: "Mythicshot Personal", at: END * 1000, undo: true });
     expect(st).not.toHaveProperty("change_plan");
     expect(await audits(s)).toEqual([
       ["plan_change_requested", { plan: "personal", plan_was: "yearly", amount: 0, currency: "usd" }],
@@ -310,7 +308,7 @@ describe("a free plan given", () => {
     await scheduled(s);
     await s.deps.db.run("UPDATE workspace SET granted_plan = 'essentials', granted_until = NULL, granted_at = ? WHERE id = ?", [s.deps.now(), s.a.workspaceId]);
     const st = (await state(s)).json;
-    expect(st.scheduled_change).toEqual({ plan: "Mythicshot Personal", at: END * 1000 });
+    expect(st.scheduled_change).toEqual({ plan: "Mythicshot Personal", at: END * 1000, undo: true });
     expect(st).not.toHaveProperty("change_plan");
     expect((await undo(s)).json).toEqual({ outcome: "kept" });
   });
@@ -359,7 +357,7 @@ describe("isolation and the other paths", () => {
       seen.push([r, n]);
     }
     // Metered (the worst of the paths above): a figure that grows is reviewed here.
-    expect(seen).toEqual([[PLAN_CHANGE_PATHS.preview, 8], [PLAN_CHANGE_PATHS.confirm, 12], [PLAN_CHANGE_PATHS.undo, 7], ["/api/v1/billing/webhook", 7]]);
+    expect(seen).toEqual([[PLAN_CHANGE_PATHS.preview, 8], [PLAN_CHANGE_PATHS.confirm, 12], [PLAN_CHANGE_PATHS.undo, 9], ["/api/v1/billing/webhook", 7]]);
   });
 
   it("allowance before the day is Essentials'", async () => {

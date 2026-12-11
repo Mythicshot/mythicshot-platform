@@ -294,7 +294,7 @@ function changeBoxWords(offer: Offer) {
     stuck: PLAN_CHANGE_MORE_WORDS.stuck,
     noAnswer: PLAN_CHANGE_MORE_WORDS.noAnswer,
     // Plan 14 step 3: the Billing card's scheduled move and its undo (the mockup's #bc-sched), word for word.
-    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept },
+    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept, dropped: DOWN_WORDS.dropped, footBefore: DOWN_WORDS.footBefore, goBefore: DOWN_WORDS.goBefore },
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -329,46 +329,72 @@ const PLAN_CHANGE_PART = `
   }
   // The Billing card's scheduled move (step 3, the mockup's #bc-sched): "Changes to Mythicshot Personal on <date>." and
   // "Keep my current plan", which releases it (POST /api/v1/billing/plan-change/undo) and draws the card again.
+  // A day in the viewer's own time (rework M1): the move's day as the person's calendar has it.
+  function localDay(ms) {
+    var d = new Date(ms);
+    return d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear();
+  }
+  // The last day of the viewer's calendar on which the undo still works all day: the day before the move's own day
+  // (that day itself, if the move comes at its very start, is already the day before's end).
+  function undoUntil(ms) {
+    var d = new Date(ms);
+    if (d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0 && d.getMilliseconds() === 0) return localDay(ms - 1);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - 1);
+    return localDay(d.getTime());
+  }
+  // A move down's confirmation step, its days written in the viewer's own time from the moment the server gives (ends).
+  function localDown(d) {
+    if (d.plan !== "personal" || typeof d.ends !== "number" || !isFinite(d.ends) || d.lines.length === 0) return d;
+    var lines = d.lines.slice();
+    lines[0] = [lines[0][0], localDay(d.ends)];
+    return { token: d.token, plan: d.plan, ends: d.ends, title: d.title, lines: lines, total: d.total, foot: CHANGE.down.footBefore + undoUntil(d.ends) + CHANGE.down.stop, go: CHANGE.down.goBefore + localDay(d.ends), warn: d.warn };
+  }
   function schedLine(s, line) {
     var sc = s.scheduled_change;
     if (CHANGE === null || sc === null || typeof sc !== "object" || typeof sc.plan !== "string" || typeof sc.at !== "number") return null;
     var p = el("p", "pc-sched");
     p.id = "bc-sched";
-    var t = el("span", "", CHANGE.down.changesTo + sc.plan + CHANGE.down.on + dateOf(sc.at) + CHANGE.down.stop);
+    var t = el("span", "", CHANGE.down.changesTo + sc.plan + CHANGE.down.on + localDay(sc.at) + CHANGE.down.stop);
     t.id = "bc-sched-text";
+    p.appendChild(t);
+    // No undo while a confirmation or an undo is still in hand (the server says when it may be pressed).
+    if (sc.undo !== true) return p;
     var u = button("btn sm quiet", CHANGE.down.undo, "bc-undo");
+    var giveBack = function (said) {
+      u.disabled = false;
+      line.textContent = said;
+      line.hidden = false;
+    };
     u.addEventListener("click", function () {
       u.disabled = true;
       Dash.api("POST", "/api/v1/billing/plan-change/undo", {}).then(function (res) {
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         var d = res.data;
-        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CHANGE.down.kept); return; }
-        // Nothing scheduled any more (undone in another tab, or ended at Stripe): the card drawn again from the state.
-        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_not_scheduled") { redraw(null); return; }
-        u.disabled = false;
-        line.textContent = Dash.failure(res);
-        line.hidden = false;
+        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CHANGE.down.kept, function () { giveBack(CHANGE.down.kept); }); return; }
+        // Nothing scheduled any more (undone in another tab, or ended at Stripe), or too late: the card drawn again from the state.
+        if (res.status === 409 && d !== null && typeof d === "object" && (d.error === "plan_change_not_scheduled" || d.error === "plan_change_too_late")) { redraw(null, function () { giveBack(Dash.failure(res)); }); return; }
+        giveBack(Dash.failure(res));
       }, function () {
-        u.disabled = false;
-        line.textContent = Dash.failure(null);
-        line.hidden = false;
+        giveBack(Dash.failure(null));
       });
     });
-    p.appendChild(t);
     p.appendChild(document.createTextNode(" "));
     p.appendChild(u);
     return p;
   }
-  // The card drawn again from the state now, with the words given in its message line (focused, so the focus never falls to the page's body).
-  function redraw(said) {
+  // The card drawn again from the state now, with the words given in its message line (focused, so the focus never falls
+  // to the page's body); when the state cannot be read, \`failed\` says so on the card of before (rework 14).
+  function redraw(said, failed) {
+    var fail = function () { if (typeof failed === "function") failed(); };
     Dash.api("GET", "/api/v1/billing").then(function (res) {
       var s = res.data;
-      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") return;
+      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") { fail(); return; }
       var l = card(s);
-      var focus = said === null ? $("bc-sched-text") : l;
+      var focus = said === null ? $("bc-sched-text") || l : l;
       if (said !== null && l) { l.textContent = said; l.hidden = false; }
       if (focus) { focus.tabIndex = -1; focus.focus(); }
-    }, function () {});
+    }, fail);
   }
   function two() {
     var d = el("div", "two");
@@ -639,7 +665,9 @@ const PLAN_CHANGE_PART = `
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         next.disabled = chosen === null || chosen === current;
         var d = res.data;
-        if (res.status === 200 && screenOk(d)) { show(d, changed); return; }
+        if (res.status === 200 && screenOk(d)) { show(localDown(d), changed); return; }
+        // A move to Personal scheduled (another tab): the card drawn again with it (rework 15).
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_scheduled") { closeBox(); redraw(null, function () { line.textContent = Dash.failure(res); line.hidden = false; }); return; }
         if (res.status === 409 && d !== null && typeof d === "object" && d.error === "payment_pending" && typeof d.url === "string") { toBank(d.url); return; }
         if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_paid_unapplied") { pane(paid, ph); return; }
         // Not offered (any more): the card drawn again from the state, which says "Your plan is now …" when the change
@@ -672,7 +700,8 @@ const PLAN_CHANGE_PART = `
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
         // A move down scheduled (step 3): the card drawn again with its date and "Keep my current plan".
-        if (outcome === "scheduled") { closeBox(); redraw(null); return; }
+        if (outcome === "scheduled") { closeBox(); redraw(null, function () { line.textContent = Dash.failure(res); line.hidden = false; }); return; }
+        if (res.status === 409 && error === "plan_change_scheduled") { closeBox(); redraw(null, function () { line.textContent = Dash.failure(res); line.hidden = false; }); return; }
         // Money taken without the change (P1, D2): its own step, never "Nothing was charged".
         if (outcome === "paid_unapplied") { pane(paid, ph); return; }
         if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
@@ -919,9 +948,11 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(row(W.soldBy, W.link));
       c.appendChild(el("p", "hint", W.subscribedText));
       // Plan 14: Change plan, only for the moves the server offers this workspace now and the box can state.
-      // A move down scheduled: its line and undo, and no other move until it is undone (step 3).
+      // A move down scheduled: its line and undo, and no other move until it is undone (step 3); a move dropped without
+      // the customer's undo, said (rework 17).
       var sched = schedLine(s, line);
       if (sched !== null) c.appendChild(sched);
+      if (sched === null && s.plan_change_dropped === true && CHANGE !== null) c.appendChild(el("p", "hint", CHANGE.down.dropped));
       var moves = sched !== null ? [] : changeMoves(s);
       if (moves.length > 0) acts.appendChild(changeButton(moves, line, currentOf(s)));
       if (s.manage === true) acts.appendChild(manageButton(line));

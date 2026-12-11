@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_OPEN_STATES, downOf, downOutcomeRow, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, downNonce, downOf, downOutcomeRow, droppedOf, foreignOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -732,7 +732,8 @@ export async function settlePlanChanges(deps: Deps, room: (cost: number) => bool
   let ids: { id: string }[];
   try {
     // The weekly clearing first, one call, so it never waits on the open changes (M6).
-    await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS]);
+    // A record a person must look at (stuck) is kept; a move said dropped on the card for 30 days (Plan 14 step 3, rework 17).
+    await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS, deps.now() - DROPPED_KEEP_MS]);
     // Open changes, and those found failed or expired within RECHECK_MS of their first claim (the F3 re-check, merge gate B6).
     ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [deps.now() - RECHECK_MS, PLAN_CHANGES_PER_RUN]);
   } catch (err) {
@@ -1345,6 +1346,13 @@ async function voidPlanChangeInvoice(deps: Deps, workspaceId: string, adminId: s
   if (!(await startedRow(deps, adminId, workspaceId, "plan_change_void", by))) return "failed";
   const v = await voidChangeInvoice(deps, rec.invoice);
   if (v === null) return "failed";
+  // Found paid: money was taken for the change. Recorded as a billing problem (the amount only, never a Stripe id), so a
+  // person sees it; the delete goes on (rework 8).
+  if (v.r === "paid") {
+    const paid = v.paid ?? rec.charged ?? null;
+    const written = await recordTwice(deps, [auditStatement(deps, { event: "plan_change_outcome", userId: adminId, workspaceId, detail: { outcome: "paid_unapplied", plan: rec.target, plan_was: "personal", at_deletion: 1, ...(paid === null ? {} : { amount: paid }), currency: rec.cur } })]);
+    return written === "ok" || written === "exists" ? "ok" : "failed";
+  }
   if (v.r !== "void") return "ok";
   const written = await recordTwice(deps, [auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: 1, plan_change: 1, ...by } })]);
   return written === "ok" || written === "exists" ? "ok" : "failed";
@@ -1365,7 +1373,8 @@ async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, admin
   if (!room(7)) return "more";
   const by = await cancelledBy(deps, adminId);
   if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
-  const r = await releaseSchedule(deps, rec.schedule, `plan_change_release_${workspaceId}_${rec.token}`);
+  // A key of its own for this attempt (rework M3): a 500 Stripe saved for an earlier key never blocks the delete.
+  const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, { token: rec.token, claim: downNonce() }));
   if (r === null) return "failed";
   await writeDown(deps, workspaceId, read.text, { ...rec, state: "down_gone" }, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
   return "ok";
@@ -1462,14 +1471,22 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     // Plan 14 step 3: a move to Personal scheduled at Stripe is shown with its date and its undo, and no other move is
     // offered while it stands (a move up would run into the schedule). Read only for an Essentials subscription; a
     // database from before the column answers as before.
-    let scheduled: { plan: string; at: number } | null = null;
     // Shown under a free plan given meanwhile too: the schedule still acts at Stripe on its day, so its undo stays in reach.
+    // A move dropped without the customer's undo is said for 30 days while the subscription goes on (rework 17), and
+    // Personal is not offered while the subscription names a schedule this site did not make (rework 16).
+    let scheduled: { plan: string; at: number; undo: boolean } | null = null;
+    let dropped = false;
+    let foreign = false;
     if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
       const change = await readChange(deps, auth.workspaceId);
-      scheduled = change === "before" ? null : scheduledOf(change.text);
+      if (change !== "before") {
+        scheduled = scheduledOf(change.text, now);
+        dropped = standing.kind === "subscribed" && standing.endsAt === null && droppedOf(change.text, now);
+        foreign = foreignOf(change.text);
+      }
     }
-    const moves = scheduled !== null ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!));
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), checkout });
+    const moves = scheduled !== null ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!)).filter((m) => !(foreign && m === "personal"));
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), checkout });
   });
 
   /**
