@@ -53,6 +53,7 @@ import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { JOBS, jobEndedStatement, jobRanStatement, type Job } from "./job-runs.ts";
 import { isBeforeJobs, readState, type ScheduleState } from "./jobs.ts";
 import { NO_MAIL } from "./mail.ts";
+import { settleDownClaims } from "./billing.ts";
 import { DAY, HOUR, ROUND_ONE_CHECKS, SIDES, dayStart, passedOn, safetyFacts, utcDay } from "./monitor-checks.ts";
 import { digestHasLines, digestLines } from "./monitor-digest.ts";
 import {
@@ -512,6 +513,10 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     const since = row?.at ?? notes.get("first-run")!.at;
     if (now - since > 2 * check.intervalMs) reports.set(check.name, { result: "failed", text: cut(NOT_REPORTED(check.name, since)), key: "silent" });
   }
+
+  // The move down's stale claims (Plan 14 step 3, sandbox fixes rework 5): settled here, hourly by default, within the
+  // run's budget; nothing with billing off, one query and no Stripe call when there is none. Never throws.
+  if (ctx.billing) await settleDownClaims(deps, room);
 
   // 4. The results and the notes, in one batch; a store that fails is the monitor's own urgent failure.
   let stored = true;

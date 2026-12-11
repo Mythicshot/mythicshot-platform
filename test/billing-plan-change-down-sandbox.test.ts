@@ -498,9 +498,9 @@ describe("sandbox fixes rework 3", () => {
     expect(subOf(s).schedule).toBeNull();
   });
 
-  it("1: less than 2 hours before the day: no Personal offered, no preview, an older preview's confirmation schedules nothing; an unchecked claim released from an hour before", async () => {
+  it("1 (3 hours and 2 since rework 5): close to the day no Personal offered, no preview, an older preview's confirmation schedules nothing; an unchecked claim released from 2 hours before", async () => {
     const s = await site();
-    const end = Math.floor(s.deps.now() / 1000) + 2 * 3600 + 5 * 60;
+    const end = Math.floor(s.deps.now() / 1000) + 3 * 3600 + 5 * 60;
     await essentials(s, { end, plan: "monthly" });
     const p = await previewFor(s, "personal");
     expect(p.status).toBe(200);
@@ -511,7 +511,7 @@ describe("sandbox fixes rework 3", () => {
     expect(subOf(s).schedule).toBeNull();
     // An unchecked claim made earlier: released from an hour before the day, the hour since its claim not passed.
     const t = await site();
-    const end2 = Math.floor(t.deps.now() / 1000) + 2 * 3600 + 60;
+    const end2 = Math.floor(t.deps.now() / 1000) + 3 * 3600 + 60;
     await essentials(t, { end: end2, plan: "monthly" });
     const q = await previewFor(t, "personal");
     t.stripe.failing.add("/v1/invoices/create_preview");

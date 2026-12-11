@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_CLOSE_MS, DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_CLAIMS_SQL, DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -727,6 +727,37 @@ export const PLAN_CHANGES_PER_RUN = 10;
  * than DECIDED_KEEP_MS are cleared (P3). Each act is on the row it read alone. "stopped" when the room ran out. Nothing
  * on a database before migration 0051. Not in a dry run (the caller's).
  */
+/** The most move-down claims one monitor run settles (sandbox fixes rework 5). */
+export const DOWN_CLAIMS_PER_RUN = 5;
+
+/**
+ * The move down's stale claims (down_scheduling, down_releasing: a confirmation or an undo whose answer was lost, or a
+ * day check that never answered), settled from the monitor's run (sandbox fixes rework 5), which runs hourly by default
+ * on both targets where the billing sweep runs at most every 6 hours. Only those records, whose claim is stale, the
+ * oldest looked at first, DOWN_CLAIMS_PER_RUN at most, each within `room` (DOWN_SETTLE_CALLS), through the same
+ * settling as the sweep (settleAfterNotice, by the sweep: the server's id, `by` billing_sweep). Nothing with billing
+ * off or no Stripe client; one query and no Stripe call when there is none. Never throws (one fixed line). How many it
+ * settled or looked at.
+ */
+export async function settleDownClaims(deps: Deps, room: (cost: number) => boolean): Promise<number> {
+  if (!billingConfigured(deps.config) || deps.stripe === undefined) return 0;
+  try {
+    if (!room(1)) return 0;
+    const ids = await deps.db.all<{ id: string }>(DOWN_CLAIMS_SQL, [deps.now() - DOWN_CLAIM_STALE_MS, DOWN_CLAIMS_PER_RUN]);
+    let n = 0;
+    for (const { id } of ids) {
+      const r = await settleAfterNotice(deps, id, (sub, d) => subscriptionFacts(d, sub), "sweep", room);
+      if (r === "skipped") break;
+      n += 1;
+    }
+    return n;
+  } catch (err) {
+    if (isBeforePlanChange(err)) return 0;
+    console.error(PLAN_CHANGES_UNREAD);
+    return 0;
+  }
+}
+
 export async function settlePlanChanges(deps: Deps, room: (cost: number) => boolean): Promise<"done" | "stopped"> {
   if (!room(2)) return "stopped";
   let ids: { id: string }[];

@@ -1456,6 +1456,8 @@ async function monitorRun(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, ou
     config,
     now,
     ...(directObjects === undefined ? {} : { directObjects }),
+    // On a site with billing, Stripe: the run settles the move down's stale claims (Plan 14, sandbox fixes rework 5).
+    ...(config.billing === null || config.billing === undefined ? {} : { stripe: (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(config.billing.apiKey) }),
     // The monitor's own mails count as proof that mail works when the mail server takes them, and
     // never as a failure of the site's mail (src/mail-record.ts).
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now, { failures: false }) } : {}),
