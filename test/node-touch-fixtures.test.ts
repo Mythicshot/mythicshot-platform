@@ -42,18 +42,30 @@ describe("touch-up fixtures", () => {
     }
   });
 
-  it("the whole set stays under 2 MB", () => {
+  // 3 MB since the text reading's refusals, box readings and both-sides threshold pairs were added
+  // (about 0.8 MB of small crisp pictures); the large and invalid cases are generated, not stored.
+  it("the whole set stays under 3 MB", () => {
     const total = onDisk().reduce((s, f) => s + statSync(join(DIR, f)).size, 0);
-    expect(total).toBeLessThan(2 * 1024 * 1024);
+    expect(total).toBeLessThan(3 * 1024 * 1024);
   });
 
   it("read back from the manifest and raw files alone, every case gives its expected result", () => {
     const m = JSON.parse(readFileSync(join(DIR, "manifest.json"), "utf8"));
-    const pic = (c: { input: string; width: number; height: number }) => {
-      const data = new Uint8Array(readFileSync(join(DIR, c.input)));
+    type Source = { input?: string; generate?: { rgba: number[]; bytes?: number }; width: number; height: number };
+    const pic = (c: Source) => {
+      if (c.generate) {
+        // A generated picture (SPEC.md section 11): `bytes` bytes (width x height x 4 when absent) repeating `rgba`.
+        const n = c.generate.bytes ?? c.width * c.height * 4, data = new Uint8Array(n);
+        for (let i = 0; i < n; i++) data[i] = c.generate.rgba[i % 4];
+        return { data, width: c.width, height: c.height };
+      }
+      const data = new Uint8Array(readFileSync(join(DIR, c.input!)));
       expect(data.length).toBe(c.width * c.height * 4);
       return { data, width: c.width, height: c.height };
     };
+    const reasons = (list: { results?: { reason: string }[]; expected?: { reason: string } }[]) => new Set(list.flatMap((c) => (c.results ? c.results.map((r) => r.reason) : [c.expected!.reason])));
+    expect([...reasons(m.erase)].sort()).toEqual(["invalid", "large", "no-surroundings", "ok", "outside"]);
+    expect([...reasons(m.text)].sort()).toEqual(["busy", "flat", "invalid", "large", "lines", "low-contrast", "no-surroundings", "not-text", "ok", "shape", "small"]);
     expect(m.erase.length).toBeGreaterThanOrEqual(40);
     for (const c of m.erase) {
       for (const r of c.results) {
@@ -72,16 +84,46 @@ describe("touch-up fixtures", () => {
   });
 });
 
+/**
+ * A crop as subpixel anti-aliasing would draw it, simulated: each pixel's coverage (from the
+ * channel where text and background differ most) is resampled a third of a pixel left for red and
+ * right for blue, and each channel blended with its own coverage. Gives the coloured stroke edges
+ * of that kind of rendering, though not any renderer's exact filter or gamma, so only the colour
+ * reading is held to it (SPEC.md 8, Calibration: subpixel text is not calibrated).
+ */
+function fringed(src: Uint8Array, c: RealCrop): Uint8Array {
+  const { background: bg, textColour: fg } = c.truth, W = c.width, out = new Uint8Array(src);
+  const k = [0, 1, 2].reduce((a, b) => (Math.abs(fg[b] - bg[b]) > Math.abs(fg[a] - bg[a]) ? b : a), 0);
+  const cov = (x: number, y: number) => (x < 0 || x >= W ? 0 : Math.min(1, Math.max(0, (src[(y * W + x) * 4 + k] - bg[k]) / (fg[k] - bg[k]))));
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < W; x++) {
+    const a = cov(x, y), per = [(2 * a + cov(x - 1, y)) / 3, a, (2 * a + cov(x + 1, y)) / 3];
+    for (let ch = 0; ch < 3; ch++) out[(y * W + x) * 4 + ch] = Math.round(bg[ch] + per[ch] * (fg[ch] - bg[ch]));
+  }
+  return out;
+}
+
 describe("text reading on real rendered text (the calibration crops)", () => {
   const { crops, bytes } = realCrops();
   const read = (c: RealCrop) => analyseText({ data: bytes.get(c.name)!, width: c.width, height: c.height }, c.box, c.typeface);
 
-  it("covers three typefaces, sizes 11 to 24, three weights, words and numbers, both polarities", () => {
+  it("covers three typefaces, sizes 11 to 24, words and numbers, both polarities; really two weights for two of the faces", () => {
     expect(new Set(crops.map((c) => c.label))).toEqual(new Set(["sans-a", "serif-a", "mono-a"]));
     expect(new Set(crops.map((c) => c.weight))).toEqual(new Set([400, 600, 700]));
     expect(Math.min(...crops.map((c) => c.size))).toBe(11);
     expect(Math.max(...crops.map((c) => c.size))).toBe(24);
     expect(new Set(crops.map((c) => c.name.replace(/^.*-\d+-/, "")))).toEqual(new Set(["word-dark", "word-light", "number-dark", "number-light"]));
+    // serif-a and mono-a have no 600: the renderer drew their 600 crops with the 700 face, byte for byte (SPEC.md 8, Calibration).
+    const same = (a: string, b: string) => { const x = bytes.get(a)!, y = bytes.get(b)!; return x.length === y.length && x.every((v, i) => v === y[i]); };
+    for (const c of crops.filter((k) => k.weight === 600)) expect(same(c.name, c.name.replace("-600-", "-700-")), c.name).toBe(c.label !== "sans-a");
+  });
+  it("colour-fringed copies of every crop (simulated subpixel anti-aliasing) are still found and their colour reads within 12 levels, near neutral", () => {
+    const wrong: string[] = [];
+    for (const c of crops) {
+      const f = fringed(bytes.get(c.name)!, c), a = analyseText({ data: f, width: c.width, height: c.height }, c.box, c.typeface);
+      if (!a.found) wrong.push(`${c.name}: ${a.reason}`);
+      for (let k = 0; k < 3; k++) if (Math.abs(a.textColour[k] - c.truth.textColour[k]) > 12) wrong.push(`${c.name}: colour ${a.textColour}`);
+    }
+    expect(wrong).toEqual([]);
   });
   it("every crop is found; regular reads regular and bold reads bold on every crop (semibold may read either)", () => {
     const wrong: string[] = [];

@@ -1,5 +1,5 @@
 {
- "about": "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, straight (not premultiplied) alpha, rows top to bottom, no header; sizes are here. The contract is the expected patch bytes, patch rectangles and reasons, and the text analyses; error figures and truths describe quality only. Regenerate with: node scripts/touch-fixtures.ts",
+ "about": "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, straight (not premultiplied) alpha, rows top to bottom, no header; sizes are here. A case with \"generate\" instead of \"input\" has no file: its picture is generate.bytes bytes (width x height x 4 when absent) repeating generate.rgba. The contract is the expected patch bytes, patch rectangles and reasons, and the text analyses; error figures and truths describe quality only. Regenerate with: node scripts/touch-fixtures.ts",
  "erase": [
   {
    "name": "flat",
@@ -1490,6 +1490,133 @@
      "meanErrorMilli": 960
     }
    ]
+  },
+  {
+   "name": "large",
+   "what": "a work area of 1001 x 1000, one column over ERASE_MAX_WORK_PIXELS: refused, large (generated flat picture)",
+   "generate": {
+    "rgba": [
+     245,
+     247,
+     250,
+     255
+    ]
+   },
+   "width": 1001,
+   "height": 1000,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 989,
+    "h": 988
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/large.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+     },
+     "reason": "large",
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "invalid-short-data",
+   "what": "picture data one byte shorter than width x height x 4: invalid (generated)",
+   "generate": {
+    "rgba": [
+     245,
+     247,
+     250,
+     255
+    ],
+    "bytes": 4799
+   },
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 14,
+    "y": 10,
+    "w": 12,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/invalid-short-data.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+     },
+     "reason": "invalid",
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "invalid-zero-width",
+   "what": "a box of width 0: invalid",
+   "input": "inputs/invalid-zero-width.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 14,
+    "y": 10,
+    "w": 0,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/invalid-zero-width.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+     },
+     "reason": "invalid",
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "invalid-absorbed-width",
+   "what": "a width so small that x + w == x in doubles (1e-320): invalid, not a box 0 wide grown to 4",
+   "input": "inputs/invalid-absorbed-width.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 14,
+    "y": 10,
+    "w": 1e-320,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/invalid-absorbed-width.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+     },
+     "reason": "invalid",
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
   }
  ],
  "text": [
@@ -2574,6 +2701,246 @@
    }
   },
   {
+   "name": "underline-regular",
+   "what": "underlined dark regular text on white, 16 px interface: the underline is not counted",
+   "input": "inputs/text-underline-regular.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 12.25,
+    "right": 63.5,
+    "top": 8,
+    "baseline": 20,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "fringe-dark",
+   "what": "dark regular text on white with colour-fringed edges, 16 px interface: the colour reads neutral",
+   "input": "inputs/text-fringe-dark.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 5338,
+    "stroke": 1.30322265625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 12.25,
+    "right": 63.5,
+    "top": 8,
+    "baseline": 20,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "fringe-light",
+   "what": "light regular text on a dark bar with colour-fringed edges, 18 px interface",
+   "input": "inputs/text-fringe-light.rgba",
+   "width": 73,
+   "height": 32,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 59,
+    "h": 22
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 8,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 14,
+    "strokeQ": 4739,
+    "stroke": 1.156982421875,
+    "size": 18,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 13.5,
+    "size": 17.48704663212435,
+    "stroke": 1.5,
+    "bold": false,
+    "left": 12.25,
+    "right": 62.75,
+    "top": 8.5,
+    "baseline": 22,
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ]
+   }
+  },
+  {
+   "name": "fringe-bold",
+   "what": "dark bold text on white with colour-fringed edges, 20 px interface",
+   "input": "inputs/text-fringe-bold.rgba",
+   "width": 87,
+   "height": 33,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 73,
+    "h": 23
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 13,
+     "right": 76,
+     "top": 8,
+     "baseline": 23,
+     "bottom": 23
+    },
+    "capHeight": 15,
+    "strokeQ": 10427,
+    "stroke": 2.545654296875,
+    "size": 19.5,
+    "bold": true
+   },
+   "truth": {
+    "capHeight": 15,
+    "size": 19.4300518134715,
+    "stroke": 2.75,
+    "bold": true,
+    "left": 12.25,
+    "right": 76.5,
+    "top": 8,
+    "baseline": 23,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
    "name": "none-flat",
    "what": "a flat area: no text",
    "input": "inputs/text-none-flat.rgba",
@@ -2733,6 +3100,1947 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-gradient-h",
+   "what": "a plain horizontal gradient, no text: the ring is not plain",
+   "input": "inputs/text-none-gradient-h.rgba",
+   "width": 100,
+   "height": 36,
+   "box": {
+    "x": 20,
+    "y": 10,
+    "w": 60,
+    "h": 16
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     126,
+     126,
+     126
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-gradient-v",
+   "what": "a plain vertical gradient, no text",
+   "input": "inputs/text-none-gradient-v.rgba",
+   "width": 100,
+   "height": 36,
+   "box": {
+    "x": 20,
+    "y": 10,
+    "w": 60,
+    "h": 16
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     123,
+     123,
+     200
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-noise",
+   "what": "photo-like noise, no text",
+   "input": "inputs/text-none-noise.rgba",
+   "width": 80,
+   "height": 36,
+   "box": {
+    "x": 10,
+    "y": 8,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     118,
+     140,
+     170
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-text-on-gradient",
+   "what": "white regular 16 px text on a gradient: refused, not guessed",
+   "input": "inputs/text-none-text-on-gradient.rgba",
+   "width": 110,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 8,
+    "w": 70,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     82,
+     102,
+     160
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-square-tight",
+   "what": "a solid 16 px square icon in a tight box: mostly ink, not text",
+   "input": "inputs/text-none-square-tight.rgba",
+   "width": 40,
+   "height": 40,
+   "box": {
+    "x": 9,
+    "y": 9,
+    "w": 22,
+    "h": 22
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "not-text",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-square-loose",
+   "what": "the same square in a loose box: its stroke is too thick for its height, a shape",
+   "input": "inputs/text-none-square-loose.rgba",
+   "width": 40,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 28,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-two-lines",
+   "what": "two lines of 16 px text",
+   "input": "inputs/text-none-two-lines.rgba",
+   "width": 110,
+   "height": 60,
+   "box": {
+    "x": 8,
+    "y": 8,
+    "w": 70,
+    "h": 40
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "lines",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-half-up",
+   "what": "a box edge at 12.5 rounds up to 13 (not to even, 12): the ink starts at 13",
+   "input": "inputs/text-box-half-up.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 12.5,
+    "y": 2.5,
+    "w": 51,
+    "h": 22
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 13,
+     "right": 63,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 6366,
+    "stroke": 1.55419921875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-negative-size",
+   "what": "a box dragged up and left (negative width and height) with fractional edges",
+   "input": "inputs/text-box-negative-size.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 60.5,
+    "y": 25.5,
+    "w": -52.5,
+    "h": -21.5
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 61,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-clipped-left",
+   "what": "a box from x = -2.5: clipped to the picture's left edge",
+   "input": "inputs/text-box-clipped-left.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": -2.5,
+    "y": 4,
+    "w": 50,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 48,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-clipped-right-bottom",
+   "what": "a box running past the right and bottom edges: clipped, the ring is read on the left and top only",
+   "input": "inputs/text-box-clipped-right-bottom.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 1000,
+    "h": 1000
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-outside",
+   "what": "a box entirely outside the picture",
+   "input": "inputs/text-box-outside.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 500,
+    "y": 4,
+    "w": 30,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "small",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-absorbed-size",
+   "what": "a width so small that x + w == x in doubles: unusable",
+   "input": "inputs/text-box-absorbed-size.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 1e-320,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "invalid",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-zero-size",
+   "what": "a width of 0: unusable",
+   "input": "inputs/text-box-zero-size.rgba",
+   "width": 74,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 0,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "invalid",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "box-edge-addition",
+   "what": "a left edge of 0.49999999999999994: floor(x + 0.5) in doubles is 1, so the ink starts at 1",
+   "input": "inputs/text-box-edge-addition.rgba",
+   "width": 96,
+   "height": 30,
+   "box": {
+    "x": 0.49999999999999994,
+    "y": 5,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 1,
+     "right": 52,
+     "top": 9,
+     "baseline": 21,
+     "bottom": 21
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "dots-above",
+   "what": "two dotted stems (like \"ii\"): the dots are a short block above a blank row, still one line",
+   "input": "inputs/text-dots-above.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 16,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 19,
+     "top": 8,
+     "baseline": 20,
+     "bottom": 20
+    },
+    "capHeight": 12,
+    "strokeQ": 7996,
+    "stroke": 1.9521484375,
+    "size": 15.5,
+    "bold": true
+   },
+   "truth": null
+  },
+  {
+   "name": "cut-line-below",
+   "what": "a line of letters and the top 3 rows of the next line, cut by the box: the cut rows are left out",
+   "input": "inputs/text-cut-line-below.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 23
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "large-at-cap",
+   "what": "a box of exactly TEXT_MAX_BOX_PIXELS (500 x 500) on a flat picture: read (flat)",
+   "generate": {
+    "rgba": [
+     240,
+     240,
+     240,
+     255
+    ]
+   },
+   "width": 520,
+   "height": 520,
+   "box": {
+    "x": 10,
+    "y": 10,
+    "w": 500,
+    "h": 500
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "flat",
+    "background": [
+     240,
+     240,
+     240
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "large-over-cap",
+   "what": "a box of one row more (500 x 501): refused, large",
+   "generate": {
+    "rgba": [
+     240,
+     240,
+     240,
+     255
+    ]
+   },
+   "width": 520,
+   "height": 520,
+   "box": {
+    "x": 10,
+    "y": 10,
+    "w": 500,
+    "h": 501
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "large",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "ring-near-in",
+   "what": "300 of the ring's pixels RING_NEAR (16) levels from the background (at the threshold)",
+   "input": "inputs/text-ring-near-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "ring-near-out",
+   "what": "300 of the ring's pixels RING_NEAR (16) levels from the background (one step beyond)",
+   "input": "inputs/text-ring-near-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "ring-share-in",
+   "what": "268 of the 672 ring pixels far from the background (RING_SHARE 3/5 near) (at the threshold)",
+   "input": "inputs/text-ring-share-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "ring-share-out",
+   "what": "268 of the 672 ring pixels far from the background (RING_SHARE 3/5 near) (one step beyond)",
+   "input": "inputs/text-ring-share-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "busy",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "bg-share-in",
+   "what": "a block covering exactly half the box (BG_SHARE 1/2) (at the threshold)",
+   "input": "inputs/text-bg-share-in.rgba",
+   "width": 30,
+   "height": 20,
+   "box": {
+    "x": 5,
+    "y": 5,
+    "w": 20,
+    "h": 10
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "bg-share-out",
+   "what": "a block covering exactly half the box (BG_SHARE 1/2) (one step beyond)",
+   "input": "inputs/text-bg-share-out.rgba",
+   "width": 30,
+   "height": 20,
+   "box": {
+    "x": 5,
+    "y": 5,
+    "w": 20,
+    "h": 10
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "not-text",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "shape-in",
+   "what": "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height) (at the threshold)",
+   "input": "inputs/text-shape-in.rgba",
+   "width": 40,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 24,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 16,
+     "right": 24,
+     "top": 10,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 20,
+    "strokeQ": 30424,
+    "stroke": 7.427734375,
+    "size": 26,
+    "bold": true
+   },
+   "truth": null
+  },
+  {
+   "name": "shape-out",
+   "what": "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height) (one step beyond)",
+   "input": "inputs/text-shape-out.rgba",
+   "width": 40,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 24,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "contrast-share-in",
+   "what": "three dark pixels whose bounding box is 150 pixels (CONTRAST_SHARE 50), then 165 (at the threshold)",
+   "input": "inputs/text-contrast-share-in.rgba",
+   "width": 20,
+   "height": 24,
+   "box": {
+    "x": 4,
+    "y": 4,
+    "w": 12,
+    "h": 16
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "contrast-share-out",
+   "what": "three dark pixels whose bounding box is 150 pixels (CONTRAST_SHARE 50), then 165 (one step beyond)",
+   "input": "inputs/text-contrast-share-out.rgba",
+   "width": 20,
+   "height": 24,
+   "box": {
+    "x": 4,
+    "y": 4,
+    "w": 12,
+    "h": 16
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "low-contrast",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "top-share-in",
+   "what": "4 black pixels in grey 100 letters (box of 1968: TOP_SHARE 500), then 3 (at the threshold)",
+   "input": "inputs/text-top-share-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 6725,
+    "stroke": 1.641845703125,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "top-share-out",
+   "what": "4 black pixels in grey 100 letters (box of 1968: TOP_SHARE 500), then 3 (one step beyond)",
+   "input": "inputs/text-top-share-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     100,
+     100,
+     100
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "solid-in",
+   "what": "letters exactly SOLID 23/25 of the top distance from the background (grey 25 against grey 5), then one level less (at the threshold)",
+   "input": "inputs/text-solid-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     25,
+     25,
+     25
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "solid-out",
+   "what": "letters exactly SOLID 23/25 of the top distance from the background (grey 25 against grey 5), then one level less (one step beyond)",
+   "input": "inputs/text-solid-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     5,
+     5,
+     5
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7865,
+    "stroke": 1.920166015625,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "perp-in",
+   "what": "a pixel right of the word, 185,0,113,255 (on the background-to-text line within PERP 49/400), then 185,0,114,255 (at the threshold)",
+   "input": "inputs/text-perp-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 89,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "perp-out",
+   "what": "a pixel right of the word, 185,0,113,255 (on the background-to-text line within PERP 49/400), then 185,0,114,255 (one step beyond)",
+   "input": "inputs/text-perp-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "area-in",
+   "what": "a column of grey 235 beside each of seven black bars (AREA 3/20 coverage), then grey 236 (at the threshold)",
+   "input": "inputs/text-area-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 12,
+     "right": 68,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 8670,
+    "stroke": 2.11669921875,
+    "size": 15.5,
+    "bold": true
+   },
+   "truth": null
+  },
+  {
+   "name": "area-out",
+   "what": "a column of grey 235 beside each of seven black bars (AREA 3/20 coverage), then grey 236 (one step beyond)",
+   "input": "inputs/text-area-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 12,
+     "right": 68,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 8080,
+    "stroke": 1.97265625,
+    "size": 15.5,
+    "bold": true
+   },
+   "truth": null
+  },
+  {
+   "name": "row-edge-in",
+   "what": "a mark of 2 pixels on the row above the letters (ROW_EDGE 3 % of 56, rounded), then 1 (at the threshold)",
+   "input": "inputs/text-row-edge-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 9,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 13,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 17,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "row-edge-out",
+   "what": "a mark of 2 pixels on the row above the letters (ROW_EDGE 3 % of 56, rounded), then 1 (one step beyond)",
+   "input": "inputs/text-row-edge-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "base-share-in",
+   "what": "a bar of 14 pixels right under the letters (BASE_SHARE 1/4 of 56), then 13 (at the threshold)",
+   "input": "inputs/text-base-share-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 23,
+     "bottom": 23
+    },
+    "capHeight": 13,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 17,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "base-share-out",
+   "what": "a bar of 14 pixels right under the letters (BASE_SHARE 1/4 of 56), then 13 (one step beyond)",
+   "input": "inputs/text-base-share-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 23
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "line-share-in",
+   "what": "a 20 px bar 6 rows tall under a blank row (LINE_SHARE 1/2 of the letters' 12 rows): a second line; then 5 rows: not (at the threshold)",
+   "input": "inputs/text-line-share-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "lines",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "line-share-out",
+   "what": "a 20 px bar 6 rows tall under a blank row (LINE_SHARE 1/2 of the letters' 12 rows): a second line; then 5 rows: not (one step beyond)",
+   "input": "inputs/text-line-share-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 23.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "underline-thin-in",
+   "what": "a full-width underline 4 rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then 5: counted (at the threshold)",
+   "input": "inputs/text-underline-thin-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "underline-thin-out",
+   "what": "a full-width underline 4 rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then 5: counted (one step beyond)",
+   "input": "inputs/text-underline-thin-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 8080,
+    "stroke": 1.97265625,
+    "size": 23.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "underline-gap-in",
+   "what": "a full-width underline under a blank row, then touching the letters (no blank row: counted as ink) (at the threshold)",
+   "input": "inputs/text-underline-gap-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "underline-gap-out",
+   "what": "a full-width underline under a blank row, then touching the letters (no blank row: counted as ink) (one step beyond)",
+   "input": "inputs/text-underline-gap-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 23,
+     "bottom": 23
+    },
+    "capHeight": 13,
+    "strokeQ": 8096,
+    "stroke": 1.9765625,
+    "size": 17,
     "bold": false
    },
    "truth": null
@@ -3379,7 +5687,7 @@
     "textColour": [
      238,
      233,
-     218
+     219
     ],
     "ink": {
      "left": 7,
@@ -3389,8 +5697,8 @@
      "bottom": 27
     },
     "capHeight": 19,
-    "strokeQ": 8472,
-    "stroke": 2.068359375,
+    "strokeQ": 8461,
+    "stroke": 2.065673828125,
     "size": 24.5,
     "bold": false
    }
@@ -3543,7 +5851,7 @@
     "textColour": [
      241,
      235,
-     220
+     221
     ],
     "ink": {
      "left": 6,
@@ -3553,8 +5861,8 @@
      "bottom": 16
     },
     "capHeight": 9,
-    "strokeQ": 5592,
-    "stroke": 1.365234375,
+    "strokeQ": 5579,
+    "stroke": 1.362060546875,
     "size": 11.5,
     "bold": false
    }

@@ -231,11 +231,29 @@ describe("erase: edge cases", () => {
       [pic, null], [pic, undefined], [null, { x: 1, y: 1, w: 2, h: 2 }], [undefined, { x: 1, y: 1, w: 2, h: 2 }], [pic, { x: "5", y: 5, w: 5, h: 5 }],
       [{ data: new Uint8Array(10), width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }], [{ data: new Uint8Array(64), width: 4.5, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }],
       [{ data: new Uint8Array(0), width: 0, height: 0 }, { x: 0, y: 0, w: 2, h: 2 }], [{ data: null, width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }], [{ width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }],
+      // Only byte arrays (Uint8Array, Uint8ClampedArray) are pictures: a plain array, a string or a wider typed array is not.
+      [{ data: new Array(64).fill(200), width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }], [{ data: new Uint16Array(64), width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }],
+      [{ data: "x".repeat(64), width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }], [{ data: { length: 64 }, width: 4, height: 4 }, { x: 1, y: 1, w: 2, h: 2 }],
+      // x + w == x in doubles (the width is lost to rounding): no box, not a 4-pixel-wide erase.
+      [pic, { x: 14, y: 10, w: 1e-320, h: 9 }], [pic, { x: 14, y: 10, w: 9, h: -1e-320 }], [pic, { x: 1e17, y: 10, w: 1, h: 9 }],
     ];
     for (const [p, b] of bad) {
       const r = erase(p as Pic, b as Box, "lines");
       expect([r.w, r.h, r.reason], JSON.stringify(b)).toEqual([0, 0, "invalid"]);
     }
+  });
+  it("the refusal fixtures: large, invalid data and invalid boxes answer empty patches", () => {
+    for (const [name, reason] of [["large", "large"], ["invalid-short-data", "invalid"], ["invalid-zero-width", "invalid"], ["invalid-absorbed-width", "invalid"]] as const) {
+      const c = get(name), p = erase(c.picture, c.box, "lines");
+      expect([p.x, p.y, p.w, p.h, p.data.length, p.reason], name).toEqual([0, 0, 0, 0, 0, reason]);
+    }
+    expect(get("large").generated).toBeDefined();
+  });
+  it("longer data is fine: rows are width x 4 bytes apart and trailing bytes are ignored", () => {
+    const c = get("table-rows"), longer = new Uint8ClampedArray(c.picture.data.length + 7);
+    longer.set(c.picture.data);
+    longer.fill(99, c.picture.data.length);
+    expect(erase({ data: longer, width: c.picture.width, height: c.picture.height }, c.box, "lines")).toEqual(erase(c.picture, c.box, "lines"));
   });
   it("a negative width or height spans back from x or y, and a huge negative size keeps the box's edge", () => {
     const c = get("flat"), b = c.box;

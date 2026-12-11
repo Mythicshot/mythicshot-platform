@@ -126,11 +126,11 @@ export const TEXT_MAX_BOX_PIXELS = 250_000;
 export const CONTRAST_SHARE = 50;
 /** A pixel this far from the background (0-255, largest channel difference) counts toward the contrast test. */
 export const CONTRAST_MIN = 28;
-/** The top distance is the one reached by the farthest 1/TOP_SHARE of the pixels (0.2 %)... */
+/** A channel's top distance is the one reached by the farthest 1/TOP_SHARE of the pixels in that channel (0.2 %)... */
 export const TOP_SHARE = 500;
 /** ...but by at least this many pixels. */
 export const TOP_MIN_PIXELS = 3;
-/** Solid ink: pixels at least SOLID_NUM/SOLID_DEN of the top distance from the background (0.92). */
+/** Solid ink: in each channel, pixels at least SOLID_NUM/SOLID_DEN of that channel's top distance from the background (0.92). */
 export const SOLID_NUM = 23;
 /** See SOLID_NUM. */
 export const SOLID_DEN = 25;
@@ -154,6 +154,27 @@ export const ROW_EDGE_NUM = 3;
 export const ROW_EDGE_DEN = 100;
 /** The baseline is below the last row with at least 1/BASE_SHARE of the fullest row's ink (25 %). */
 export const BASE_SHARE = 4;
+
+/** A ring pixel is near the background when its largest channel difference from the background is at most this. */
+export const RING_NEAR = 16;
+/** The background is plain only when at least RING_SHARE_NUM/RING_SHARE_DEN of the ring is near it (60 %); otherwise reason "busy". */
+export const RING_SHARE_NUM = 3;
+/** See RING_SHARE_NUM. */
+export const RING_SHARE_DEN = 5;
+/** Text leaves most of its box background: at least BG_SHARE_NUM/BG_SHARE_DEN of the box must be under CONTRAST_MIN from it (50 %); otherwise reason "not-text". */
+export const BG_SHARE_NUM = 1;
+/** See BG_SHARE_NUM. */
+export const BG_SHARE_DEN = 2;
+/** A block of ink rows (between blank rows) is a line of text when it is at least LINE_SHARE_NUM/LINE_SHARE_DEN as tall as the tallest block (50 %); two such blocks are two lines (reason "lines"). */
+export const LINE_SHARE_NUM = 1;
+/** See LINE_SHARE_NUM. */
+export const LINE_SHARE_DEN = 2;
+/** The last block of ink rows, under a blank row, is left out (an underline, or the top of a line below cut by the box) when it is at most 1/UNDERLINE_THIN of the height from the first ink row to the last (25 %). */
+export const UNDERLINE_THIN = 4;
+/** Letters are thinner than they are tall: a stroke over SHAPE_NUM/SHAPE_DEN of the cap height is a shape, not text (40 %; reason "shape"). */
+export const SHAPE_NUM = 2;
+/** See SHAPE_NUM. */
+export const SHAPE_DEN = 5;
 
 /** Height of the tallest letters as a share of the font size, per mille, per typeface choice (fitted on rendered text: the mean size error is lowest there). */
 export const CAP_RATIO = { interface: 772, serif: 772, mono: 713 } as const;

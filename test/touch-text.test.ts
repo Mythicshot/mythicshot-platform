@@ -3,14 +3,17 @@
 // height, stroke and colour (test/touch-pictures.ts). Pure logic: runs under both test configs.
 // The real-text crops are checked in test/node-touch-fixtures.test.ts (they are files).
 import { describe, expect, it } from "vitest";
-import { analyseText } from "../src/touch/text.ts";
-import { TEXT_MAX_BOX_PIXELS } from "../src/touch/constants.ts";
+import { analyseText, type TextAnalysis } from "../src/touch/text.ts";
+import { SHAPE_DEN, SHAPE_NUM, TEXT_MAX_BOX_PIXELS } from "../src/touch/constants.ts";
 import type { Box } from "../src/touch/erase.ts";
-import { blank, copyPic, textCases, type Pic } from "./touch-pictures.ts";
+import { blank, copyPic, crispBars, textCases, textEdgeCases, type Pic, type TextCase } from "./touch-pictures.ts";
 
 const CASES = textCases();
 const found = CASES.filter((c) => c.truth);
-const none = CASES.filter((c) => !c.truth);
+const none = CASES.filter((c) => c.name.startsWith("none-"));
+const byName = (name: string): TextCase => CASES.find((c) => c.name === name)!;
+/** The value at a dotted path ("ink.top") of an analysis. */
+const at = (a: TextAnalysis, path: string): unknown => path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], a);
 
 /** Stated tolerances against the truth. */
 const TOL = { colour: 6, edge: 1, capHeight: 1, sizeShare: 0.08 };
@@ -70,7 +73,18 @@ describe("analyseText: no usable ink", () => {
   }
   it("names why", () => {
     const why = Object.fromEntries(none.map((c) => [c.name, analyseText(c.picture, c.box, c.typeface).reason]));
-    expect(why).toEqual({ "none-flat": "flat", "none-faint": "low-contrast", "none-tiny": "small", "none-whole": "no-surroundings" });
+    expect(why).toEqual({
+      "none-flat": "flat", "none-faint": "low-contrast", "none-tiny": "small", "none-whole": "no-surroundings",
+      "none-gradient-h": "busy", "none-gradient-v": "busy", "none-noise": "busy", "none-text-on-gradient": "busy",
+      "none-square-tight": "not-text", "none-square-loose": "shape", "none-two-lines": "lines",
+    });
+  });
+  it("whenever nothing is found, every other field is zero (the background kept once read)", () => {
+    for (const c of CASES) {
+      const a = analyseText(c.picture, c.box, c.typeface);
+      if (a.found) continue;
+      expect([a.textColour, a.ink, a.capHeight, a.strokeQ, a.stroke, a.size, a.bold], c.name).toEqual([[0, 0, 0], { left: 0, right: 0, top: 0, baseline: 0, bottom: 0 }, 0, 0, 0, 0, false]);
+    }
   });
   it("a flat area still reports its background colour", () => {
     const c = none.find((n) => n.name === "none-flat")!;
@@ -89,6 +103,23 @@ describe("analyseText: no usable ink", () => {
     const c = found[0];
     expect(analyseText(c.picture, c.box, "comic" as never)).toEqual(analyseText(c.picture, c.box, "interface"));
   });
+  it("an unusable picture or box is reason invalid; a usable box that rounds to under 4 pixels (or lies outside) is small", () => {
+    const c = found[0], p = c.picture, n = p.width * p.height * 4;
+    const invalid: [unknown, unknown][] = [
+      [null, c.box], [undefined, c.box], [{ width: p.width, height: p.height }, c.box], [{ data: p.data.slice(0, n - 1), width: p.width, height: p.height }, c.box],
+      // Only byte arrays: a plain array or a wider typed array with the same values is refused.
+      [{ data: Array.from(p.data), width: p.width, height: p.height }, c.box], [{ data: new Uint16Array(p.data), width: p.width, height: p.height }, c.box],
+      [p, null], [p, { ...c.box, w: 0 }], [p, { ...c.box, x: Number.NaN }], [p, { ...c.box, h: Number.NEGATIVE_INFINITY }], [p, { ...c.box, x: "8" }],
+      // x + w == x in doubles: no width at all.
+      [p, { ...c.box, w: 1e-320 }],
+    ];
+    for (const [pic, box] of invalid) expect(analyseText(pic as Pic, box as Box, "interface").reason, JSON.stringify(box)).toBe("invalid");
+    for (const box of [{ x: 500, y: 4, w: 30, h: 20 }, { x: 8, y: 4, w: 3.4, h: 20 }, { x: 8.2, y: 4, w: 0.2, h: 20 }]) expect(analyseText(p, box, "interface").reason, JSON.stringify(box)).toBe("small");
+    // Longer data is fine: rows are width x 4 bytes apart and trailing bytes are ignored.
+    const longer = new Uint8ClampedArray(n + 9);
+    longer.set(p.data);
+    expect(analyseText({ data: longer, width: p.width, height: p.height }, c.box, c.typeface)).toEqual(analyseText(p, c.box, c.typeface));
+  });
   it("a box with a negative width or height is the same as the box it spans; a huge negative size keeps the edge", () => {
     const c = found[0], b = c.box;
     expect(analyseText(c.picture, { x: b.x + b.w, y: b.y + b.h, w: -b.w, h: -b.h }, c.typeface)).toEqual(analyseText(c.picture, b, c.typeface));
@@ -99,6 +130,55 @@ describe("analyseText: no usable ink", () => {
     const c = found[0], faded = copyPic(c.picture);
     for (let i = 3; i < faded.data.length; i += 4) faded.data[i] = 77;
     expect(analyseText(faded, c.box, c.typeface)).toEqual(analyseText(c.picture, c.box, c.typeface));
+  });
+});
+
+describe("analyseText: one line of text on a plain background, or nothing", () => {
+  it("every pinned case gives its pinned answers (boxes, refusals, thresholds)", () => {
+    const pinned = CASES.filter((c) => c.expect);
+    expect(pinned.length).toBeGreaterThanOrEqual(40);
+    for (const c of pinned) {
+      const a = analyseText(c.picture, c.box, c.typeface);
+      for (const [path, v] of Object.entries(c.expect!)) expect(at(a, path), `${c.name} ${path}`).toEqual(v);
+    }
+  });
+  it("each threshold pair differs in what it pins: the threshold sits exactly between the two", () => {
+    const edges = textEdgeCases();
+    const names = [...new Set(edges.map((c) => c.name.replace(/-(in|out)$/, "")))];
+    expect(names.sort()).toEqual(["area", "base-share", "bg-share", "contrast-share", "line-share", "perp", "ring-near", "ring-share", "row-edge", "shape", "solid", "top-share", "underline-gap", "underline-thin"].sort());
+    for (const name of names.filter((n) => n !== "area")) {
+      const i = edges.find((c) => c.name === `${name}-in`)!, o = edges.find((c) => c.name === `${name}-out`)!;
+      const ai = analyseText(i.picture, i.box, i.typeface), ao = analyseText(o.picture, o.box, o.typeface);
+      const keys = [...new Set([...Object.keys(i.expect!), ...Object.keys(o.expect!)])];
+      expect(keys.some((k) => JSON.stringify(at(ai, k)) !== JSON.stringify(at(ao, k))), name).toBe(true);
+    }
+  });
+  it("AREA: columns at 15.1 % coverage are inked and change the stroke; at 14.3 % they are not and the stroke is the plain bars'", () => {
+    const plain = blank(96, 40, [255, 255, 255, 255]);
+    crispBars(plain, 12, 10, 7, [0, 0, 0, 255]);
+    const i = byName("area-in"), o = byName("area-out");
+    const base = analyseText(plain, i.box, "interface").strokeQ;
+    expect(analyseText(o.picture, o.box, "interface").strokeQ).toBe(base);
+    expect(analyseText(i.picture, i.box, "interface").strokeQ).not.toBe(base);
+  });
+  it("SHAPE: the bars of the pair straddle 2/5 of the cap height", () => {
+    const i = analyseText(byName("shape-in").picture, byName("shape-in").box, "interface");
+    expect(i.strokeQ * SHAPE_DEN).toBeLessThanOrEqual(i.capHeight * 4096 * SHAPE_NUM);
+    expect(i.strokeQ * SHAPE_DEN).toBeGreaterThan(i.capHeight * 4096 * SHAPE_NUM * 0.9);
+  });
+  it("an underline under the text changes neither the size nor the weight", () => {
+    const u = byName("underline-regular"), plain = byName("dark-regular");
+    const a = analyseText(u.picture, u.box, "interface"), b = analyseText(plain.picture, plain.box, "interface");
+    expect([a.found, a.capHeight, a.size, a.bold, a.ink.top, a.ink.baseline, a.ink.left, a.ink.right]).toEqual([true, b.capHeight, b.size, b.bold, b.ink.top, b.ink.baseline, b.ink.left, b.ink.right]);
+    expect(Math.abs(a.stroke - b.stroke)).toBeLessThan(0.1);
+  });
+  it("colour-fringed text reads near neutral: its three channels within 6 levels of the drawn colour, size and weight as without fringes", () => {
+    for (const [fringed, plain] of [["fringe-dark", "dark-regular"], ["fringe-light", "light-regular"], ["fringe-bold", null]] as const) {
+      const f = byName(fringed), a = analyseText(f.picture, f.box, "interface");
+      for (let k = 0; k < 3; k++) expect(Math.abs(a.textColour[k] - f.truth!.textColour[k]), `${fringed} ${k}`).toBeLessThanOrEqual(6);
+      expect(a.bold, fringed).toBe(f.truth!.bold);
+      if (plain) expect(a.size, fringed).toBe(analyseText(byName(plain).picture, byName(plain).box, "interface").size);
+    }
   });
 });
 

@@ -6,7 +6,21 @@
 // test/node-touch-fixtures.test.ts); the engine's own tests use the same cases in memory.
 import { erase, type EraseMode } from "../src/touch/erase.ts";
 import { analyseText, type TextAnalysis, type Typeface } from "../src/touch/text.ts";
-import { CAP_RATIO } from "../src/touch/constants.ts";
+import {
+  BASE_SHARE,
+  CAP_RATIO,
+  LINE_SHARE_DEN,
+  LINE_SHARE_NUM,
+  PERP_DEN,
+  PERP_NUM,
+  RING_NEAR,
+  RING_SHARE_DEN,
+  RING_SHARE_NUM,
+  ROW_EDGE_DEN,
+  ROW_EDGE_NUM,
+  TOP_SHARE,
+  UNDERLINE_THIN,
+} from "../src/touch/constants.ts";
 import { nextDraw, nextU32 } from "../src/touch/random.ts";
 
 export type RGBA = readonly [number, number, number, number];
@@ -102,13 +116,27 @@ export class Mask4 {
   }
   /** Blends colour c over the picture by each pixel's coverage, rounded half up. */
   paintOn(p: Pic, c: RGBA): void {
+    this.paintOnFringe(p, c, 0);
+  }
+  /**
+   * As paintOn, but red, green and blue each take their coverage from the sub-pixel grid shifted
+   * by -shift, 0 and +shift quarter pixels (alpha unshifted): a simulation of subpixel (colour
+   * fringed) anti-aliasing, where a stroke's left and right edges come out tinted.
+   */
+  paintOnFringe(p: Pic, c: RGBA, shift: number): void {
     const W4 = this.width * 4;
-    for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) {
+    const cover = (x: number, y: number, off: number) => {
       let cov = 0;
-      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) cov += this.bits[(y * 4 + sy) * W4 + x * 4 + sx];
-      if (!cov) continue;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+        const X = x * 4 + sx + off;
+        if (X >= 0 && X < W4) cov += this.bits[(y * 4 + sy) * W4 + X];
+      }
+      return cov;
+    };
+    for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) {
       const o = (y * p.width + x) * 4;
-      for (let k = 0; k < 4; k++) p.data[o + k] = p.data[o + k] + Math.floor(((c[k] - p.data[o + k]) * cov + 8) / 16);
+      const covs = [cover(x, y, -shift), cover(x, y, 0), cover(x, y, shift), cover(x, y, 0)];
+      for (let k = 0; k < 4; k++) if (covs[k]) p.data[o + k] = p.data[o + k] + Math.floor(((c[k] - p.data[o + k]) * covs[k] + 8) / 16);
     }
   }
 }
@@ -168,6 +196,8 @@ export interface EraseCase {
   truth: Pic;
   box: Box;
   modes: EraseMode[];
+  /** Set when the picture is generated (no input file; see Generated). */
+  generated?: Generated;
 }
 
 const WHITE: RGBA = [255, 255, 255, 255];
@@ -334,6 +364,16 @@ export function eraseCases(): EraseCase[] {
   paint(white, (x, y) => [250 + ((x + y) % 6), 251 + (x % 5), 252 + (y % 4), 255]);
   add("strip-white", "a near-white strip whose coarsest level has over 2056 known cells: the mean's sum passes 2^31", white, { x: 6, y: 6, w: 2324, h: 1 }, ["smooth"]);
 
+  // --- Refusals ------------------------------------------------------------------------------------
+  const gen = (name: string, what: string, g: Generated, width: number, height: number, box: Box) => {
+    const p = generatedPicture(g, width, height);
+    out.push({ name, what, truth: p, picture: copyPic(p), box, modes: ["lines"], generated: g });
+  };
+  gen("large", "a work area of 1001 x 1000, one column over ERASE_MAX_WORK_PIXELS: refused, large (generated flat picture)", { rgba: PAGE }, 1001, 1000, { x: 6, y: 6, w: 989, h: 988 });
+  gen("invalid-short-data", "picture data one byte shorter than width x height x 4: invalid (generated)", { rgba: PAGE, bytes: 40 * 30 * 4 - 1 }, 40, 30, { x: 14, y: 10, w: 12, h: 9 });
+  add("invalid-zero-width", "a box of width 0: invalid", blank(40, 30, PAGE), { x: 14, y: 10, w: 0, h: 9 }, ["lines"], nothing);
+  add("invalid-absorbed-width", "a width so small that x + w == x in doubles (1e-320): invalid, not a box 0 wide grown to 4", blank(40, 30, PAGE), { x: 14, y: 10, w: 1e-320, h: 9 }, ["lines"], nothing);
+
   return out;
 }
 
@@ -353,25 +393,58 @@ export interface TextTruth {
   textColour: [number, number, number];
 }
 
+/** A picture the manifest describes instead of storing: `bytes` bytes (width x height x 4 when absent) repeating the four bytes `rgba`. */
+export interface Generated {
+  rgba: RGBA;
+  bytes?: number;
+}
+
+/** The picture a Generated description stands for. */
+export function generatedPicture(g: Generated, width: number, height: number): Pic {
+  const n = g.bytes ?? width * height * 4, data = new Uint8ClampedArray(n);
+  for (let i = 0; i < n; i++) data[i] = g.rgba[i & 3];
+  return { data, width, height };
+}
+
 export interface TextCase {
   name: string;
   what: string;
   picture: Pic;
   box: Box;
   typeface: Typeface;
-  /** Null where no usable text is expected (found: false). */
+  /** What was drawn, for cases that are one line of text with a known truth; null otherwise. */
   truth: TextTruth | null;
+  /** Set when the picture is generated (no input file; see Generated). */
+  generated?: Generated;
+  /** Exact answers the case is there to pin (dotted paths into the analysis, e.g. "ink.top"). */
+  expect?: Record<string, unknown>;
+}
+
+/** Crisp letters "E" (no anti-aliasing) for the threshold cases: 12 px tall, stem 2 px, bars 8 x 2 px at rows 0, 5 and 10, 3 px apart. Answers the right edge (exclusive). */
+export function crispE(p: Pic, x: number, y: number, n: number, c: RGBA): number {
+  for (let i = 0; i < n; i++) {
+    const lx = x + i * 11;
+    rect(p, lx, y, 2, 12, c);
+    for (const by of [0, 5, 10]) rect(p, lx, y + by, 8, 2, c);
+  }
+  return x + n * 11 - 3;
+}
+
+/** Crisp upright bars ("I"), 2 x 12 px, 9 px apart. */
+export function crispBars(p: Pic, x: number, y: number, n: number, c: RGBA): void {
+  for (let i = 0; i < n; i++) rect(p, x + i * 9, y, 2, 12, c);
 }
 
 export function textCases(): TextCase[] {
   const out: TextCase[] = [];
-  const word = (name: string, what: string, typeface: Typeface, bg: RGBA, fg: RGBA, text: string, cap4: number, stroke4: number, bold: boolean, minW = 0, pad = 4) => {
+  const word = (name: string, what: string, typeface: Typeface, bg: RGBA, fg: RGBA, text: string, cap4: number, stroke4: number, bold: boolean, minW = 0, pad = 4, extra?: (m: Mask4, left4: number, right4: number, base4: number) => void, fringe = 0) => {
     // The picture fits the word: 12 px left of it, 10 right, 8 above and 10 below (at least minW wide).
     const left4 = 12 * 4 + 1, h = Math.ceil(cap4 / 4) + 18, base4 = (h - 10) * 4;
     const w = Math.max(minW, Math.ceil(glyphs(new Mask4(1, 1), text, left4, base4, cap4, stroke4) / 4) + 10);
     const p = blank(w, h, bg), m = new Mask4(w, h);
     const right4 = glyphs(m, text, left4, base4, cap4, stroke4);
-    m.paintOn(p, fg);
+    extra?.(m, left4, right4, base4);
+    m.paintOnFringe(p, fg, fringe);
     const truth: TextTruth = {
       capHeight: cap4 / 4, size: cap4 / 4 / (CAP_RATIO[typeface] / 1000), stroke: stroke4 / 4, bold,
       left: left4 / 4, right: right4 / 4, top: (base4 - cap4) / 4, baseline: base4 / 4,
@@ -406,6 +479,12 @@ export function textCases(): TextCase[] {
     const c = out[out.length - 1];
     c.box = { x: 8, y: Math.floor(c.truth!.top) - 4, w: 110, h: 17 };
   }
+  // An underline (1 px, 2 px under the baseline, the word's width) is left out of the measures.
+  word("underline-regular", "underlined dark regular text on white, 16 px interface: the underline is not counted", "interface", W, D, "HELLO", 48, 5, false, 0, 4, (m, l4, r4, b4) => { m.rect(l4, b4 + 8, r4 - l4, 4); });
+  // Subpixel (colour-fringed) anti-aliasing, simulated: each colour channel's coverage shifted half a pixel.
+  word("fringe-dark", "dark regular text on white with colour-fringed edges, 16 px interface: the colour reads neutral", "interface", W, D, "HELLO", 48, 5, false, 0, 4, undefined, 2);
+  word("fringe-light", "light regular text on a dark bar with colour-fringed edges, 18 px interface", "interface", DB, L, "TOILE", 54, 6, false, 0, 4, undefined, 2);
+  word("fringe-bold", "dark bold text on white with colour-fringed edges, 20 px interface", "interface", W, D, "VAX0", 60, 11, true, 0, 4, undefined, 2);
 
   const flat = blank(60, 30, [245, 247, 250, 255]);
   out.push({ name: "none-flat", what: "a flat area: no text", picture: flat, box: { x: 10, y: 8, w: 30, h: 14 }, typeface: "interface", truth: null });
@@ -415,7 +494,210 @@ export function textCases(): TextCase[] {
   out.push({ name: "none-faint", what: "text 10 levels from its background: contrast too low", picture: faint, box: { x: 8, y: 8, w: 60, h: 20 }, typeface: "interface", truth: null });
   out.push({ name: "none-tiny", what: "a 3 x 3 box", picture: copyPic(out[0].picture), box: { x: 20, y: 20, w: 3, h: 3 }, typeface: "interface", truth: null });
   out.push({ name: "none-whole", what: "a box covering the whole picture: no ring around it", picture: copyPic(out[0].picture), box: { x: 0, y: 0, w: out[0].picture.width, h: out[0].picture.height }, typeface: "interface", truth: null });
+  const refuse = (name: string, what: string, picture: Pic, box: Box, reason: string) => out.push({ name, what, picture, box, typeface: "interface", truth: null, expect: { reason } });
+
+  // --- Things that are not one line of text on a plain background ------------------------------
+  const hg = blank(100, 36, WHITE);
+  paint(hg, (x) => grey(Math.floor((x * 255) / 99)));
+  refuse("none-gradient-h", "a plain horizontal gradient, no text: the ring is not plain", hg, { x: 20, y: 10, w: 60, h: 16 }, "busy");
+  const vg = blank(100, 36, WHITE);
+  paint(vg, (_x, y) => [Math.floor((y * 255) / 35), Math.floor((y * 255) / 35), 200, 255]);
+  refuse("none-gradient-v", "a plain vertical gradient, no text", vg, { x: 20, y: 10, w: 60, h: 16 }, "busy");
+  const nz = blank(80, 36, WHITE);
+  noise(nz, 77, [120, 140, 170, 255], 40);
+  refuse("none-noise", "photo-like noise, no text", nz, { x: 10, y: 8, w: 60, h: 20 }, "busy");
+  const tg = blank(110, 40, WHITE);
+  paint(tg, (x) => [40 + x, 60 + x, 160, 255]);
+  { const m = new Mask4(110, 40); glyphs(m, "HELLO", 49, 24 * 4, 48, 5); m.paintOn(tg, WHITE); }
+  refuse("none-text-on-gradient", "white regular 16 px text on a gradient: refused, not guessed", tg, { x: 8, y: 8, w: 70, h: 20 }, "busy");
+  const sq = blank(40, 40, WHITE);
+  rect(sq, 12, 12, 16, 16, INK);
+  refuse("none-square-tight", "a solid 16 px square icon in a tight box: mostly ink, not text", sq, { x: 9, y: 9, w: 22, h: 22 }, "not-text");
+  refuse("none-square-loose", "the same square in a loose box: its stroke is too thick for its height, a shape", copyPic(sq), { x: 6, y: 6, w: 28, h: 28 }, "shape");
+  const two = blank(110, 60, WHITE);
+  { const m = new Mask4(110, 60); glyphs(m, "HELLO", 49, 24 * 4, 48, 5); glyphs(m, "TOILE", 49, 44 * 4, 48, 5); m.paintOn(two, INK); }
+  refuse("none-two-lines", "two lines of 16 px text", two, { x: 8, y: 8, w: 70, h: 40 }, "lines");
+
+  // --- Box reading: rounding half up as floor(edge + 0.5) in doubles, clipping ---------------------
+  const dr = out[0];
+  const boxCase = (name: string, what: string, picture: Pic, box: Box, expect: Record<string, unknown>) => out.push({ name, what, picture: copyPic(picture), box, typeface: "interface", truth: null, expect });
+  // The word's first stem covers column 12 three quarters: x0 = 13 (half up) cuts it, 12 (half to even) would not.
+  boxCase("box-half-up", "a box edge at 12.5 rounds up to 13 (not to even, 12): the ink starts at 13", dr.picture, { x: 12.5, y: 2.5, w: 51, h: 22 }, { "ink.left": 13 });
+  boxCase("box-negative-size", "a box dragged up and left (negative width and height) with fractional edges", dr.picture, { x: 60.5, y: 25.5, w: -52.5, h: -21.5 }, { found: true });
+  boxCase("box-clipped-left", "a box from x = -2.5: clipped to the picture's left edge", dr.picture, { x: -2.5, y: 4, w: 50, h: 20 }, { found: true });
+  boxCase("box-clipped-right-bottom", "a box running past the right and bottom edges: clipped, the ring is read on the left and top only", dr.picture, { x: 8, y: 4, w: 1000, h: 1000 }, { found: true });
+  boxCase("box-outside", "a box entirely outside the picture", dr.picture, { x: 500, y: 4, w: 30, h: 20 }, { reason: "small" });
+  boxCase("box-absorbed-size", "a width so small that x + w == x in doubles: unusable", dr.picture, { x: 8, y: 4, w: 1e-320, h: 20 }, { reason: "invalid" });
+  boxCase("box-zero-size", "a width of 0: unusable", dr.picture, { x: 8, y: 4, w: 0, h: 20 }, { reason: "invalid" });
+  {
+    // Ink from column 0. 0.49999999999999994 + 0.5 is 1 in doubles, so x0 = 1 (a correctly rounded
+    // round() would give 0): the rule is the double addition as written.
+    const p = blank(96, 30, WHITE);
+    crispE(p, 0, 9, 5, INK);
+    boxCase("box-edge-addition", "a left edge of 0.49999999999999994: floor(x + 0.5) in doubles is 1, so the ink starts at 1", p, { x: 0.49999999999999994, y: 5, w: 60, h: 20 }, { "ink.left": 1 });
+  }
+  // Blocks of rows that are not a second line.
+  {
+    // "ii": a dot over each stem, a blank row between: the dots are a short block, one line, the dots' top is the top.
+    const p = blank(40, 30, WHITE);
+    for (const x of [12, 17]) { rect(p, x, 8, 2, 2, INK); rect(p, x, 11, 2, 9, INK); }
+    boxCase("dots-above", "two dotted stems (like \"ii\"): the dots are a short block above a blank row, still one line", p, { x: 8, y: 4, w: 16, h: 20 }, { reason: "ok", "ink.top": 8, "ink.baseline": 20 });
+    // The top rows of a second line cut by the box: a thin last block, left out like an underline.
+    const q = blank(96, 40, WHITE);
+    crispE(q, 12, 10, 7, INK);
+    crispE(q, 12, 26, 7, INK);
+    boxCase("cut-line-below", "a line of letters and the top 3 rows of the next line, cut by the box: the cut rows are left out", q, { x: 8, y: 6, w: 82, h: 23 }, { reason: "ok", "ink.baseline": 22, capHeight: 12 });
+  }
+  // The size cap, generated pictures (no input file).
+  const flatBig: Generated = { rgba: [240, 240, 240, 255] };
+  out.push({ name: "large-at-cap", what: "a box of exactly TEXT_MAX_BOX_PIXELS (500 x 500) on a flat picture: read (flat)", picture: generatedPicture(flatBig, 520, 520), generated: flatBig, box: { x: 10, y: 10, w: 500, h: 500 }, typeface: "interface", truth: null, expect: { reason: "flat" } });
+  out.push({ name: "large-over-cap", what: "a box of one row more (500 x 501): refused, large", picture: generatedPicture(flatBig, 520, 520), generated: flatBig, box: { x: 10, y: 10, w: 500, h: 501 }, typeface: "interface", truth: null, expect: { reason: "large" } });
+
+  out.push(...textEdgeCases());
   return out;
+}
+
+/**
+ * Pairs of cases on both sides of each threshold of the text reading: "-in" exactly at (or just
+ * inside) the threshold, "-out" one step beyond, each pinning the answer that changes. Crisp
+ * letters (crispE) on white unless said otherwise, so every count is exact: 7 letters "E" at
+ * (12, 10), ink columns 12-85, rows 10-21, the fullest row 56 pixels, in an 82 x 24 box at (8, 6).
+ */
+export function textEdgeCases(): TextCase[] {
+  const out: TextCase[] = [];
+  const BOX: Box = { x: 8, y: 6, w: 82, h: 24 };
+  const n = BOX.w * BOX.h, maxRow = 56, inkWidth = 74;
+  const word = (c: RGBA = INK) => { const p = blank(96, 40, WHITE); crispE(p, 12, 10, 7, c); return p; };
+  const pair = (name: string, what: string, make: (inside: boolean) => Pic, expIn: Record<string, unknown>, expOut: Record<string, unknown>, box: Box = BOX) => {
+    out.push({ name: `${name}-in`, what: `${what} (at the threshold)`, picture: make(true), box, typeface: "interface", truth: null, expect: expIn });
+    out.push({ name: `${name}-out`, what: `${what} (one step beyond)`, picture: make(false), box, typeface: "interface", truth: null, expect: expOut });
+  };
+  /** The ring's pixels (3 wide around BOX) in raster order. */
+  const ringPixels = (): [number, number][] => {
+    const r: [number, number][] = [];
+    for (let y = BOX.y - 3; y < BOX.y + BOX.h + 3; y++) for (let x = BOX.x - 3; x < BOX.x + BOX.w + 3; x++) if (!(x >= BOX.x && x < BOX.x + BOX.w && y >= BOX.y && y < BOX.y + BOX.h)) r.push([x, y]);
+    return r;
+  };
+  const rn = ringPixels().length;
+  const setPx = (p: Pic, x: number, y: number, c: RGBA) => p.data.set(c, (y * p.width + x) * 4);
+
+  // RING_NEAR: 300 ring pixels (under half, so the median stays white) 16 levels off are near; 17 are not.
+  pair("ring-near", "300 of the ring's pixels RING_NEAR (16) levels from the background", (inside) => {
+    const p = word();
+    for (const [x, y] of ringPixels().slice(0, 300)) setPx(p, x, y, grey(255 - RING_NEAR - (inside ? 0 : 1)));
+    return p;
+  }, { reason: "ok" }, { reason: "busy" });
+  // RING_SHARE: the most far pixels the ring can hold and still be plain, then one more.
+  const farMax = Math.floor((rn * (RING_SHARE_DEN - RING_SHARE_NUM)) / RING_SHARE_DEN);
+  pair("ring-share", `${farMax} of the ${rn} ring pixels far from the background (RING_SHARE 3/5 near)`, (inside) => {
+    const p = word();
+    for (const [x, y] of ringPixels().slice(0, farMax + (inside ? 0 : 1))) setPx(p, x, y, grey(100));
+    return p;
+  }, { reason: "ok" }, { reason: "busy" });
+  // BG_SHARE: a 10 x 10 block in a 20 x 10 box is exactly half the box; one pixel more is mostly ink.
+  pair("bg-share", "a block covering exactly half the box (BG_SHARE 1/2)", (inside) => {
+    const p = blank(30, 20, WHITE);
+    rect(p, 5, 5, 10, 10, INK);
+    if (!inside) setPx(p, 15, 5, INK);
+    return p;
+  }, { reason: "shape" }, { reason: "not-text" }, { x: 5, y: 5, w: 20, h: 10 });
+  // SHAPE: one upright bar 20 px tall, 8 px wide (stroke 0.371 of its height) and 9 px (0.410).
+  pair("shape", "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height)", (inside) => {
+    const p = blank(40, 40, WHITE);
+    rect(p, 16, 10, inside ? 8 : 9, 20, INK);
+    return p;
+  }, { reason: "ok", capHeight: 20 }, { reason: "shape" }, { x: 8, y: 6, w: 24, h: 28 });
+  // CONTRAST_SHARE: 3 dark pixels spanning a 10 x 15 bounding box (3 x 50 = 150) count; spanning 11 x 15 they do not.
+  pair("contrast-share", "three dark pixels whose bounding box is 150 pixels (CONTRAST_SHARE 50), then 165", (inside) => {
+    const p = blank(20, 24, WHITE);
+    setPx(p, 4, 4, INK);
+    setPx(p, 5, 4, INK);
+    setPx(p, inside ? 13 : 14, 18, INK);
+    return p;
+  }, { reason: "shape" }, { reason: "low-contrast" }, { x: 4, y: 4, w: 12, h: 16 });
+  // TOP_SHARE: black pixels in grey letters set the top distance once they are 1/500 of the box.
+  const topIn = Math.ceil(n / TOP_SHARE);
+  pair("top-share", `${topIn} black pixels in grey 100 letters (box of ${n}: TOP_SHARE 500), then ${topIn - 1}`, (inside) => {
+    const p = word(grey(100));
+    for (let j = 0; j < topIn - (inside ? 0 : 1); j++) setPx(p, 12 + 11 * j, 13, grey(0));
+    return p;
+  }, { textColour: [0, 0, 0] }, { textColour: [100, 100, 100] });
+  // SOLID: with the top distance at 250 (six pixels of grey 5), letters 230 away (grey 25) are solid (23/25); 229 away are not.
+  pair("solid", "letters exactly SOLID 23/25 of the top distance from the background (grey 25 against grey 5), then one level less", (inside) => {
+    const p = word(grey(inside ? 25 : 26));
+    for (let j = 0; j < 6; j++) setPx(p, 12 + 11 * j, 13, grey(5));
+    return p;
+  }, { textColour: [25, 25, 25] }, { textColour: [5, 5, 5] });
+  // PERP: a pixel beside the word just inside the off-line limit (49/400 of the line's length squared) is ink; one level further it is not.
+  const [perpIn, perpOut] = perpPair();
+  pair("perp", `a pixel right of the word, ${perpIn.join(",")} (on the background-to-text line within PERP 49/400), then ${perpOut.join(",")}`, (inside) => {
+    const p = word();
+    setPx(p, 88, 15, inside ? perpIn : perpOut);
+    return p;
+  }, { "ink.right": 89 }, { "ink.right": 86 });
+  // AREA: a column of grey 235 beside each of 7 black bars is inked (coverage 15.1 %) and thickens every bar; grey 236 (14.3 %) is not.
+  pair("area", "a column of grey 235 beside each of seven black bars (AREA 3/20 coverage), then grey 236", (inside) => {
+    const p = blank(96, 40, WHITE);
+    crispBars(p, 12, 10, 7, grey(0));
+    for (let j = 0; j < 7; j++) rect(p, 11 + 9 * j, 10, 1, 12, grey(inside ? 235 : 236));
+    return p;
+  }, {}, {});
+  // ROW_EDGE: the fullest row has 56 pixels, so a row needs round(3 % of 56) = 2 to start the ink.
+  const thr = Math.max(1, Math.floor((maxRow * ROW_EDGE_NUM * 2 + ROW_EDGE_DEN) / (ROW_EDGE_DEN * 2)));
+  pair("row-edge", `a mark of ${thr} pixels on the row above the letters (ROW_EDGE 3 % of 56, rounded), then ${thr - 1}`, (inside) => {
+    const p = word();
+    rect(p, 12, 9, thr - (inside ? 0 : 1), 1, INK);
+    return p;
+  }, { "ink.top": 9, capHeight: 13 }, { "ink.top": 10, capHeight: 12 });
+  // BASE_SHARE: a bar right under the letters with a quarter of the fullest row (14) holds the baseline down; 13 does not.
+  const baseIn = Math.ceil(maxRow / BASE_SHARE);
+  pair("base-share", `a bar of ${baseIn} pixels right under the letters (BASE_SHARE 1/4 of 56), then ${baseIn - 1}`, (inside) => {
+    const p = word();
+    rect(p, 12, 22, baseIn - (inside ? 0 : 1), 1, INK);
+    return p;
+  }, { "ink.baseline": 23 }, { "ink.baseline": 22 });
+  // LINE_SHARE: a block under a blank row half as tall as the letters (6 of 12 rows) is a second line; 5 rows is not.
+  const lineIn = Math.ceil((12 * LINE_SHARE_NUM) / LINE_SHARE_DEN);
+  pair("line-share", `a 20 px bar ${lineIn} rows tall under a blank row (LINE_SHARE 1/2 of the letters' 12 rows): a second line; then ${lineIn - 1} rows: not`, (inside) => {
+    const p = word();
+    rect(p, 12, 23, 20, lineIn - (inside ? 0 : 1), INK);
+    return p;
+  }, { reason: "lines" }, { reason: "ok", "ink.baseline": 23 + lineIn - 1 });
+  // UNDERLINE_THIN: a last block at most a quarter of the ink's height (rows 10 to its last) is left out.
+  let thick = 1;
+  while ((thick + 1) * UNDERLINE_THIN <= 13 + thick + 1) thick++;
+  pair("underline-thin", `a full-width underline ${thick} rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then ${thick + 1}: counted`, (inside) => {
+    const p = word();
+    rect(p, 12, 23, inkWidth, thick + (inside ? 0 : 1), INK);
+    return p;
+  }, { reason: "ok", "ink.baseline": 22, "ink.bottom": 22, capHeight: 12 }, { reason: "ok", "ink.baseline": 23 + thick + 1, capHeight: 13 + thick + 1 });
+  // The blank row above an underline: one touching the letters is not told apart from them.
+  pair("underline-gap", "a full-width underline under a blank row, then touching the letters (no blank row: counted as ink)", (inside) => {
+    const p = word();
+    rect(p, 12, inside ? 23 : 22, inkWidth, 1, INK);
+    return p;
+  }, { reason: "ok", "ink.baseline": 22, capHeight: 12 }, { reason: "ok", "ink.baseline": 23, capHeight: 13 });
+  return out;
+}
+
+/**
+ * Two colours one level apart in blue, past the middle of the line from white to INK: the
+ * first within the off-line limit (PERP_NUM/PERP_DEN of the line's length squared) and in the
+ * mask (2 x dot >= L2), the second off the line. Found by a search in a fixed order.
+ */
+export function perpPair(): [RGBA, RGBA] {
+  const bg = [255, 255, 255], t = [INK[0] - bg[0], INK[1] - bg[1], INK[2] - bg[2]];
+  const L2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+  const on = (c: number[]) => {
+    const p = [c[0] - bg[0], c[1] - bg[1], c[2] - bg[2]];
+    const dot = p[0] * t[0] + p[1] * t[1] + p[2] * t[2], pp = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    return { inLine: PERP_DEN * (pp * L2 - dot * dot) <= PERP_NUM * L2 * L2, mask: 2 * dot >= L2 };
+  };
+  for (let g = 0; g < 256; g++) for (let b = 0; b < 255; b++) for (let r = 0; r < 256; r++) {
+    const a = on([r, g, b]), c = on([r, g, b + 1]);
+    if (a.inLine && a.mask && !c.inLine) return [[r, g, b, 255], [r, g, b + 1, 255]];
+  }
+  throw new Error("no perp pair");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -463,10 +745,15 @@ function errorFigures(patch: { x: number; y: number; w: number; h: number; data:
 export function buildFixtures(real: { crops: RealCrop[]; bytes: Map<string, Uint8Array>; list: Uint8Array }): { files: Map<string, Uint8Array>; manifest: string } {
   const files = new Map<string, Uint8Array>();
   const raw = (d: Uint8ClampedArray) => new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+  // A generated picture is described in the manifest ("generate") instead of stored ("input").
+  const source = (name: string, g: Generated | undefined, data: Uint8ClampedArray) => {
+    if (g) return { generate: { rgba: [...g.rgba], ...(g.bytes === undefined ? {} : { bytes: g.bytes }) } };
+    files.set(`inputs/${name}.rgba`, raw(data));
+    return { input: `inputs/${name}.rgba` };
+  };
   const erases = eraseCases().map((c) => {
-    files.set(`inputs/${c.name}.rgba`, raw(c.picture.data));
     return {
-      name: c.name, what: c.what, input: `inputs/${c.name}.rgba`, width: c.picture.width, height: c.picture.height, box: c.box,
+      name: c.name, what: c.what, ...source(c.name, c.generated, c.picture.data), width: c.picture.width, height: c.picture.height, box: c.box,
       results: c.modes.map((mode) => {
         const p = erase(c.picture, c.box, mode), path = `expected/${c.name}.${mode}.rgba`;
         files.set(path, raw(p.data));
@@ -475,9 +762,8 @@ export function buildFixtures(real: { crops: RealCrop[]; bytes: Map<string, Uint
     };
   });
   const texts = textCases().map((c) => {
-    files.set(`inputs/text-${c.name}.rgba`, raw(c.picture.data));
     const a: TextAnalysis = analyseText(c.picture, c.box, c.typeface);
-    return { name: c.name, what: c.what, input: `inputs/text-${c.name}.rgba`, width: c.picture.width, height: c.picture.height, box: c.box, typeface: c.typeface, expected: a, truth: c.truth };
+    return { name: c.name, what: c.what, ...source(`text-${c.name}`, c.generated, c.picture.data), width: c.picture.width, height: c.picture.height, box: c.box, typeface: c.typeface, expected: a, truth: c.truth };
   });
   files.set(`${REAL_DIR}/crops.json`, real.list);
   const reals = real.crops.map((c) => {
@@ -489,7 +775,7 @@ export function buildFixtures(real: { crops: RealCrop[]; bytes: Map<string, Uint
   });
   const manifest = JSON.stringify(
     {
-      about: "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, straight (not premultiplied) alpha, rows top to bottom, no header; sizes are here. The contract is the expected patch bytes, patch rectangles and reasons, and the text analyses; error figures and truths describe quality only. Regenerate with: node scripts/touch-fixtures.ts",
+      about: "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, straight (not premultiplied) alpha, rows top to bottom, no header; sizes are here. A case with \"generate\" instead of \"input\" has no file: its picture is generate.bytes bytes (width x height x 4 when absent) repeating generate.rgba. The contract is the expected patch bytes, patch rectangles and reasons, and the text analyses; error figures and truths describe quality only. Regenerate with: node scripts/touch-fixtures.ts",
       erase: erases,
       text: texts,
       realText: reals,

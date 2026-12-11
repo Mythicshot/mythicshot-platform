@@ -114,18 +114,33 @@ export function erase(picture: Picture, box: Box, mode: EraseMode): Patch {
   return eraseWithStats(picture, box, mode).patch;
 }
 
-/** A box's span on one axis from its position and (possibly negative) size: [lo, hi), or null if not finite or empty. */
+/**
+ * A box's span on one axis from its position and (possibly negative) size: [lo, hi), or null if
+ * not finite or empty. Empty includes a size lost to rounding (x + w == x in doubles, as for
+ * w = 1e-320 or x = 1e17, w = 1): such a box has no width at all.
+ */
 export function span(pos: unknown, size: unknown): [number, number] | null {
   if (typeof pos !== "number" || typeof size !== "number" || !Number.isFinite(pos) || !Number.isFinite(size) || size === 0) return null;
   const lo = size < 0 ? pos + size : pos, hi = size < 0 ? pos : pos + size;
-  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+  return Number.isFinite(lo) && Number.isFinite(hi) && lo < hi ? [lo, hi] : null;
 }
 
-/** Whether `p` is a picture whose size and data can be read (used by text.ts too). */
+/** Whether `d` is a byte array (a Uint8Array or a Uint8ClampedArray, from any realm). */
+function isBytes(d: unknown): d is Uint8Array | Uint8ClampedArray {
+  if (!ArrayBuffer.isView(d)) return false;
+  const tag = Object.prototype.toString.call(d);
+  return tag === "[object Uint8Array]" || tag === "[object Uint8ClampedArray]";
+}
+
+/**
+ * Whether `p` is a picture whose size and data can be read (used by text.ts too): positive integer
+ * width and height, and data a byte array of at least width x height x 4 bytes (rows width x 4
+ * bytes apart; bytes past the last row are ignored).
+ */
 export function readable(p: unknown): p is Picture {
   if (p === null || typeof p !== "object") return false;
   const { width: W, height: H, data } = p as Picture;
-  return Number.isInteger(W) && Number.isInteger(H) && W >= 1 && H >= 1 && data !== null && typeof data === "object" && typeof data.length === "number" && data.length >= W * H * 4;
+  return Number.isInteger(W) && Number.isInteger(H) && W >= 1 && H >= 1 && isBytes(data) && data.length >= W * H * 4;
 }
 
 /** As erase(), with the map of how each patch pixel was made (HOW_x, row by row) and numbers about the work. */
