@@ -204,20 +204,21 @@ describe("the minor items", () => {
     expect((await record(s, s.a.workspaceId))!.state).toBe("down_gone");
   });
 
-  it("6: a fresh claim holding a schedule shows the move with no undo; once stale, the undo settles first and keeps the plan", async () => {
+  it("6: a claim holding a schedule shows no date (in hand: sandbox fixes rework 1 M1); once stale, the undo settles first and keeps the plan", async () => {
     const s = await site();
     await essentials(s);
     const p = await previewFor(s, "personal");
     losePhases(s);
     await confirm(s, p.json.token);
-    expect((await state(s)).json.scheduled_change).toMatchObject({ undo: false });
+    expect((await state(s)).json).not.toHaveProperty("scheduled_change");
     expect((await undo(s)).json.error).toBe("plan_change_busy");
     s.tick(5 * MIN + 1000);
-    expect((await state(s)).json.scheduled_change).toMatchObject({ undo: true });
+    expect((await state(s)).json).not.toHaveProperty("scheduled_change");
     budgetSeen.clear();
     expect((await undo(s)).json).toEqual({ outcome: "kept" });
     // Metered: the heaviest undo, a stale claim settled first (its read, the schedule's read, the release) and the read after.
-    expect(budgetSeen.get(`POST ${PLAN_CHANGE_PATHS.undo}`)).toBe(15);
+    // 16 since the settling also checks the day's amount (sandbox fixes rework 1 M1).
+    expect(budgetSeen.get(`POST ${PLAN_CHANGE_PATHS.undo}`)).toBe(16);
     expect(only(s).map((x) => x.status)).toEqual(["released"]);
   });
 
@@ -275,7 +276,7 @@ describe("the minor items", () => {
     expect((await previewFor(s, "personal")).json.warn).toBeNull();
   });
 
-  it("16 (as rework 2 S5 decided): a move gone while the subscription names another schedule: offered by what the row knows, refused by the preview, which reads Stripe", async () => {
+  it("16 (sandbox fixes 5 i): Stripe naming another schedule on a move the card showed: held from foreign, no move offered, the preview refused", async () => {
     const s = await site();
     await essentials(s);
     await scheduled(s);
@@ -284,9 +285,9 @@ describe("the minor items", () => {
     s.stripe.subscriptions.get(A.subscription)!.schedule = "sub_sched_1Operatorccccccc";
     s.stripe.schedules.set("sub_sched_1Operatorccccccc", { id: "sub_sched_1Operatorccccccc", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
     await updated(s);
-    expect((await record(s, s.a.workspaceId))!.state).toBe("down_gone");
-    expect((await state(s)).json.change_plan).toEqual(["personal"]);
-    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
+    expect((await record(s, s.a.workspaceId))!).toMatchObject({ state: "down_scheduled", stuck: 1, stuckFrom: "foreign" });
+    expect((await state(s)).json).not.toHaveProperty("change_plan");
+    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_stuck");
   });
 
   it("17: a move dropped without the customer's undo is said on the card, until a new preview or 30 days; not after an undo, nor when the subscription is cancelling", async () => {

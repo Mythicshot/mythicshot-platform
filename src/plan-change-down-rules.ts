@@ -64,8 +64,10 @@ export type DownRecord = {
   attached?: 1;
   /** A schedule found reshaped at or after the move's moment (activation rework 1 item 3): never released by the site. */
   reshaped?: 1;
+  /** The day's amount was checked against the Personal price shown (sandbox fixes rework 1 M1): only then scheduled. */
+  dayChecked?: 1;
   /** Why the record waits for a person (rework 3): an undo Stripe could not do, a claim with no answer for a day, a schedule made in Stripe, the day reached while an undo was open, a release that keeps failing. */
-  stuckFrom?: "undo" | "unsure" | "foreign" | "late" | "release";
+  stuckFrom?: "undo" | "unsure" | "foreign" | "late" | "release" | "unchecked";
   /** When the move was written done (rework 3 M1: a release still failing two days later is marked stuck). */
   doneAt?: number;
   /** The started row of the day's release was written once (rework 3 item 3: no new rows while it keeps failing). */
@@ -75,13 +77,13 @@ export type DownRecord = {
 };
 
 /** Every outcome a move down's plan_change_outcome row can carry (rework 3 item 21: the docs list exactly these). */
-export const DOWN_OUTCOMES = ["schedule_restored", "scheduled", "refused", "stripe_refused", "changed", "changed_while_stuck", "undo_late", "undo_unavailable", "schedule_gone", "released", "failed", "released_for_deletion", "released_after_change", "schedule_gone_after_change"] as const;
+export const DOWN_OUTCOMES = ["unchecked_released", "changed_unchecked", "schedule_restored", "scheduled", "refused", "stripe_refused", "changed", "changed_while_stuck", "undo_late", "undo_unavailable", "schedule_gone", "released", "failed", "released_for_deletion", "released_after_change", "schedule_gone_after_change"] as const;
 export type DownOutcome = (typeof DOWN_OUTCOMES)[number];
 
 /** The flags a later write carries forward unless it ends them by name (rework 3 item 0). */
-const CARRIED = ["stuck", "attached", "dropped", "reshaped"] as const;
+const CARRIED = ["stuck", "attached", "dropped", "reshaped", "dayChecked"] as const;
 /** Why a writer ends a flag: the only ways each one ends. */
-export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never; reshaped?: "reverted" };
+export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never; reshaped?: "reverted"; dayChecked?: never };
 
 /**
  * The one way a down record's next text is made (rework 3 item 0): `patch` over `cur`, with stuck, attached and dropped
@@ -144,9 +146,9 @@ export function downOf(text: string | null): DownRecord | null {
   if (v.schedule !== undefined && (typeof v.schedule !== "string" || !/^sub_sched_[A-Za-z0-9_]{1,250}$/.test(v.schedule))) return null;
   for (const k of ["first", "claimed", "checked", "tries"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
   if (v.claim !== undefined && (typeof v.claim !== "string" || !/^[0-9a-f]{32}$/.test(v.claim))) return null;
-  for (const k of ["stuck", "settling", "foreign", "dropped", "attached", "relStarted", "reshaped"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
+  for (const k of ["stuck", "settling", "foreign", "dropped", "attached", "relStarted", "reshaped", "dayChecked"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
   for (const k of ["doneAt", "failSince"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
-  if (v.stuckFrom !== undefined && !["undo", "unsure", "foreign", "late", "release"].includes(v.stuckFrom as string)) return null;
+  if (v.stuckFrom !== undefined && !["undo", "unsure", "foreign", "late", "release", "unchecked"].includes(v.stuckFrom as string)) return null;
   if (v.ufirst !== undefined && !whole(v.ufirst)) return null;
   return v as unknown as DownRecord;
 }
@@ -188,6 +190,20 @@ export function downNonce(): string {
 export function releaseKey(workspaceId: string, rec: Pick<DownRecord, "token" | "claim">): string {
   return `plan_change_release_${workspaceId}_${rec.token}_${rec.claim ?? downNonce()}`;
 }
+
+/**
+ * No move down is offered or confirmed this close to the day (sandbox fixes rework 3 item 1, rework 5): 3 hours. A
+ * claim whose day check never answers is released from DOWN_RELEASE_BEFORE_MS before the day, 2 hours. The monitor's
+ * run settles stale claims hourly (its default; settleDownClaims, src/billing.ts): a claim made at the latest 3 hours
+ * before the day is stale 5 minutes later, and between 2 hours before the day and the day at least two hourly runs
+ * come, so the release happens before the day. A monitor set to run less often than hourly loses that guarantee: the
+ * move then reaches its day unchecked and ends as changed_unchecked, for a person.
+ */
+export const DOWN_CLOSE_MS = 3 * 60 * 60 * 1000;
+export const DOWN_RELEASE_BEFORE_MS = 2 * 60 * 60 * 1000;
+
+/** The monitor's selection of the move down's stale claims (settleDownClaims): only claim states, a stuck one only once its last look is old enough (rework 6), the oldest looked at first. */
+export const DOWN_CLAIMS_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.kind') = 'down' AND json_extract(plan_change, '$.state') IN ('down_scheduling', 'down_releasing') AND coalesce(json_extract(plan_change, '$.claimed'), 0) <= ? AND NOT (coalesce(json_extract(plan_change, '$.stuck'), 0) = 1 AND coalesce(json_extract(plan_change, '$.checked'), 0) > ?) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
 
 /** How long a dropped move is said on the card (rework 17). */
 export const DROPPED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -253,7 +269,41 @@ export function scheduleIsTheMove(b: Record<string, unknown>, rec: Pick<DownReco
   if (sub !== rec.sub || phases.length !== 2 || !isObj(phases[1]) || !isObj(phases[0])) return false;
   const items = Array.isArray(phases[1].items) ? phases[1].items : [];
   const price = isObj(items[0]) ? (isObj(items[0].price) ? items[0].price.id : items[0].price) : null;
-  return items.length === 1 && price === rec.to && phases[1].start_date === Math.floor(rec.ends / 1000) && phases[0].end_date === Math.floor(rec.ends / 1000);
+  // The billing date reset at the Personal phase, when the answer says (sandbox fixes rework 1 m8): an edit that drops it is not the move.
+  const anchorOk = phases[1].billing_cycle_anchor === undefined || phases[1].billing_cycle_anchor === null || phases[1].billing_cycle_anchor === "phase_start";
+  return items.length === 1 && price === rec.to && anchorOk && phases[1].start_date === Math.floor(rec.ends / 1000) && phases[0].end_date === Math.floor(rec.ends / 1000);
+}
+
+/**
+ * The money check of a move down (sandbox fixes 4, rework 1 M1, m5): Stripe's preview of the subscription's next
+ * invoice (POST /v1/invoices/create_preview with the subscription alone, one call), which while the move is scheduled is
+ * the day's invoice (sandbox, 2026-12-11). "match" when its lines are exactly the Personal price shown: the sum of its
+ * lines on the Personal price that are no proration is that amount, and there is no other line (an invoice item or a
+ * proration would be charged that day too: refused, as the screen promised the Personal price alone). "differs"
+ * otherwise; null for no definite answer (its lines not all given included). Tax is aside: only lines are read.
+ */
+export async function checkDay(deps: Deps, rec: Pick<DownRecord, "sub" | "to" | "amount">): Promise<"match" | "differs" | { refused: number } | null> {
+  if (deps.stripe === undefined) return null;
+  try {
+    const a = await deps.stripe.call("POST", "/v1/invoices/create_preview", [["subscription", rec.sub]]);
+    // A definite refusal (a key without the Invoices permission, a request refused): never "no answer" (rework 2 m-B 1).
+    if (a.status >= 400 && a.status < 500 && a.status !== 409 && a.status !== 429) return { refused: a.status };
+    if (a.status !== 200 || !isObj(a.body)) return null;
+    const lines = isObj(a.body.lines) && Array.isArray(a.body.lines.data) && a.body.lines.has_more === false ? a.body.lines.data : null;
+    if (lines === null || lines.length === 0) return null;
+    let sum = 0;
+    for (const l of lines) {
+      if (!isObj(l) || typeof l.amount !== "number" || !Number.isSafeInteger(l.amount)) return null;
+      const pricing = isObj(l.pricing) && isObj(l.pricing.price_details) ? l.pricing.price_details.price : undefined;
+      const price = isObj(pricing) ? pricing.id : typeof pricing === "string" ? pricing : isObj(l.price) ? l.price.id : l.price;
+      const proration = isObj(l.parent) && isObj(l.parent.subscription_item_details) && l.parent.subscription_item_details.proration === true;
+      if (price !== rec.to || proration) return "differs";
+      sum += l.amount;
+    }
+    return sum === rec.amount ? "match" : "differs";
+  } catch {
+    return null;
+  }
 }
 
 /** POST /v1/subscription_schedules/<id>/release (one call, with an idempotency key): "released" (now or before), "ended" (completed or canceled), or null. */
@@ -297,7 +347,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
   const now = deps.now();
   let held = text;
   let cur = rec;
-  const shownBefore = rec.state === "down_scheduled" || (rec.state === "down_scheduling" && rec.schedule !== undefined);
+  // Shown on the card: scheduled (or its undo in hand); a claim never was (sandbox fixes rework 2 m-A).
+  const shownBefore = rec.state === "down_scheduled" || rec.state === "down_releasing";
   const byStripe = by === null || by === "sweep";
   const busy = (r: DownRecord) => !owner && (downBusy(r, now) || (r.settling === 1 && (r.claimed ?? 0) > now - DOWN_CLAIM_STALE_MS));
   const put = async (next: DownRecord, rows: Stmt[] = []): Promise<boolean> => {
@@ -309,13 +360,13 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
   const claim = async (): Promise<boolean> => !busy(cur) && put(downNext(cur, { claim: downNonce(), claimed: now, settling: 1 }, {}, true));
   // The stuck mark of a claim with no answer ends with a definite answer; every other one stays.
   const settledEnds: DownEnds = rec.stuckFrom === "unsure" ? { stuck: "settled" } : {};
-  const decide = async (state: DownState, outcome: DownOutcome, more: Partial<DownRecord> = {}, ends: DownEnds = settledEnds) => {
+  const decide = async (state: DownState, outcome: DownOutcome, more: Partial<DownRecord> = {}, ends: DownEnds = settledEnds, rows: Stmt[] = []) => {
     // Never said dropped for a schedule made or edited in Stripe: it is being checked (activation rework 1 M1).
     // Nor while Stripe still names another schedule on the subscription (activation rework 2 m4).
     const another = facts !== null && facts.schedule !== null && facts.schedule !== rec.schedule;
     const dropped = byStripe && shownBefore && rec.stuckFrom !== "foreign" && !another && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
     // A definite answer: failSince removed (rework 4 M1).
-    return (await put(downNext(cur, { ...dropped, ...more, state, checked: now, failSince: undefined }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome)])) ? "settled" : "unknown";
+    return (await put(downNext(cur, { ...dropped, ...more, state, checked: now, failSince: undefined }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome), ...rows])) ? "settled" : "unknown";
   };
   // No definite answer: `checked` always written (so the record does not stay first in the sweep's order: item 10), and
   // stuck once after a day (a claim from its first claim, an undo from its first press, a scheduled record's failing
@@ -376,8 +427,10 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       await put(downNext(cur, { checked: now, ...(started ? { relStarted: 1 as const } : {}), ...(escalate ? { stuck: 1 as const, stuckFrom: "release" as const } : {}) }));
       return "unknown";
     }
-    const outcome: DownOutcome = late ? "undo_late" : rec.stuck === 1 ? "changed_while_stuck" : "changed";
-    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
+    // The day came on a claim whose amount was never checked: a person hears money moved without it (rework 2 m-B 3).
+    const unchecked = rec.state === "down_scheduling" && rec.dayChecked !== 1;
+    const outcome: DownOutcome = late ? "undo_late" : unchecked ? "changed_unchecked" : rec.stuck === 1 ? "changed_while_stuck" : "changed";
+    return decide("down_done", outcome, { doneAt: now, ...(late && rec.stuck !== 1 ? { stuck: 1 as const, stuckFrom: "late" as const } : {}), ...(unchecked && !late ? { stuck: 1 as const, stuckFrom: "unchecked" as const } : {}), ...(attached ? { attached: 1 as const, ...(started ? { relStarted: 1 as const } : {}) } : {}) }, {});
   };
   // No answer while a confirmation's or an undo's claim is fresh: nothing written over it (round 5, money 6).
   if (facts === null && busy(rec)) return "none";
@@ -395,13 +448,25 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     // own handling of the unpaid subscription) governs and no Personal year is charged on the day (UNCONFIRMED in the sandbox).
     if ((facts.cancelling === true || facts.status === "unpaid") && rec.schedule !== undefined && facts.schedule === rec.schedule) {
       if (!(await claim())) return "none";
-      // A schedule edited in Stripe is never released here (round 5 R5): gone, still attached, for a person.
-      if (rec.stuckFrom === "foreign") return decide("down_gone", "schedule_gone", { attached: 1 }, {});
+      // A schedule edited in Stripe, or reshaped around the move's moment, is never released here (round 5 R5, sandbox
+      // fixes 5 ii): gone, still attached, for a person.
+      if (rec.stuckFrom === "foreign" || rec.reshaped === 1) return decide("down_gone", "schedule_gone", { attached: 1 }, {});
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
       if (r === null) return unsure(true);
       return decide("down_gone", "schedule_gone", {}, {});
     }
     const ended = facts.status === "canceled" || facts.status === "incomplete_expired" || facts.status === "unpaid";
+    // Stripe names another schedule on a move the card showed (sandbox fixes 5 i): held from foreign, said being
+    // checked, never a silent gone; once held, only looked at.
+    if (!ended && facts.schedule !== null && facts.schedule !== (rec.schedule ?? null)) {
+      if (rec.stuck === 1) {
+        await put(downNext(cur, { checked: now, failSince: undefined }));
+        return "none";
+      }
+      if (!(await claim())) return "none";
+      await put(downNext(cur, { stuck: 1, stuckFrom: "foreign", foreign: 1, checked: now, failSince: undefined }));
+      return "settled";
+    }
     if (ended || facts.schedule !== (rec.schedule ?? null)) {
       if (!(await claim())) return "none";
       return decide("down_gone", "schedule_gone", facts.schedule !== null && facts.schedule !== rec.schedule ? { foreign: 1 } : {}, {});
@@ -423,7 +488,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       // The edit reverted in Stripe: the stuck mark ends (named), and the undo is back (round 5, money 4).
       if (sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.stuckFrom === "foreign") {
         if (!(await claim())) return "none";
-        // reshaped ends with it, only here, before the changeover (activation rework 2 m2).
+        // reshaped ends with it here: a schedule that is exactly the move again while the record is still scheduled (the
+        // Personal price not yet on the subscription), also past the move's moment (sandbox fixes 5 iii).
         await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted", ...(rec.reshaped === 1 ? { reshaped: "reverted" as const } : {}) }), [downOutcomeRow(deps, workspaceId, by, rec, "schedule_restored")]);
         return "settled";
       }
@@ -454,7 +520,23 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     if (sch === null) return unsure();
     // The schedule's Personal phase running while the subscription's price is not Personal yet: look again, never release (item 12).
     if (sch !== "gone" && sch.current === "personal" && rec.schedule !== undefined) return unsure();
-    if (rec.state === "down_scheduling" && sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.schedule !== undefined) return decide("down_scheduled", "scheduled");
+    // The move at Stripe: scheduled only once the day's amount was checked (sandbox fixes rework 1 M1): checked here when
+    // the confirmation could not; another amount releases it and refuses the move; no answer looks again.
+    if (rec.state === "down_scheduling" && sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.schedule !== undefined) {
+      if (rec.dayChecked === 1) return decide("down_scheduled", "scheduled");
+      const day = await checkDay(deps, rec);
+      if (day === "match") return decide("down_scheduled", "scheduled", { dayChecked: 1 });
+      // Still no answer an hour after the claim went stale: released, never left to act on the day (rework 2 m-B 2).
+      // Or from 2 hours before the day (DOWN_RELEASE_BEFORE_MS), whichever comes first (sandbox fixes rework 3 item 1, rework 5).
+      const tooLong = day === null && (now >= (rec.first ?? rec.claimed ?? now) + DOWN_CLAIM_STALE_MS + 60 * 60 * 1000 || now >= rec.ends - DOWN_RELEASE_BEFORE_MS);
+      // Never at or after the day: the day ends it as changed_unchecked, for a person (rework 4 item 3).
+      if (day === null && (!tooLong || now >= rec.ends)) return unsure();
+      const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
+      if (r === null) return unsure();
+      if (day === null) return decide("down_failed", "unchecked_released");
+      if (day === "differs") return decide("down_refused", "refused");
+      return decide("down_failed", "stripe_refused", {}, settledEnds, [auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call: "plan_change_day", field: `status_${day.refused}` } })]);
+    }
     // A schedule the record does not name (its creation's answer was lost) is this change's only if Stripe made it within
     // the claim's own time (from a minute before its first claim to the claim's going stale) as one phase on the price
     // moved from, which is what from_subscription makes (rework M2); any other was made in Stripe and is never released here.
@@ -482,7 +564,9 @@ export function scheduledOf(text: string | null, now: number): { plan: string; a
   const rec = downOf(text);
   // A schedule edited in Stripe: no date line, only its own held line (round 5 R5: checkingOf).
   if (rec === null || now >= rec.ends || rec.stuckFrom === "foreign") return null;
-  const shown = rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined);
+  // A confirmation still in hand shows no date (sandbox fixes rework 1 M1): the move is shown once scheduled, which is
+  // only after the day's amount was checked.
+  const shown = rec.state === "down_scheduled" || rec.state === "down_releasing";
   if (!shown) return null;
   // The undo when the route takes it (one boundary, rework 3 item 19): never while the record waits for a person or a
   // settler acts; a scheduled move; an undo whose answer was lost from 30 seconds on (or stale: settled first); a
@@ -499,7 +583,7 @@ export function heldOf(text: string | null, now: number): boolean {
   const rec = downOf(text);
   if (rec === null || rec.stuck !== 1 || checkingOf(text)) return false;
   // Said on the scheduled line instead while that line is shown (before the move's moment: round 5 R2).
-  const onLine = now < rec.ends && (rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined)) && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
+  const onLine = now < rec.ends && (rec.state === "down_scheduled" || rec.state === "down_releasing") && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
   return !onLine;
 }
 

@@ -247,6 +247,27 @@ describe("plan-change", () => {
     }
   });
 
+  it("sandbox fixes 2: on the day of a move down, the day's own Personal invoice (made before this change's preview) never blocks a clear", async () => {
+    const s = await site("unknown", { st: Math.floor((NOW - 3_000_000) / 1000) });
+    try {
+      s.stripe.invoices.set("in_1Dayofmovezzzzzzzzzzzz", { id: "in_1Dayofmovezzzzzzzzzzzz", object: "invoice", status: "paid", billing_reason: "subscription_update", customer: "cus_A", subscription: "sub_A", parent: { subscription_details: { subscription: "sub_A" } }, created: Math.floor((NOW - 3_000_000) / 1000) - 120, amount_paid: 3600, total: 3600, lines: { object: "list", has_more: false, data: [{ amount: 3600, pricing: { price_details: { price: "price_FAKE_PERSONAL" } } }] } });
+      expect((await run(s, ["plan-change", "clear", s.ws])).code).toBe(0);
+    } finally {
+      s.db.close();
+    }
+  });
+
+  it("sandbox fixes rework 3: a move done without the amount check says so in the flags line", async () => {
+    const down = { v: 1, kind: "down", token: "b".repeat(32), state: "down_done", plan_was: "monthly", sub: "sub_A", customer: "cus_A", from: "price_FAKE", to: "price_FAKE_PERSONAL", ends: NOW - 86_400_000, amount: 3600, cur: "usd", at: NOW - 30 * 86_400_000, stuck: 1, stuckFrom: "unchecked" };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
+      expect((await run(s, ["plan-change", "show", s.ws])).lines.at(-1)).toBe("Flags: stuck (the operator was told), unchecked (the plan changed on the day without the amount check; compare the day's invoice with the price shown).");
+    } finally {
+      s.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

@@ -201,6 +201,7 @@ describe("P10 and R3", () => {
     s.tick(5 * MIN + 1000);
     budgetSeen.clear();
     expect((await undo(s)).json).toEqual({ outcome: "kept" });
-    expect(budgetSeen.get(`POST ${PLAN_CHANGE_PATHS.undo}`)).toBe(15);
+    // 16 since the settling also checks the day's amount (sandbox fixes rework 1 M1).
+    expect(budgetSeen.get(`POST ${PLAN_CHANGE_PATHS.undo}`)).toBe(16);
   });
 });

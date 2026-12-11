@@ -2,6 +2,14 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.123 (2026-12-11)
+
+- Changing plan, after a trial in Stripe's sandbox: the move down to Mythicshot Personal is now set up the way Stripe accepts it, and the Personal year is charged on the day of the move from a monthly plan as well as a yearly one.
+- Before a move down counts as scheduled, the site asks Stripe what it will charge on the day; if that is not exactly the Personal price shown, the move is cancelled and the subscriber is told the amount changed.
+- A move down is not offered in the last 3 hours of the paid time, and one whose amount could not be confirmed is cancelled before its day instead of running unchecked.
+- The hourly monitor finishes move-downs that Stripe left unanswered, after its own checks and mails.
+- Deleting an account releases any schedule on the subscription before cancelling it.
+
 ## 0.1.122 (2026-12-11)
 
 - Changing plan: the Billing card shows a scheduled move, "Keep my current plan" and its explanations whatever prices the site has loaded, so they no longer vanish right after a restart.
