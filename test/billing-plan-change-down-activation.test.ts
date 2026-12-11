@@ -5,7 +5,7 @@
 // orphan of a lost creation. Fake Stripe only.
 import { describe, expect, it } from "vitest";
 import { billingSweep } from "../src/billing-sweep.ts";
-import { settleAfterNotice } from "../src/plan-change-rules.ts";
+import { OPEN_CHANGES_SQL, settleAfterNotice } from "../src/plan-change-rules.ts";
 import { type Json } from "./bundle.ts";
 import { MONTHLY_PRICE } from "./plan-change-world.ts";
 import { A, DAY, audits, confirm, previewFor, record, site, state, updated, type Site } from "./plan-change-world.ts";
@@ -198,5 +198,86 @@ describe("round 4's M1 with only the schedule read failing, and the orphan of a 
     expect(s.stripe.schedules.get(orphan)!.status).toBe("released");
     expect((await audits(s, s.a.workspaceId)).some((a) => (a[1] as Json).outcome === "failed")).toBe(true);
     expect((await previewFor(s, "personal")).status).toBe(200);
+  });
+});
+
+describe("activation rework 1: the schedule made or edited in Stripe", () => {
+  /** Scheduled, then edited in Stripe and found by the sweep: stuck from foreign. */
+  async function edited(s: Site) {
+    await essentials(s);
+    await scheduled(s);
+    const id = s.stripe.subscriptions.get(A.subscription)!.schedule as string;
+    const items = (schedOf(s)!.phases as Json[])[1]!.items;
+    (schedOf(s)!.phases as Json[])[1]!.items = [{ price: MONTHLY_PRICE, quantity: 1 }];
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.stuckFrom).toBe("foreign");
+    return { id, items };
+  }
+
+  it("M1: the runbook's sequence (the operator releases the schedule in Stripe, the next sweep): never said dropped, only being checked", async () => {
+    const s = await site();
+    const { id } = await edited(s);
+    s.stripe.schedules.get(id)!.status = "released";
+    s.stripe.subscriptions.get(A.subscription)!.schedule = null;
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.dropped]).toEqual(["down_gone", undefined]);
+    const st = (await state(s)).json;
+    expect([st.plan_change_checking, st.plan_change_dropped]).toEqual([true, undefined]);
+  });
+
+  it("M1: cancelling then resuming: never dropped, being checked; and item 2: the sweep does not select it again and again", async () => {
+    const s = await site();
+    await edited(s);
+    s.stripe.subscriptions.get(A.subscription)!.cancel_at_period_end = true;
+    await updated(s);
+    s.stripe.subscriptions.get(A.subscription)!.cancel_at_period_end = false;
+    await updated(s);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.attached, r.dropped]).toEqual(["down_gone", 1, undefined]);
+    const st = (await state(s)).json;
+    expect([st.plan_change_checking, st.plan_change_dropped]).toEqual([true, undefined]);
+    const picked = await s.deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [s.deps.now() - 3_600_000, 10]);
+    expect(picked.map((x) => x.id)).not.toContain(s.a.workspaceId);
+  });
+
+  it("M1: the lost-creation failed record with a schedule made in Stripe shows the general stuck line, not being checked", async () => {
+    const s = await site();
+    await essentials(s);
+    const p = await previewFor(s, "personal");
+    s.stripe.down = true;
+    await confirm(s, p.json.token);
+    s.stripe.down = false;
+    s.tick(60 * MIN);
+    s.stripe.subscriptions.get(A.subscription)!.schedule = "sub_sched_1Operatoraaaaaaa";
+    s.stripe.schedules.set("sub_sched_1Operatoraaaaaaa", { id: "sub_sched_1Operatoraaaaaaa", object: "subscription_schedule", created: Math.floor(s.deps.now() / 1000), status: "active", subscription: A.subscription, phases: [{ start_date: 1, end_date: 2, items: [{ price: MONTHLY_PRICE, quantity: 1 }] }] });
+    await billingSweep(s.deps, { removal: false });
+    const st = (await state(s)).json;
+    expect([st.plan_change_checking, st.plan_change_held]).toEqual([undefined, true]);
+  });
+
+  it("3: an edit first seen after the moment is marked reshaped, and the changeover never releases it", async () => {
+    const s = await site();
+    await soon(s);
+    (schedOf(s)!.phases as Json[]).push({ start_date: 1, end_date: 2, items: [{ price: MONTHLY_PRICE, quantity: 1 }] });
+    s.tick(DAY + MIN);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.reshaped).toBe(1);
+    s.stripe.applyScheduleOn(A.subscription);
+    await updated(s);
+    expect(releases(s)).toEqual([]);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.attached, r.reshaped]).toEqual(["down_done", 1, 1]);
+  });
+
+  it("6: the edit reverted writes its own outcome, schedule_restored", async () => {
+    const s = await site();
+    const { items } = await edited(s);
+    (schedOf(s)!.phases as Json[])[1]!.items = items;
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", expect.objectContaining({ outcome: "schedule_restored" })]);
   });
 });

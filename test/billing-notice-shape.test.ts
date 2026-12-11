@@ -36,3 +36,21 @@ describe("a signed notice with no data.object", () => {
     ]);
   });
 });
+
+describe("activation rework 1, item 5: values the audit record would refuse", () => {
+  it("a value that looks like a secret or holds 32 hex characters is left out, and the row is written", async () => {
+    const { deps } = await makeDeps({ siteHost: "tours.example.com" });
+    withBilling(deps);
+    await notify(deps, { id: "evt_1Fakefffffffffffffffffff", object: "dps_0123456789abcdef", type: "a" + "0123456789abcdef".repeat(2) + ".x", data: {} });
+    expect(await rows(deps)).toEqual([{ call: "notice", field: "data", has_data: 1 }]);
+  });
+
+  it("if the extended row cannot be written, the plain row is", async () => {
+    const { deps } = await makeDeps({ siteHost: "tours.example.com" });
+    withBilling(deps);
+    const kinds = await import("../src/billing.ts");
+    const written = await kinds.refusedNoticeRows(deps, { call: "notice", field: "data" }, { type: "dps_0123456789abcdef" });
+    expect(written).toBe("plain");
+    expect(await rows(deps)).toEqual([{ call: "notice", field: "data" }]);
+  });
+});

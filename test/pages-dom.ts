@@ -286,6 +286,12 @@ export class FakeDocument {
   removeEventListener(type: string, fn: (event: FakeEvent) => void): void {
     this.root.removeEventListener(type, fn);
   }
+  /** The first element matching `tag` or `tag.class` (the only selectors the stand-in takes), or null. */
+  querySelector(sel: string): FakeElement | null {
+    const m = /^([a-z][a-z0-9]*)(?:\.([a-z][a-z0-9-]*))?$/.exec(sel);
+    if (m === null) throw new Error(`the stand-in takes tag or tag.class only: ${sel}`);
+    return this.root.all().find((e) => e.tagName === m[1] && (m[2] === undefined || e.className.split(/\s+/).includes(m[2]))) ?? null;
+  }
   getElementById(id: string): FakeElement | null {
     this.log?.push("document");
     return this.root.all().find((e) => e.id === id) ?? null;

@@ -36,7 +36,7 @@
 // or client secret is ever logged or put in an error or an address. The audit record holds the
 // workspace's id and short words only (src/audit.ts refuses anything else).
 import type { Hono } from "hono";
-import { actorNameOf, auditStatement, newAuditId } from "./audit.ts";
+import { actorNameOf, auditStatement, newAuditId, recordableWord } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
@@ -1139,10 +1139,28 @@ function clientSecret(v: unknown): v is string {
  * only "the payment service did not answer". A failure to record changes nothing.
  */
 export async function refused(deps: Deps, call: string, field: string, workspaceId: string | null = null, more: Record<string, string | number> = {}): Promise<void> {
+  await refusedNoticeRows(deps, { call, field }, more, workspaceId);
+}
+
+/**
+ * The billing_answer_refused row: with `more` when given; if the audit record refuses that row (a value it will not
+ * take), the plain row with the call and the field alone (activation rework 1 item 5), so the refusal is never lost.
+ * "full", "plain", or "none" when neither could be written (the answer stays refused either way).
+ */
+export async function refusedNoticeRows(deps: Deps, base: { call: string; field: string }, more: Record<string, string | number> = {}, workspaceId: string | null = null): Promise<"full" | "plain" | "none"> {
+  if (Object.keys(more).length > 0) {
+    try {
+      await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { ...base, ...more } })]);
+      return "full";
+    } catch {
+      // The plain row below.
+    }
+  }
   try {
-    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: { call, field, ...more } })]);
+    await deps.db.batch([auditStatement(deps, { event: "billing_answer_refused", workspaceId, detail: base })]);
+    return "plain";
   } catch {
-    // The answer stays refused either way.
+    return "none";
   }
 }
 
@@ -1495,6 +1513,8 @@ export function billingRoutes(app: Hono, deps: Deps): void {
         blocked = blocksMoves(change.text, row.plan, now);
         // Said under a free plan given meanwhile too (rework 4 item 17).
         dropped = ((standing.kind === "subscribed" && standing.endsAt === null) || standing.kind === "granted") && droppedOf(change.text, now);
+        // Being checked is never said with "no longer scheduled" (activation rework 1 M1).
+        if (checking) dropped = false;
       }
     }
     if (row.subscription !== null && row.plan === "personal") {
@@ -1756,9 +1776,10 @@ export function billingRoutes(app: Hono, deps: Deps): void {
  * fit then.
  */
 function noticeKind(event: Obj): Record<string, string | number> {
+  // A word the audit record takes: its shape, and never what looks like part of a secret (activation rework 1 item 5).
   const word = (v: string, prefix = "") => {
     const w = prefix + v.replace(/[.-]/g, "_");
-    return /^[a-z][a-z0-9_]{0,39}$/.test(w) ? w : null;
+    return recordableWord(w) ? w : null;
   };
   const out: Record<string, string | number> = {};
   if (typeof event.type === "string" && /^[a-z0-9_.]{1,80}$/.test(event.type)) {

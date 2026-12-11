@@ -9,6 +9,7 @@ import { billingScript } from "../src/dash/billing.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { OFFER_PERSONAL, OFFER_YEARLY } from "./fake-stripe.ts";
 import { BILLING_JS_BD76AF0 } from "./fixtures/billing-js-bd76af0.ts";
+import { BILLING_JS_DB0A382_NULL, BILLING_JS_DB0A382_YEARLY } from "./fixtures/billing-js-db0a382.ts";
 import { markupOf } from "./pages-dom.ts";
 import { FakeDocument, type FakeElement } from "./pages-dom.ts";
 
@@ -433,4 +434,34 @@ describe("round 5: the card's words whatever the prices kept (O1)", () => {
       expect(card(now), st.state).toBe(card(then));
     }
   });
+});
+
+describe("activation rework 1, item 8: the cards with no plan change are as built at db0a382", () => {
+  const D = 86_400_000;
+  const GB = 1024 ** 3;
+  const STATES: Record<string, Record<string, unknown>> = {
+    trial_plenty: { state: "trial", trial_ends_at: NOW + 20 * D, days_left: 20, allowance_bytes: GB, used_bytes: 0 },
+    trial_warning: { state: "trial", trial_ends_at: NOW + 2 * D, days_left: 2, allowance_bytes: GB, used_bytes: GB / 2 },
+    trial_over: { state: "trial_over", trial_ends_at: NOW - D, content_removed_at: NOW + 20 * D, account_removed_at: NOW + 40 * D, allowance_bytes: GB, used_bytes: 0 },
+    monthly_priced: { state: "subscribed", plan: "Mythicshot Essentials", interval: "month", price: "$7 a month", next_payment_at: NOW + 10 * D, allowance_bytes: 5 * GB, used_bytes: 0, manage: true },
+    monthly_unpriced: { state: "subscribed", plan: "Mythicshot Essentials", interval: "month", next_payment_at: NOW + 10 * D, allowance_bytes: 5 * GB, used_bytes: 0, manage: true },
+    past_due: { state: "past_due", plan: "Mythicshot Essentials", interval: "month", price: "$7 a month", next_payment_at: NOW + 3 * D, allowance_bytes: 5 * GB, used_bytes: 0, manage: true },
+    ending: { state: "ending", plan: "Mythicshot Essentials", interval: "year", price: "$70 a year", ends_at: NOW + 30 * D, allowance_bytes: 5 * GB, used_bytes: 0, manage: true },
+    granted_end: { state: "granted", plan: "Mythicshot Essentials", granted_until: NOW + 60 * D, days_left: 60, allowance_bytes: 5 * GB, used_bytes: 0 },
+    granted_soon: { state: "granted", plan: "Mythicshot Essentials", granted_until: NOW + 5 * D, days_left: 5, then: "trial_over", allowance_bytes: 5 * GB, used_bytes: 0 },
+    granted_no_end: { state: "granted", plan: "Mythicshot Essentials", granted_until: null, allowance_bytes: 5 * GB, used_bytes: 0 },
+    ended: { state: "ended", plan: "Mythicshot Essentials", ended_at: NOW - 3 * D, allowance_bytes: GB, used_bytes: 0 },
+  };
+  for (const [offer, now, then] of [["no prices kept", () => billingScript(null), BILLING_JS_DB0A382_NULL], ["Personal off sale", () => billingScript(OFFER_YEARLY), BILLING_JS_DB0A382_YEARLY]] as const) {
+    for (const [name, st] of Object.entries(STATES)) {
+      it(`${offer}: ${name}`, async () => {
+        const a = page(() => ({ status: 200, json: st }), now());
+        const b = page(() => ({ status: 200, json: st }), then);
+        await a.settle();
+        await b.settle();
+        const body = (x: ReturnType<typeof page>) => markupOf(x.doc.body).replace(' id="bc-next"', "");
+        expect(body(a)).toBe(body(b));
+      });
+    }
+  }
 });

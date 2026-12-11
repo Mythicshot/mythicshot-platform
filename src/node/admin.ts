@@ -357,7 +357,9 @@ export const PLAN_CHANGE_SAID = {
   none: "This workspace has no plan change on record.",
   show: (ws: string, r: ChangeRecord): string[] => [
     `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
-    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}.${r.creditUsed === undefined ? "" : ` Credit used: ${r.creditUsed} ${r.cur}.`} Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this.`}`,
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 4: the over-cap sentence ending "then clear
+    // this with --paid-handled.")
+    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}.${r.creditUsed === undefined ? "" : ` Credit used: ${r.creditUsed} ${r.cur}.`} Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.${r.overDue === undefined ? "" : ` Charged ${r.overDue} ${r.cur} over the cap: credit it by hand in Stripe, then clear this with --paid-handled.`}`,
     `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.price}, invoice ${r.invoice ?? "none"}.`,
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
   ],
@@ -380,6 +382,8 @@ export const PLAN_CHANGE_SAID = {
   downFlags: (r: DownRecord): string => {
     // Approved wording (Ember for Alex, 11 Dec 2026) (rework 4 item 10: where a stuck mark came from)
     const from = { undo: "an undo Stripe could not do", unsure: "no answer for a day", foreign: "a schedule made or edited in Stripe", late: "the day came during an undo", release: "a release that keeps failing" } as const;
+    // Approved wording (Ember for Alex, 11 Dec 2026) (activation rework 1 item 9: "foreign (a schedule made or edited in
+    // Stripe is on the subscription)")
     const f = [r.stuck === 1 ? `stuck (the operator was told${r.stuckFrom === undefined ? "" : `; from ${from[r.stuckFrom]}`})` : null, r.foreign === 1 ? "foreign (a schedule made or edited in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
     return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
   },
@@ -2061,7 +2065,8 @@ async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId
     return 1;
   }
   // Open, or done with our schedule still attached (rework 3 item 7): Stripe read first.
-  if (DOWN_OPEN_STATES.includes(rec.state) || (rec.state === "down_done" && rec.attached === 1)) {
+  // Any record with the schedule still attached (done, or gone with a schedule edited in Stripe: activation rework 1 item 4).
+  if (DOWN_OPEN_STATES.includes(rec.state) || rec.attached === 1) {
     const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(deps.config.billing!.apiKey);
     let a;
     try {

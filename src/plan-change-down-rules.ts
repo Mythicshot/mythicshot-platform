@@ -62,6 +62,8 @@ export type DownRecord = {
   dropped?: 1;
   /** Done, but our schedule is still attached at Stripe (its release did not land): no move up while it is (rework 2 S2). */
   attached?: 1;
+  /** A schedule found reshaped at or after the move's moment (activation rework 1 item 3): never released by the site. */
+  reshaped?: 1;
   /** Why the record waits for a person (rework 3): an undo Stripe could not do, a claim with no answer for a day, a schedule made in Stripe, the day reached while an undo was open, a release that keeps failing. */
   stuckFrom?: "undo" | "unsure" | "foreign" | "late" | "release";
   /** When the move was written done (rework 3 M1: a release still failing two days later is marked stuck). */
@@ -73,13 +75,13 @@ export type DownRecord = {
 };
 
 /** Every outcome a move down's plan_change_outcome row can carry (rework 3 item 21: the docs list exactly these). */
-export const DOWN_OUTCOMES = ["scheduled", "refused", "stripe_refused", "changed", "changed_while_stuck", "undo_late", "undo_unavailable", "schedule_gone", "released", "failed", "released_for_deletion", "released_after_change", "schedule_gone_after_change"] as const;
+export const DOWN_OUTCOMES = ["schedule_restored", "scheduled", "refused", "stripe_refused", "changed", "changed_while_stuck", "undo_late", "undo_unavailable", "schedule_gone", "released", "failed", "released_for_deletion", "released_after_change", "schedule_gone_after_change"] as const;
 export type DownOutcome = (typeof DOWN_OUTCOMES)[number];
 
 /** The flags a later write carries forward unless it ends them by name (rework 3 item 0). */
-const CARRIED = ["stuck", "attached", "dropped"] as const;
+const CARRIED = ["stuck", "attached", "dropped", "reshaped"] as const;
 /** Why a writer ends a flag: the only ways each one ends. */
-export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never };
+export type DownEnds = { stuck?: "settled" | "reverted"; attached?: "released" | "schedule_gone"; dropped?: never; reshaped?: never };
 
 /**
  * The one way a down record's next text is made (rework 3 item 0): `patch` over `cur`, with stuck, attached and dropped
@@ -142,7 +144,7 @@ export function downOf(text: string | null): DownRecord | null {
   if (v.schedule !== undefined && (typeof v.schedule !== "string" || !/^sub_sched_[A-Za-z0-9_]{1,250}$/.test(v.schedule))) return null;
   for (const k of ["first", "claimed", "checked", "tries"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
   if (v.claim !== undefined && (typeof v.claim !== "string" || !/^[0-9a-f]{32}$/.test(v.claim))) return null;
-  for (const k of ["stuck", "settling", "foreign", "dropped", "attached", "relStarted"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
+  for (const k of ["stuck", "settling", "foreign", "dropped", "attached", "relStarted", "reshaped"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
   for (const k of ["doneAt", "failSince"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
   if (v.stuckFrom !== undefined && !["undo", "unsure", "foreign", "late", "release"].includes(v.stuckFrom as string)) return null;
   if (v.ufirst !== undefined && !whole(v.ufirst)) return null;
@@ -308,7 +310,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
   // The stuck mark of a claim with no answer ends with a definite answer; every other one stays.
   const settledEnds: DownEnds = rec.stuckFrom === "unsure" ? { stuck: "settled" } : {};
   const decide = async (state: DownState, outcome: DownOutcome, more: Partial<DownRecord> = {}, ends: DownEnds = settledEnds) => {
-    const dropped = byStripe && shownBefore && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
+    // Never said dropped for a schedule made or edited in Stripe: it is being checked (activation rework 1 M1).
+    const dropped = byStripe && shownBefore && rec.stuckFrom !== "foreign" && (state === "down_gone" || state === "down_failed") ? { dropped: 1 as const } : {};
     // A definite answer: failSince removed (rework 4 M1).
     return (await put(downNext(cur, { ...dropped, ...more, state, checked: now, failSince: undefined }, ends), [downOutcomeRow(deps, workspaceId, by, rec, outcome)])) ? "settled" : "unknown";
   };
@@ -348,7 +351,7 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     let released = false;
     let started = rec.relStarted === 1;
     // A schedule edited in Stripe is never released by the site (round 5 R5): written done, still attached, for a person.
-    const theirs = rec.stuckFrom === "foreign";
+    const theirs = rec.stuckFrom === "foreign" || rec.reshaped === 1;
     if (again && theirs) {
       await put(downNext(cur, { checked: now }));
       return "none";
@@ -408,11 +411,15 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       // stuck from foreign, which the monitor mails and the card says (rework 4 item 2).
       // At or after the move's moment (or with the Personal phase running), a reshaped schedule is Stripe's changeover:
       // looked at again, never foreign (round 5 R3).
-      if (sch !== "gone" && sch.status === "active" && !sch.isTheMove && (now >= rec.ends || sch.current === "personal")) return unsure();
+      // Marked reshaped, so the changeover never releases it (activation rework 1 item 3).
+      if (sch !== "gone" && sch.status === "active" && !sch.isTheMove && (now >= rec.ends || sch.current === "personal")) {
+        if (rec.reshaped !== 1) await put(downNext(cur, { reshaped: 1 }));
+        return unsure();
+      }
       // The edit reverted in Stripe: the stuck mark ends (named), and the undo is back (round 5, money 4).
       if (sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.stuckFrom === "foreign") {
         if (!(await claim())) return "none";
-        await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted" }));
+        await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted" }), [downOutcomeRow(deps, workspaceId, by, rec, "schedule_restored")]);
         return "settled";
       }
       if (sch !== "gone" && sch.status === "active" && !sch.isTheMove) {
@@ -485,7 +492,7 @@ export function scheduledOf(text: string | null, now: number): { plan: string; a
 /** For the state answer: a move-down record waiting for a person for another reason than an undo (rework 3 item 15). */
 export function heldOf(text: string | null, now: number): boolean {
   const rec = downOf(text);
-  if (rec === null || rec.stuck !== 1 || rec.stuckFrom === "foreign") return false;
+  if (rec === null || rec.stuck !== 1 || checkingOf(text)) return false;
   // Said on the scheduled line instead while that line is shown (before the move's moment: round 5 R2).
   const onLine = now < rec.ends && (rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined)) && (rec.stuckFrom === "undo" || rec.stuckFrom === "late");
   return !onLine;
@@ -494,8 +501,17 @@ export function heldOf(text: string | null, now: number): boolean {
 /** For the state answer: a record held because its schedule was edited in Stripe ("being checked": round 5 R5). */
 export function checkingOf(text: string | null): boolean {
   const rec = downOf(text);
-  return rec !== null && rec.stuck === 1 && rec.stuckFrom === "foreign";
+  // Only for a move that was scheduled (activation rework 1 M1); the lost creation's failed record shows the general line.
+  return rec !== null && rec.stuck === 1 && rec.stuckFrom === "foreign" && (rec.state === "down_scheduled" || rec.state === "down_done" || rec.state === "down_gone");
 }
+
+/** For the sweep and the notice: a done record whose attached schedule the site will retry releasing (activation rework 1 item 2). */
+export function retriesRelease(rec: DownRecord): boolean {
+  return rec.state === "down_done" && rec.attached === 1 && rec.stuckFrom !== "foreign" && rec.reshaped !== 1;
+}
+
+/** The SQL form of retriesRelease, for the sweep's selection. */
+export const RETRIES_RELEASE_SQL = `(json_extract(plan_change, '$.state') = 'down_done' AND json_extract(plan_change, '$.attached') IS 1 AND json_extract(plan_change, '$.stuckFrom') IS NOT 'foreign' AND json_extract(plan_change, '$.reshaped') IS NULL)`;
 
 /** For the state answer: no move is offered while a move down is open, or done before the row is on Personal (rework 3 item 14). */
 export function blocksMoves(text: string | null, rowPlan: string | null, now: number): boolean {

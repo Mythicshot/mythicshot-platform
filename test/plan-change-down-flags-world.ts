@@ -8,9 +8,9 @@ import { YEARLY_PRICE } from "./fake-stripe.ts";
 import { A, DAY, confirm, previewFor, record, site, updated, type Site } from "./plan-change-world.ts";
 import { MIN, essentials, losePhases, scheduled, undo } from "./plan-change-down-world.ts";
 
-export type Base = "scheduled_stuck_foreign" | "scheduled_stuck_undo" | "scheduled_stuck_release" | "scheduling_stuck_unsure" | "done_attached" | "done_attached_stuck" | "gone_dropped" | "failed_stuck_foreign" | "done_stuck_late";
+export type Base = "done_stuck_foreign_attached" | "gone_stuck_foreign_attached" | "scheduled_stuck_foreign" | "scheduled_stuck_undo" | "scheduled_stuck_release" | "scheduling_stuck_unsure" | "done_attached" | "done_attached_stuck" | "gone_dropped" | "failed_stuck_foreign" | "done_stuck_late";
 export type Writer = "notice" | "sweep" | "changeover" | "preview" | "preview_refused" | "undo" | "clear_8_days" | "clear_31_days" | "deletion" | "release_lands";
-export const FLAG: Record<Base, "stuck" | "attached" | "dropped"> = { scheduled_stuck_foreign: "stuck", scheduled_stuck_undo: "stuck", scheduled_stuck_release: "stuck", scheduling_stuck_unsure: "stuck", done_attached: "attached", done_attached_stuck: "stuck", gone_dropped: "dropped", failed_stuck_foreign: "stuck", done_stuck_late: "stuck" };
+export const FLAG: Record<Base, "stuck" | "attached" | "dropped"> = { done_stuck_foreign_attached: "stuck", gone_stuck_foreign_attached: "stuck", scheduled_stuck_foreign: "stuck", scheduled_stuck_undo: "stuck", scheduled_stuck_release: "stuck", scheduling_stuck_unsure: "stuck", done_attached: "attached", done_attached_stuck: "stuck", gone_dropped: "dropped", failed_stuck_foreign: "stuck", done_stuck_late: "stuck" };
 
 export async function patch(s: Site, more: Json) {
   const r = (await record(s, s.a.workspaceId))!;
@@ -21,7 +21,19 @@ export async function patch(s: Site, more: Json) {
 export async function base(b: Base): Promise<Site> {
   const s = await site();
   await essentials(s);
-  if (b === "scheduled_stuck_foreign") {
+  if (b === "done_stuck_foreign_attached" || b === "gone_stuck_foreign_attached") {
+    // Edited in Stripe (a third phase added, its Personal phase kept), held from foreign; then the day, or a cancel.
+    await scheduled(s);
+    const sch = s.stripe.schedules.get(s.stripe.subscriptions.get(A.subscription)!.schedule)!;
+    (sch.phases as Json[]).push({ start_date: 1, end_date: 2, items: [{ price: "price_FAKE", quantity: 1 }] });
+    s.tick(DAY);
+    await billingSweep(s.deps, { removal: false });
+    if (b === "done_stuck_foreign_attached") s.stripe.applyScheduleOn(A.subscription);
+    else s.stripe.subscriptions.get(A.subscription)!.cancel_at_period_end = true;
+    await updated(s);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.stuckFrom, r.attached]).toEqual(["foreign", 1]);
+  } else if (b === "scheduled_stuck_foreign") {
     // A schedule edited in Stripe, still active and attached: held for a person by the sweep.
     await scheduled(s);
     const sch = s.stripe.schedules.get(s.stripe.subscriptions.get(A.subscription)!.schedule)!;
