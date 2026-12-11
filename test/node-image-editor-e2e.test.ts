@@ -34,6 +34,9 @@ import { createApp } from "../src/app.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { launch, type BrowserName } from "../scripts/headless.ts";
 import { send } from "./bundle.ts";
+import { Mask4, blank, glyphs, noise, rect, type Pic } from "./touch-pictures.ts";
+import { TOUCH_NOTE, noteOf } from "../src/image/note.ts";
+import { eraseWithStats } from "../src/touch/erase.ts";
 
 const BROWSER = process.env.IMAGE_E2E as BrowserName | undefined;
 const LAB = join(process.env.DP_TEST_REAL_TMPDIR ?? tmpdir(), "dp-i1-lab");
@@ -1158,6 +1161,256 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       server.close();
       // This test's own download folder, only when nothing else is in it (each file was deleted by its name when read).
       if (downloads !== null && readdirSync(downloads).length === 0) rmdirSync(downloads);
+    }
+  }, 300_000);
+
+  it("touches up (Plan 21): Erase and Replace text filled in the worker under the page's own policy, undone, saved with the note, nothing of the erased box left", async () => {
+    mkdirSync(OUT, { recursive: true });
+    const report: Record<string, unknown> = { browser: BROWSER };
+    const { deps } = await makeDeps();
+    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const site = `http://localhost:${port}`;
+    deps.config = { ...deps.config, siteHost: `localhost:${port}` };
+    const app = createApp(deps);
+    const page = await launch(BROWSER!);
+    const TW = 400;
+    const TH = 240;
+    /** The secret erased: noise in this box, on a white card with row lines. */
+    const SECRET_BOX = { x: 230, y: 103, w: 90, h: 14 };
+    const ERASE = { x: 226, y: 101, w: 98, h: 18 };
+    const card = (withSecret: boolean): Pic => {
+      const p = blank(TW, TH, [255, 255, 255, 255]);
+      // Row lines away from the word; one through the erased box, which the fill must carry across.
+      for (const y of [30, 90, 112, 150, 210]) rect(p, 0, y, TW, 1, [205, 210, 218, 255]);
+      const m = new Mask4(TW, TH);
+      glyphs(m, "HELLO", 40 * 4, 64 * 4, 64, 6);
+      m.paintOn(p, [26, 32, 44, 255]);
+      if (withSecret) {
+        const n = blank(TW, TH, [0, 0, 0, 255]);
+        noise(n, 11, [90, 90, 90, 255], 120);
+        for (let y = SECRET_BOX.y; y < SECRET_BOX.y + SECRET_BOX.h; y++) for (let x = SECRET_BOX.x; x < SECRET_BOX.x + SECRET_BOX.w; x++) p.data.set(n.data.subarray((y * TW + x) * 4, (y * TW + x) * 4 + 4), (y * TW + x) * 4);
+      }
+      return p;
+    };
+    const pngOf = (p: Pic) => {
+      const raw = Buffer.alloc((TW * 4 + 1) * TH);
+      for (let y = 0; y < TH; y++) raw.set(p.data.subarray(y * TW * 4, (y + 1) * TW * 4), y * (TW * 4 + 1) + 1);
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(TW, 0);
+      ihdr.writeUInt32BE(TH, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 6;
+      return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+    };
+    const clean = card(false);
+    // What the engine fills on the whole picture, here in Node: the browser's fill must be these very bytes.
+    const want = eraseWithStats(card(true), ERASE, "lines").patch;
+    expect(want.reason).toBe("ok");
+    try {
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), "a headless test browser", null);
+      const file = pngOf(card(true));
+      const created = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: file.length, width: TW, height: TH, title: "Touch" }), headers: { "content-type": "application/json" } });
+      expect(created.status, created.text).toBe(201);
+      const id = created.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      const link = (await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token })).json.link_id as string;
+
+      // The page's policy is the one it had: no worker-src, no blob: or data:, the editor's own script named in script-src.
+      const pageAnswer = await send(deps, "GET", `/images/${id}/edit`, { origin: site });
+      const policy = pageAnswer.headers.get("content-security-policy") ?? "";
+      report.policy = policy;
+      expect(policy).not.toMatch(/worker-src|child-src|blob:|data:|unsafe-/);
+
+      await page.setCookie(SESSION_COOKIE, made!.secret, site);
+      if (page.setViewport !== undefined) await page.setViewport(1440, 900);
+      await page.navigate(`${site}/images/${id}/edit`);
+      const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
+      for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+      expect(await ready()).toBe(true);
+      await page.evaluate(PAGE_TOOLS);
+      // Every policy violation the page meets is kept (the worker must start under the policy as it is).
+      await page.evaluate(`(window.__violations = [], document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI)), true)`);
+      const ev = <T,>(s: string) => page.evaluate<T>(s);
+      const msg = () => ev<string>(`__msg()`);
+      const veils = () => ev<number>(`[...document.getElementById("ie-chrome").querySelectorAll("rect")].filter((r) => r.getAttribute("fill") === "#77737f").length`);
+      const until = async (what: string, ok: () => Promise<boolean>) => {
+        for (let i = 0; i < 300 && !(await ok()); i++) await wait(50);
+        expect(await ok(), what).toBe(true);
+      };
+      /** The canvas's pixels in the engine's patch, against the engine's own bytes: the count that differ. */
+      const offPatch = async () => {
+        const px = await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(${want.x}, ${want.y}, ${want.w}, ${want.h}).data)`);
+        return px.filter((v, i) => v !== want.data[i]).length;
+      };
+      /** The canvas's pixels in a box, against the clean picture: the largest difference in any channel. */
+      const diffFromClean = async (b: { x: number; y: number; w: number; h: number }) => {
+        const px = await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(${b.x}, ${b.y}, ${b.w}, ${b.h}).data)`);
+        let most = 0;
+        for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) for (let k = 0; k < 3; k++) most = Math.max(most, Math.abs(px[(y * b.w + x) * 4 + k] - clean.data[((b.y + y) * TW + b.x + x) * 4 + k]));
+        return most;
+      };
+
+      // The rail fits at 900 pixels high, the Touch up group last; X and I choose the two tools, each saying what it does.
+      report.rail = await ev(`(() => { const r = document.getElementById("ie-rail"); return { fits: r.scrollHeight <= r.clientHeight, height: r.clientHeight, last: [...r.querySelectorAll(".ie-gh")].pop().textContent }; })()`);
+      expect(report.rail).toMatchObject({ fits: true, last: "Touch up" });
+      await ev(`(document.getElementById("ie-pic").focus(), __key("x"), true)`);
+      expect((await ev<{ pressed: string[] }>(`__state()`)).pressed).toEqual(["erase"]);
+      expect(await msg()).toMatch(/– Drag over something to remove it\. The gap is filled from what is around it\.$/);
+
+      // Erase: the box is made at once and filled in the worker (a neutral veil until then), then said.
+      const veiled = await ev<number>(`(__drag(${ERASE.x}, ${ERASE.y}, ${ERASE.x + ERASE.w}, ${ERASE.y + ERASE.h}), [...document.getElementById("ie-chrome").querySelectorAll("rect")].filter((r) => r.getAttribute("fill") === "#77737f").length)`);
+      report.veiledAtOnce = veiled;
+      await until("the erase filled", async () => (await veils()) === 0 && /Erased\./.test(await msg()));
+      expect(await msg()).toMatch(/– Erased\. The gap is filled from what is around it\. Press Delete to bring it back\.$/);
+      report.afterErase = { offPatch: await offPatch(), fromClean: await diffFromClean(ERASE) };
+      expect(report.afterErase).toMatchObject({ offPatch: 0 });
+      // Moved away, the secret is back on screen; Undo puts the erase back where it was, filled again from what was kept.
+      await ev(`(__key("v"), true)`);
+      await ev(`(__drag(${ERASE.x + 40}, ${ERASE.y + 9}, ${ERASE.x + 40}, ${ERASE.y + 9 + 60}), true)`);
+      await until("moved and filled", async () => (await veils()) === 0);
+      expect(await diffFromClean(SECRET_BOX)).toBeGreaterThan(20);
+      await ev(`(__key("z", { ctrlKey: true }), true)`);
+      await until("undone and filled", async () => (await veils()) === 0);
+      expect(await offPatch()).toBe(0);
+
+      // Replace text: a frame over HELLO; its old text is read, its area erased, the box opens with the guesses in the toolbar.
+      await ev(`(__key("Escape"), __key("i"), true)`);
+      await ev(`(__drag(36, 42, 132, 70), true)`);
+      await until("the text box", async () => ev<boolean>(`!document.getElementById("ie-textpop").hidden`));
+      report.retext = await ev(`({ placeholder: document.getElementById("ie-text-in").placeholder, keys: document.getElementById("ie-text-keys").textContent, font: document.querySelector(".ie-toolbar .ie-font").value, keep: document.querySelector(".ie-toolbar .ie-keep").value, size: document.querySelector(".ie-toolbar .ie-dv[data-prop=size]").value, textwrap: !document.querySelector(".ie-toolbar .ie-textwrap").hidden, msg: __msg() })`);
+      expect(report.retext).toMatchObject({ placeholder: "Type the new text", keys: "Enter places it · Esc cancels", font: "interface", keep: "left", textwrap: true });
+      expect((report.retext as { msg: string }).msg).toMatch(/– Type the new text\. Size, colour and weight are guessed from the old text: change them in the toolbar if they look wrong\.$/);
+      await ev(`(__type("TILE"), true)`);
+      await until("placed and filled", async () => (await veils()) === 0 && /Text replaced\./.test(await msg()));
+      expect(await msg()).toMatch(/– Text replaced\. Double-click it to change the words; drag it to move it\.$/);
+
+      // Save: the dialog says what cannot come back and that the file notes it; the saved file carries the note,
+      // and in it nothing of the secret is left: the erased box is the clean picture's.
+      await ev(`(document.getElementById("ie-save").click(), true)`);
+      report.dialog = await ev(`({ caution: document.getElementById("ie-dialog-caution").hidden ? null : document.getElementById("ie-dialog-caution").textContent, note: document.getElementById("ie-dialog-note").hidden ? null : document.getElementById("ie-dialog-note").textContent, other: document.getElementById("ie-dialog-new").hidden })`);
+      expect(report.dialog).toEqual({ caution: "What you erased or replaced cannot be brought back once saved.", note: "The saved file notes that it was touched up.", other: false });
+      await ev(`(document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let saved = "";
+      for (let i = 0; i < 300; i++) {
+        saved = await msg();
+        if (/The image is replaced\.|Nothing was|nothing was/.test(saved)) break;
+        await wait(100);
+      }
+      expect(saved).toMatch(/– The image is replaced\.$/);
+      const png = (await send(deps, "GET", `/i/${link}.png`)).bytes;
+      writeFileSync(join(OUT, `touched-${BROWSER}.png`), png);
+      expect(noteOf(png)).toBe(TOUCH_NOTE);
+      const pic = decodePng(png);
+      let off = 0;
+      for (let y = 0; y < want.h; y++) for (let x = 0; x < want.w * 4; x++) if (pic.rgba[((want.y + y) * TW + want.x) * 4 + x] !== want.data[y * want.w * 4 + x]) off++;
+      report.savedOffPatch = off;
+      expect(off).toBe(0);
+      // The old word is gone from where it was and new text is there (dark pixels in the line, not HELLO's).
+      let changed = 0;
+      for (let y = 46; y < 66; y++) for (let x = 38; x < 130; x++) if (Math.abs(pic.rgba[(y * TW + x) * 4] - clean.data[(y * TW + x) * 4]) > 60) changed++;
+      report.textChanged = changed;
+      expect(changed).toBeGreaterThan(40);
+
+      // A JPEG: erase again, save as JPEG; the note is a comment segment, and the browser decodes the file to the
+      // same pixels with or without it (its picture data is untouched).
+      await ev(`(__key("x"), __drag(300, 150, 360, 170), true)`);
+      await until("filled again", async () => (await veils()) === 0 && /Erased\./.test(await msg()));
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      for (let i = 0; i < 300; i++) {
+        saved = await msg();
+        if (/The image is replaced\.|Nothing was|nothing was/.test(saved)) break;
+        await wait(100);
+      }
+      expect(saved).toMatch(/– The image is replaced\.$/);
+      const jpg = (await send(deps, "GET", `/i/${link}.jpg`)).bytes;
+      expect(noteOf(jpg)).toBe(TOUCH_NOTE);
+      expect(jpegSize(jpg)).toEqual({ width: TW, height: TH });
+      // The file without its comment segment.
+      let at = 2;
+      while (jpg[at + 1] !== 0xfe) at += 2 + ((jpg[at + 2] << 8) | jpg[at + 3]);
+      const bare = Buffer.concat([Buffer.from(jpg.subarray(0, at)), Buffer.from(jpg.subarray(at + 2 + ((jpg[at + 2] << 8) | jpg[at + 3])))]);
+      const decode = (b: Uint8Array) => `(async () => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob("${Buffer.from(b).toString("base64")}"), (c) => c.charCodeAt(0))], { type: "image/jpeg" })); const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext("2d"); x.drawImage(bm, 0, 0); const d = x.getImageData(0, 0, bm.width, bm.height).data; let h = 0; for (let i = 0; i < d.length; i++) h = (h * 31 + d[i]) | 0; return h; })()`;
+      const [withNoteHash, bareHash] = [await ev<number>(decode(jpg)), await ev<number>(decode(bare))];
+      expect(withNoteHash).toBe(bareHash);
+      // And no policy was broken on the way, the worker's start included.
+      report.violations = await ev(`window.__violations`);
+      expect(report.violations).toEqual([]);
+    } finally {
+      writeFileSync(join(OUT, `report-touch-${BROWSER}.json`), JSON.stringify(report, null, 2));
+      await page.close();
+      server.close();
+    }
+  }, 300_000);
+
+  it("touches up at the engine's cap (Plan 21): the page keeps drawing while the worker fills, and Save waits for the fill", async () => {
+    mkdirSync(OUT, { recursive: true });
+    const report: Record<string, unknown> = { browser: BROWSER };
+    const { deps } = await makeDeps();
+    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const site = `http://localhost:${port}`;
+    deps.config = { ...deps.config, siteHost: `localhost:${port}` };
+    const app = createApp(deps);
+    const page = await launch(BROWSER!);
+    const S = 1000;
+    try {
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), "a headless test browser", null);
+      // A checkerboard of two colours of equal brightness with two lines crossing it: the engine's slowest known case (SPEC.md 10).
+      const raw = Buffer.alloc((S * 3 + 1) * S);
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) raw.set(y === 500 ? [200, 30, 30] : x === 500 ? [30, 30, 200] : (x + y) % 2 === 0 ? [120, 120, 120] : [100, 133, 110], y * (S * 3 + 1) + 1 + x * 3);
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(S, 0);
+      ihdr.writeUInt32BE(S, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const file = new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+      const created = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: file.length, width: S, height: S, title: "Cap" }), headers: { "content-type": "application/json" } });
+      expect(created.status, created.text).toBe(201);
+      const id = created.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      const link = (await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token })).json.link_id as string;
+      await page.setCookie(SESSION_COOKIE, made!.secret, site);
+      if (page.setViewport !== undefined) await page.setViewport(1440, 900);
+      await page.navigate(`${site}/images/${id}/edit`);
+      const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
+      for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+      expect(await ready()).toBe(true);
+      await page.evaluate(PAGE_TOOLS);
+      const ev = <T,>(s: string) => page.evaluate<T>(s);
+      // Frames drawn while the fill is made: none could be if the engine ran on the page's own thread.
+      await ev(`(window.__frames = 0, window.__count = () => { window.__frames++; requestAnimationFrame(window.__count); }, requestAnimationFrame(window.__count), true)`);
+      const t0 = Date.now();
+      await ev(`(__key("x"), __drag(6, 6, 994, 994), window.__frames = 0, true)`);
+      // Save at once, the fill still being made: the save waits for it.
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let saved = "";
+      for (let i = 0; i < 1200; i++) {
+        saved = await ev<string>(`__msg()`);
+        if (/The image is replaced\.|Nothing was|nothing was/.test(saved)) break;
+        await wait(100);
+      }
+      report.ms = Date.now() - t0;
+      report.frames = await ev(`window.__frames`);
+      expect(saved).toMatch(/– The image is replaced\.$/);
+      expect(report.frames as number).toBeGreaterThan(10);
+      const pic = decodePng((await send(deps, "GET", `/i/${link}.png`)).bytes);
+      expect(noteOf((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(TOUCH_NOTE);
+      // The box was erased: the checkerboard and the lines' crossing are gone inside it, not saved as they were.
+      let same = 0;
+      for (let y = 300; y < 700; y += 7) for (let x = 300; x < 700; x += 7) if (pic.rgba[(y * S + x) * 4 + 1] === ((x + y) % 2 === 0 ? 120 : 133)) same++;
+      report.unchangedSamples = same;
+      expect(same).toBeLessThan(200);
+    } finally {
+      writeFileSync(join(OUT, `report-touch-cap-${BROWSER}.json`), JSON.stringify(report, null, 2));
+      await page.close();
+      server.close();
     }
   }, 300_000);
 });

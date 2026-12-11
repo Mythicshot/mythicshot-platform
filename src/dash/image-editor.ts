@@ -4,7 +4,9 @@
 // Properties panel and the status bar) under a slim web bar ("← Images", the image's name, Save).
 // This slice: Select, Rectangle, Arrow, Text, Step and Obfuscate, with colour, fill, width, text
 // size and shadow, undo and redo, and Save, which flattens the picture in the browser and replaces
-// the image's file so its link stays the same (or saves it as a new image).
+// the image's file so its link stays the same (or saves it as a new image). Plan 21 adds the group
+// "Touch up" last in the rail: Erase and Replace text, with their controls in the toolbar and the
+// Properties panel, and the save dialog's touch-up lines, as the mockup approved on 3 December 2026.
 //
 // Like the clip editor (src/dash/clip.ts) it is a dashboard page (src/dash/shell.ts) whose document
 // is fixed text, the same for every item id of the right shape and for everyone on a site, made with
@@ -81,7 +83,7 @@ export const IMAGE_WORDS = {
   actual: "Actual size (100%)",
   dialogTitle: "Save this image?",
   dialogText: "Your browser makes the new picture and replaces the image. The link stays the same.",
-  dialogCaution: "What you hid cannot be brought back once saved.",
+  dialogCaution: TEXT.cautionHid,
   saveNew: "Save as a new image",
   // NEW, after review: beside the caution when something is hidden, for the other choice.
   dialogNew: "Save as a new image leaves the original as it is, at its link.",
@@ -102,6 +104,25 @@ export const IMAGE_WORDS = {
   images: "Images",
   // NEW, for the owner's yes: the lock line of a workspace without a paid plan, as the tour and clip editors'.
   locked: "Editing images in the browser comes with a paid plan.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): the touch-up tools' controls (new-wording.md).
+  fillAs: "Fill the gap by",
+  fillAsTip: "Fill the gap by: following lines and edges that cross it, or a smooth blend only",
+  followLines: "Follow lines",
+  smoothOnly: "Smooth only",
+  typeface: "Typeface",
+  typefaceTip: "Typeface. The old one cannot be known for sure: pick the closest.",
+  faceInterface: "Interface",
+  faceSerif: "Serif",
+  faceMono: "Monospace",
+  bold: "Bold",
+  boldMark: "B",
+  keep: "Keep in place",
+  keepTip: "Which side of the old text the new text keeps",
+  keepLeft: "Keep left edge",
+  keepCentre: "Keep centre",
+  keepRight: "Keep right edge",
+  // Approved wording (Alex, mockup of 3 Dec 2026): the save dialog's note under the caution (decision 6).
+  dialogTouched: "The saved file notes that it was touched up.",
 } as const;
 
 const w = (s: string) => escapeHtml(s);
@@ -135,7 +156,7 @@ function railButton(id: ToolId, key: string, live: boolean): string {
 }
 
 function rail(): string {
-  const heading = { draw: TEXT.groupDraw, shapes: TEXT.groupShapes, more: TEXT.groupMore } as const;
+  const heading = { draw: TEXT.groupDraw, shapes: TEXT.groupShapes, more: TEXT.groupMore, touch: TEXT.groupTouch } as const;
   return RAIL.map((g) => {
     let rows = "";
     for (let i = 0; i < g.tools.length; i += 2) rows += `<div class="ie-rrow">${g.tools.slice(i, i + 2).map((t) => railButton(t.id, t.key, t.makes !== null)).join("")}</div>`;
@@ -149,6 +170,11 @@ const dragValue = (prop: "width" | "size", min: number, max: number, speed: numb
   `<input class="ie-dv" data-prop="${prop}" data-min="${min}" data-max="${max}" data-speed="${speed}" data-suffix="${w(suffix)}" aria-label="${w(label)}" title="${w(label)}" aria-description="${w(suffix.trim() + TEXT.dragValue)}" readonly>`;
 const hideSelect = (cls: string) => `<select class="ie-hide ${cls}" aria-label="${w(W.hideAs)}" title="${w(W.hideAs)}"><option value="pixelate">${w(W.pixelate)}</option><option value="blur">${w(W.blur)}</option></select>`;
 const later = (label: string) => `<button type="button" class="ie-btn ie-later" aria-disabled="true" tabindex="-1" title="${w(TEXT.later)}">${w(label)}</button>`;
+/** The touch-up tools' choices (Plan 21): the way of filling the gap, the typeface, the edge kept. `tip` only in the toolbar, as the mockup's. */
+const options = (pairs: readonly (readonly [string, string])[]) => pairs.map(([v, label]) => `<option value="${v}">${w(label)}</option>`).join("");
+const fillAsSelect = (tip: boolean) => `<select class="ie-fillas" aria-label="${w(W.fillAs)}"${tip ? ` title="${w(W.fillAsTip)}"` : ""}>${options([["lines", W.followLines], ["smooth", W.smoothOnly]])}</select>`;
+const fontSelect = (tip: boolean) => `<select class="ie-font" aria-label="${w(W.typeface)}"${tip ? ` title="${w(W.typefaceTip)}"` : ""}>${options([["interface", W.faceInterface], ["serif", W.faceSerif], ["mono", W.faceMono]])}</select>`;
+const keepSelect = (tip: boolean) => `<select class="ie-keep" aria-label="${w(W.keep)}"${tip ? ` title="${w(W.keepTip)}"` : ""}>${options([["left", W.keepLeft], ["centre", W.keepCentre], ["right", W.keepRight]])}</select>`;
 
 /** The page's body: fixed text only, and the two size limits of this site. The script fills the image's name and every line through textContent. */
 function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): string {
@@ -178,6 +204,8 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
             ${dragValue("size", 10, 96, 0.3, TEXT.pt, W.sizeTip)}
             ${ib("shadow", W.shadow, { cls: "ie-c-shadow", pressed: true })}
             ${hideSelect("ie-hidewrap")}
+            <span class="ie-tu ie-fillwrap" hidden><span class="ie-sep"></span>${fillAsSelect(true)}</span>
+            <span class="ie-tu ie-textwrap" hidden><span class="ie-sep"></span>${fontSelect(true)}<button type="button" class="ie-tog ie-c-bold" aria-pressed="false" aria-label="${w(W.bold)}" title="${w(W.bold)}">${w(W.boldMark)}</button>${keepSelect(true)}</span>
             <span class="ie-sep ie-selonly"></span>
             ${ib("edittext", W.editText, { act: "edittext", id: "ie-edit-text" })}${ib("front", W.front, { act: "front", cls: "ie-selonly" })}${ib("del", W.deleteTip, { act: "delete", cls: "ie-selonly", keys: "Delete" })}
           </span>
@@ -194,7 +222,7 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
               <div class="ie-cropbar" id="ie-cropbar" hidden><button type="button" class="ie-btn ie-small" id="ie-crop-apply" aria-keyshortcuts="Enter">${w(W.cropApply)}</button><button type="button" class="ie-btn ie-small" id="ie-crop-cancel" aria-keyshortcuts="Escape">${w(W.cropCancel)}</button></div>
               <div class="ie-textpop" id="ie-textpop" hidden>
                 <textarea id="ie-text-in" rows="2" placeholder="${w(W.typeHint)}" aria-label="${w(W.text)}"></textarea>
-                <div class="ie-hint"><span>${w(W.textKeys)}</span><button type="button" class="ie-btn ie-small" id="ie-text-done">${w(W.done)}</button></div>
+                <div class="ie-hint"><span id="ie-text-keys">${w(W.textKeys)}</span><button type="button" class="ie-btn ie-small" id="ie-text-done">${w(W.done)}</button></div>
               </div>
             </div>
           </div>
@@ -208,6 +236,10 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
           <div class="ie-prow"><span class="ie-lbl">${w(W.size)}</span>${dragValue("size", 10, 96, 0.3, TEXT.pt, W.sizeTip)}</div>
           <div class="ie-prow"><label><input type="checkbox" class="ie-c-shadow"> ${w(W.shadow)}</label></div>
           <div class="ie-prow ie-hidewrap"><span class="ie-lbl">${w(W.hideAs)}</span>${hideSelect("")}</div>
+          <div class="ie-prow ie-fillwrap" hidden><span class="ie-lbl">${w(W.fillAs)}</span>${fillAsSelect(false)}</div>
+          <div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.typeface)}</span>${fontSelect(false)}</div>
+          <div class="ie-prow ie-textwrap" hidden><label><input type="checkbox" class="ie-c-bold"> ${w(W.bold)}</label></div>
+          <div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.keep)}</span>${keepSelect(false)}</div>
           <h3>${w(W.pictureHeading)}</h3>
           <p class="ie-muted" id="ie-panel-size"></p>
           <span class="ie-lbl" title="${w(W.effectsTip)}">${w(W.resize)}</span>
@@ -238,7 +270,8 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
         <span class="ie-fmt-radios" role="radiogroup" aria-labelledby="ie-fmt-label"><label><input type="radio" name="ie-fmt" value="png"> ${w(W.png)}</label><label><input type="radio" name="ie-fmt" value="jpg"> ${w(W.jpeg)}</label></span>
         <span class="ie-q" id="ie-q"><input type="range" id="ie-quality" min="${QUALITY.min}" max="${QUALITY.max}" step="1" value="${QUALITY.start}" aria-label="${w(W.quality)}"><output id="ie-quality-out" for="ie-quality"></output><span class="ie-lbl" aria-hidden="true">${w(W.quality)}</span></span>
       </div>
-      <p class="ie-caution" id="ie-dialog-caution"><span class="ie-cic">${icon("warning")}</span>${w(W.dialogCaution)}</p>
+      <p class="ie-caution" id="ie-dialog-caution"><span class="ie-cic">${icon("warning")}</span><span id="ie-dialog-caution-text">${w(W.dialogCaution)}</span></p>
+      <p class="ie-muted" id="ie-dialog-note" hidden>${w(W.dialogTouched)}</p>
       <p id="ie-dialog-new">${w(W.dialogNew)}</p>
       <p id="ie-dialog-download">${w(W.dialogDownload)}</p>
       <div class="ie-dlgrow">
@@ -267,9 +300,12 @@ export function imageEditorHtml(limits: { maxBytes: number; restrictedMaxBytes: 
 /**
  * The image editor's policy: as tight as the clip editor's (clipCsp), with the app's origin from the
  * configuration only, and exactly what the page needs: its script and stylesheet by their hashed
- * addresses, and the annotation font by its own beside the dashboard's fonts. No worker, no media, no
- * blob: or data: address (the picture is decoded from the bytes the page read, never given to an
- * element by an address), requests only to the API. Never unsafe-inline or unsafe-eval, no other
+ * addresses, and the annotation font by its own beside the dashboard's fonts. No worker-src, no media,
+ * no blob: or data: address (the picture is decoded from the bytes the page read, never given to an
+ * element by an address), requests only to the API. The touch-up engine's worker (Plan 21) is the
+ * editor's own script started again as a worker from its own address: a worker's address is checked
+ * against script-src when there is no worker-src (or child-src), and script-src already names that
+ * file, so nothing here was added or widened for it. Never unsafe-inline or unsafe-eval, no other
  * origin, no frame, no form. The save dialog's "Download image" needs nothing more: it clicks a link
  * with the download attribute to an object URL of the page's own bytes, which is no fetch, frame or
  * element load, so no directive here governs it and none was widened for it.

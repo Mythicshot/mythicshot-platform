@@ -1,0 +1,272 @@
+// What a touch-up leaves in the saved picture (Plan 21), with the real engine and the editor's own
+// renderer (src/draw/render.ts) on a canvas stand-in that keeps pixels: nothing of what was inside an
+// erased box survives (two pictures that differ only inside it flatten to the same pixels) after the
+// erase is made, moved, resized, undone and redone, and after a crop; two touch-ups that would read
+// each other's boxes leak neither; an erase beside an Obfuscate area reads that area only as the
+// Obfuscate tool shows it; a touch-up is part of the picture, under every annotation and always
+// under the hiding, whatever the order; and a crop cuts the same pixels as flattening first.
+import { describe, expect, it } from "vitest";
+import { History } from "../src/draw/history.ts";
+import { cropBy, defaultStyle, moved, movedWithin, resized, settled, type Crop, type Item } from "../src/draw/model.ts";
+import { hideArea } from "../src/draw/pixels.ts";
+import { ShadowCache, renderPicture, type RenderEnv } from "../src/draw/render.ts";
+import { Fills, answer, planFills, type FillRequest, type Rect, type View } from "../src/image/touch.ts";
+import { blank, noise, rect, type Pic } from "./touch-pictures.ts";
+
+const style = defaultStyle();
+const env: RenderEnv = { surface: () => { throw new Error("no layer is needed"); }, widthOf: (s) => s.length * 10 };
+
+/** A canvas stand-in of W x H that keeps pixels: the picture drawn 1:1 from its crop, pixels put back exactly, every other call recorded. */
+function pixelCtx(W: number, H: number) {
+  const px = new Uint8ClampedArray(W * H * 4);
+  const calls: string[] = [];
+  const put = (data: Uint8ClampedArray, iw: number, x: number, y: number, dx: number, dy: number, dw: number, dh: number) => {
+    for (let r = dy; r < dy + dh; r++) {
+      for (let c = dx; c < dx + dw; c++) {
+        const X = x + c, Y = y + r;
+        if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        px.set(data.subarray((r * iw + c) * 4, (r * iw + c) * 4 + 4), (Y * W + X) * 4);
+      }
+    }
+  };
+  const record = (name: string) => () => void calls.push(name);
+  const ctx = {
+    globalAlpha: 1, globalCompositeOperation: "source-over", lineWidth: 1, lineCap: "", lineJoin: "", strokeStyle: "", fillStyle: "", font: "", textBaseline: "", textAlign: "",
+    setTransform() {},
+    clearRect() { px.fill(0); },
+    drawImage(src: Pic, sx: number, sy: number, sw: number, sh: number) {
+      calls.push("picture");
+      for (let r = 0; r < sh; r++) px.set(src.data.subarray(((sy + r) * src.width + sx) * 4, ((sy + r) * src.width + sx + sw) * 4), r * W * 4);
+    },
+    getImageData(x: number, y: number, w: number, h: number) {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let r = 0; r < h; r++) data.set(px.subarray(((y + r) * W + x) * 4, ((y + r) * W + x + w) * 4), r * w * 4);
+      return { data, width: w, height: h };
+    },
+    putImageData(img: { data: Uint8ClampedArray; width: number; height: number }, x: number, y: number, dx = 0, dy = 0, dw = img.width, dh = img.height) {
+      calls.push("put");
+      put(img.data, img.width, x, y, dx, dy, dw, dh);
+    },
+    beginPath: record("path"), moveTo() {}, lineTo() {}, closePath() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {}, setLineDash() {},
+    stroke: record("stroke"), fill: record("fill"), fillRect: record("fillRect"), fillText: record("text"),
+  };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, px, calls };
+}
+
+/** An editor's picture state on one loaded picture: its items and crop, its fills (the real engine, answered at once), flattened as Save flattens. */
+function editor(original: Pic) {
+  let crop: Crop = { x: 0, y: 0, w: original.width, h: original.height };
+  let items: Item[] = [];
+  const queue: FillRequest[] = [];
+  const read = (r: Rect) => {
+    const out = new Uint8ClampedArray(r.w * r.h * 4);
+    for (let y = 0; y < r.h; y++) out.set(original.data.subarray(((r.y + y) * original.width + r.x) * 4, ((r.y + y) * original.width + r.x + r.w) * 4), y * r.w * 4);
+    return out;
+  };
+  const fills = new Fills({ post: (r) => queue.push(r), read, image: (data, width, height) => ({ data, width, height }), changed: () => {} });
+  const view = (): View => ({ crop, W: crop.w, H: crop.h, picture: { w: original.width, h: original.height }, generation: 1 });
+  const set = (next: Item[], c: Crop = crop) => {
+    items = next;
+    crop = c;
+    const plan = planFills(items, view());
+    expect(plan.refused.size, "nothing refused").toBe(0);
+    fills.plan(plan);
+    while (queue.length > 0) fills.answer(answer(queue.shift()!));
+  };
+  const flatten = async () => {
+    await fills.idle();
+    expect(fills.failed()).toBe(false);
+    const out = pixelCtx(crop.w, crop.h);
+    renderPicture(out.ctx, original as unknown as CanvasImageSource, crop.w, crop.h, items, env, new ShadowCache(), null, crop, fills.puts(crop));
+    return out;
+  };
+  return { set, flatten, puts: () => fills.puts(crop), get items() { return items; }, get crop() { return crop; } };
+}
+
+/** A screenshot-like picture: a plain card on a ground, rows with lines, and "words" (dark blocks). */
+function screenshot(): Pic {
+  const p = blank(180, 120, [244, 245, 248, 255]);
+  rect(p, 10, 10, 160, 100, [255, 255, 255, 255]);
+  for (let y = 28; y < 110; y += 16) rect(p, 10, y, 160, 1, [210, 214, 220, 255]);
+  rect(p, 90, 10, 1, 100, [225, 225, 230, 255]);
+  for (const [x, y, w] of [[16, 15, 30], [16, 33, 50], [96, 33, 40], [16, 49, 22], [96, 65, 60], [16, 81, 44]]) rect(p, x, y, w, 7, [40, 48, 60, 255]);
+  return p;
+}
+
+/** The picture with every pixel inside `boxes` (picture pixels) replaced by noise: what must not survive. */
+function secretIn(p: Pic, boxes: Rect[], seed: number): Pic {
+  const out = { ...p, data: new Uint8ClampedArray(p.data) };
+  const n = blank(p.width, p.height, [0, 0, 0, 255]);
+  noise(n, seed, [128, 128, 128, 255], 127);
+  for (const b of boxes) {
+    for (let y = Math.max(0, b.y); y < Math.min(p.height, b.y + b.h); y++) {
+      for (let x = Math.max(0, b.x); x < Math.min(p.width, b.x + b.w); x++) out.data.set(n.data.subarray((y * p.width + x) * 4, (y * p.width + x) * 4 + 4), (y * p.width + x) * 4);
+    }
+  }
+  return out;
+}
+
+const erasing = (id: number, x: number, y: number, w: number, h: number, mode: "lines" | "smooth" = "lines"): Item => ({ id, kind: "erase", x, y, w, h, mode, style });
+
+/** Runs the same edits on two pictures that differ only inside `secret` and answers both flattened results. */
+async function both(secret: (final: Item[], crop: Crop) => Rect[], edits: (ed: ReturnType<typeof editor>) => void): Promise<[Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray]> {
+  // First on the plain picture, to learn where the boxes end up; then on two pictures with different secrets there.
+  const plain = editor(screenshot());
+  edits(plain);
+  const boxes = secret(plain.items, plain.crop);
+  const a = editor(secretIn(screenshot(), boxes, 1));
+  const b = editor(secretIn(screenshot(), boxes, 2));
+  edits(a);
+  edits(b);
+  return [(await a.flatten()).px, (await b.flatten()).px, (await plain.flatten()).px];
+}
+
+/** An erase's box in the loaded picture's pixels. */
+const boxOf = (it: Item, crop: Crop): Rect => {
+  const e = it as { x: number; y: number; w: number; h: number };
+  return { x: e.x + crop.x, y: e.y + crop.y, w: e.w, h: e.h };
+};
+
+const same = (a: Uint8ClampedArray, b: Uint8ClampedArray) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+describe("nothing of an erased box survives", () => {
+  it("made: the saved pixels are the same whatever was inside the box", async () => {
+    const [a, b, plain] = await both((items, crop) => [boxOf(items[0], crop)], (ed) => ed.set([erasing(1, 14, 31, 54, 10)]));
+    expect(same(a, b)).toBe(true);
+    // And as if neither secret was ever there: the same as erasing the plain picture.
+    expect(same(a, plain)).toBe(true);
+  });
+
+  it("moved, resized, undone and redone", async () => {
+    const steps = (ed: ReturnType<typeof editor>) => {
+      const history = new History<Item[]>();
+      ed.set([erasing(1, 14, 31, 54, 10)]);
+      history.record(ed.items);
+      ed.set([movedWithin(ed.items[0], 81.6, 33.2, 180, 120, () => 0)]);
+      history.record(ed.items);
+      ed.set([settled(resized(ed.items[0], 4, { x: 160.4, y: 75.3 }))]);
+      ed.set(history.undo(ed.items)!);
+      ed.set(history.redo(ed.items)!);
+      history.record(ed.items);
+      ed.set([settled(resized(ed.items[0], 4, { x: 170, y: 78 }))]);
+      // The undo history holds the objects alone: no pixels of the picture, of a patch or of a box.
+      const kept = JSON.stringify(history);
+      expect(kept).not.toMatch(/"data"|\[(?:\d+,){64}/);
+      expect(kept.length).toBeLessThan(2_000);
+    };
+    const [a, b] = await both((items, crop) => [boxOf(items[0], crop)], steps);
+    expect(same(a, b)).toBe(true);
+    // Undo back to the first box: the same holds there.
+    const back = (ed: ReturnType<typeof editor>) => {
+      const history = new History<Item[]>();
+      ed.set([erasing(1, 14, 31, 54, 10)]);
+      history.record(ed.items);
+      ed.set([moved(ed.items[0], 80, 30)]);
+      ed.set(history.undo(ed.items)!);
+    };
+    const [c, d] = await both((items, crop) => [boxOf(items[0], crop)], back);
+    expect(same(c, d)).toBe(true);
+  });
+
+  it("after a crop", async () => {
+    const steps = (ed: ReturnType<typeof editor>) => {
+      ed.set([erasing(1, 94, 63, 64, 11)]);
+      const cut = cropBy(ed.crop, { x: 40.4, y: 20.2, w: 130, h: 90 }, 180, 120)!;
+      ed.set(ed.items.map((i) => moved(i, cut.dx, cut.dy)), cut.crop);
+    };
+    const [a, b] = await both((items, crop) => [boxOf(items[0], crop)], steps);
+    expect(same(a, b)).toBe(true);
+  });
+
+  it("two touch-ups that would read each other's boxes: neither box's content survives, in either order", async () => {
+    for (const order of [0, 1]) {
+      const pair = [erasing(1, 14, 31, 54, 10), erasing(2, 70, 31, 30, 10, "smooth")];
+      const [a, b] = await both((items, crop) => items.map((i) => boxOf(i, crop)), (ed) => ed.set(order === 0 ? pair : [pair[1], pair[0]]));
+      expect(same(a, b), `order ${order}`).toBe(true);
+    }
+    // A Replace text's erased area beside an erase, too.
+    const r = { id: 3, kind: "retext", area: { x: 72, y: 31, w: 40, h: 10 }, mode: "lines", text: "", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: 74, right: 110, baseline: 40, cap: 7, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: 74, y: 40 }, ink: { x: 74, y: 33, w: 4, h: 8 }, style } as Item;
+    const [c, d] = await both(() => [{ x: 14, y: 31, w: 54, h: 10 }, { x: 72, y: 31, w: 40, h: 10 }], (ed) => ed.set([erasing(1, 14, 31, 54, 10), r]));
+    expect(same(c, d)).toBe(true);
+  });
+});
+
+describe("an erase and the hiding", () => {
+  /** A picture with a secret in an area, and the same picture with that area as Obfuscate shows it (pixelated): the same once hidden. */
+  function hiddenPair(area: Rect): [Pic, Pic] {
+    const a = secretIn(screenshot(), [area], 5);
+    const b = { ...a, data: new Uint8ClampedArray(a.data) };
+    const part = new Uint8ClampedArray(area.w * area.h * 4);
+    for (let y = 0; y < area.h; y++) part.set(a.data.subarray(((area.y + y) * a.width + area.x) * 4, ((area.y + y) * a.width + area.x + area.w) * 4), y * area.w * 4);
+    hideArea(part, area.w, area.h, "pixelate", a.width, a.height);
+    for (let y = 0; y < area.h; y++) b.data.set(part.subarray(y * area.w * 4, (y + 1) * area.w * 4), ((area.y + y) * a.width + area.x) * 4);
+    return [a, b];
+  }
+
+  it("an erase beside or over an Obfuscate area reads it only as hidden: nothing hidden shows through", async () => {
+    const area = { x: 60, y: 28, w: 48, h: 32 };
+    const [a, b] = hiddenPair(area);
+    const obf: Item = { id: 1, kind: "obfuscate", ...area, mode: "pixelate", style };
+    for (const box of [erasing(2, 30, 40, 28, 12), erasing(2, 80, 40, 50, 12)]) {
+      for (const items of [[obf, box], [box, obf]]) {
+        const ea = editor(a);
+        const eb = editor(b);
+        ea.set(items);
+        eb.set(items);
+        expect(same((await ea.flatten()).px, (await eb.flatten()).px), JSON.stringify(box)).toBe(true);
+      }
+    }
+  });
+
+  it("the hiding hides what the touch-ups made under it, over or under it in the list alike", async () => {
+    const p = screenshot();
+    const obf: Item = { id: 1, kind: "obfuscate", x: 40, y: 20, w: 60, h: 40, mode: "blur", style };
+    const e = erasing(2, 14, 31, 54, 10);
+    const over = editor(p);
+    over.set([e, obf]);
+    const under = editor(p);
+    under.set([obf, e]);
+    const o = (await over.flatten()).px;
+    expect(same(o, (await under.flatten()).px)).toBe(true);
+    // The hidden area: the plain picture hidden, the patch put in, all of it hidden again.
+    const part = new Uint8ClampedArray(60 * 40 * 4);
+    for (let y = 0; y < 40; y++) part.set(p.data.subarray(((20 + y) * 180 + 40) * 4, ((20 + y) * 180 + 100) * 4), y * 60 * 4);
+    hideArea(part, 60, 40, "blur", 180, 120);
+    const [q] = over.puts() as unknown as { image: { data: Uint8ClampedArray; width: number }; x: number; y: number; dx: number; dy: number; dw: number; dh: number }[];
+    for (let y = q.y + q.dy; y < q.y + q.dy + q.dh; y++) {
+      for (let x = q.x + q.dx; x < q.x + q.dx + q.dw; x++) {
+        if (x < 40 || x >= 100 || y < 20 || y >= 60) continue;
+        part.set(q.image.data.subarray(((y - q.y) * q.image.width + (x - q.x)) * 4, ((y - q.y) * q.image.width + (x - q.x)) * 4 + 4), ((y - 20) * 60 + (x - 40)) * 4);
+      }
+    }
+    hideArea(part, 60, 40, "blur", 180, 120);
+    for (let y = 0; y < 40; y++) expect(Array.from(o.subarray(((20 + y) * 180 + 40) * 4, ((20 + y) * 180 + 100) * 4)), `row ${y}`).toEqual(Array.from(part.subarray(y * 60 * 4, (y + 1) * 60 * 4)));
+  });
+});
+
+describe("a touch-up is part of the picture", () => {
+  it("is put before every annotation, so an arrow drawn across it (before or after it in the list) stays an arrow", async () => {
+    const arrow: Item = { id: 1, kind: "arrow", x1: 5, y1: 5, x2: 90, y2: 60, style: { ...style, shadow: false } };
+    for (const items of [[arrow, erasing(2, 14, 31, 54, 10)], [erasing(2, 14, 31, 54, 10), arrow]]) {
+      const ed = editor(screenshot());
+      ed.set(items);
+      const { calls } = await ed.flatten();
+      expect(calls.indexOf("put")).toBeGreaterThan(calls.indexOf("picture"));
+      expect(calls.indexOf("put")).toBeLessThan(calls.indexOf("stroke"));
+    }
+  });
+
+  it("a crop cuts the same pixels as flattening first and cutting after", async () => {
+    const items = [erasing(1, 14, 31, 54, 10), erasing(2, 96, 63, 60, 11, "smooth"), { id: 3, kind: "obfuscate", x: 120, y: 80, w: 30, h: 20, mode: "pixelate", style } as Item];
+    const whole = editor(screenshot());
+    whole.set(items);
+    const full = (await whole.flatten()).px;
+    const cut = cropBy(whole.crop, { x: 9, y: 7, w: 160, h: 105 }, 180, 120)!;
+    const cropped = editor(screenshot());
+    cropped.set(items);
+    cropped.set(items.map((i) => moved(i, cut.dx, cut.dy)), cut.crop);
+    const part = (await cropped.flatten()).px;
+    const c = cut.crop;
+    for (let y = 0; y < c.h; y++) expect(same(part.subarray(y * c.w * 4, (y + 1) * c.w * 4), full.subarray(((c.y + y) * 180 + c.x) * 4, ((c.y + y) * 180 + c.x + c.w) * 4)), `row ${y}`).toBe(true);
+  });
+});

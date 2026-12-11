@@ -74,6 +74,8 @@ describe("every tool of the desktop but Picture, each in one place", () => {
       highlight: ["box", "highlight"],
       obfuscate: ["box", "obfuscate"],
       crop: ["crop", null],
+      erase: ["box", "erase"],
+      retext: ["read", "retext"],
     });
     // The mockup shapes: a white outline over red at alpha 110, no shadow; every other tool the desktop's red, no fill, 3 px, 20, shadow on.
     const styles = startStyles();

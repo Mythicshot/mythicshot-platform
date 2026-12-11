@@ -3,15 +3,18 @@
 // picture, an item or anything of an image), read back only when every value is one the editor can
 // take, and the page works the same without it (storage refused, full or cleared). Tested on its own
 // (test/image-remember.test.ts).
-import { SIZE_RANGE, WIDTH_RANGE, type HideAs, type Style } from "../draw/model.ts";
+import { SIZE_RANGE, WIDTH_RANGE, type FillMode, type HideAs, type Keep, type Style } from "../draw/model.ts";
 
 export const STYLES_KEY = "image-editor:styles:v1";
 
 /** The part of the browser's storage used: get and set a string. */
 export type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void };
 
-/** What is kept: each styled tool's whole style, and the way Obfuscate hides. */
-export type Remembered = { styles: Record<string, Style>; hide: HideAs };
+/**
+ * What is kept: each styled tool's whole style, the way Obfuscate hides, and (Plan 21) the way Erase and
+ * Replace text fill their gap and which edge of the old text new text keeps (decision 7: remembered).
+ */
+export type Remembered = { styles: Record<string, Style>; hide: HideAs; fill: FillMode; keep: Keep };
 
 const COLOUR = /^#[0-9a-f]{8}$/i;
 
@@ -39,7 +42,7 @@ function styleFrom(v: unknown): Style | null {
  * every value of it is valid, so a damaged or foreign entry leaves that tool as it starts.
  */
 export function recall(store: Store | null, start: Record<string, Style>, hide: HideAs): Remembered {
-  const out: Remembered = { styles: Object.fromEntries(Object.entries(start).map(([k, s]) => [k, { ...s }])), hide };
+  const out: Remembered = { styles: Object.fromEntries(Object.entries(start).map(([k, s]) => [k, { ...s }])), hide, fill: "lines", keep: "left" };
   let raw: string | null = null;
   try {
     raw = store?.getItem(STYLES_KEY) ?? null;
@@ -54,7 +57,7 @@ export function recall(store: Store | null, start: Record<string, Style>, hide: 
     return out;
   }
   if (data === null || typeof data !== "object") return out;
-  const d = data as { styles?: unknown; hide?: unknown };
+  const d = data as { styles?: unknown; hide?: unknown; fill?: unknown; keep?: unknown };
   if (d.styles !== null && typeof d.styles === "object" && !Array.isArray(d.styles)) {
     for (const tool of Object.keys(out.styles)) {
       if (!Object.hasOwn(d.styles, tool)) continue;
@@ -63,13 +66,15 @@ export function recall(store: Store | null, start: Record<string, Style>, hide: 
     }
   }
   if (d.hide === "pixelate" || d.hide === "blur") out.hide = d.hide;
+  if (d.fill === "lines" || d.fill === "smooth") out.fill = d.fill;
+  if (d.keep === "left" || d.keep === "centre" || d.keep === "right") out.keep = d.keep;
   return out;
 }
 
 /** Keeps the styles; a store that refuses (private browsing, full) changes nothing on the page. */
 export function keep(store: Store | null, r: Remembered): void {
   try {
-    store?.setItem(STYLES_KEY, JSON.stringify({ styles: r.styles, hide: r.hide }));
+    store?.setItem(STYLES_KEY, JSON.stringify({ styles: r.styles, hide: r.hide, fill: r.fill, keep: r.keep }));
   } catch {
     // Remembered for this page only.
   }

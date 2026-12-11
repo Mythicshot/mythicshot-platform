@@ -23,6 +23,10 @@ export const TOOL_LABEL: Record<ToolId, string> = {
   highlight: "Highlight tool",
   obfuscate: "Obfuscate tool",
   crop: "Crop tool",
+  // Approved wording (Alex, mockup of 3 Dec 2026)
+  erase: "Erase tool",
+  // Approved wording (Alex, mockup of 3 Dec 2026)
+  retext: "Replace text tool",
 };
 
 /** The line under a working tool's name in its tooltip (the desktop's tool_hint); a tool not listed draws by a drag (TEXT.dragHint). */
@@ -41,6 +45,10 @@ export const TOOL_HINT: Partial<Record<ToolId, string>> = {
   bubble: "Drag out the bubble, then type. Drag the tail handle to point it.",
   highlight: "Drag over text to highlight it.",
   crop: "Drag the area to keep, then Enter.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): the hover's second line, and the status line when chosen.
+  erase: "Drag over something to remove it. The gap is filled from what is around it.",
+  // Approved wording (Alex, mockup of 3 Dec 2026)
+  retext: "Drag over a word or number, then type the new text.",
 };
 
 export const TEXT = {
@@ -49,6 +57,8 @@ export const TEXT = {
   groupDraw: "Draw",
   groupShapes: "Shapes",
   groupMore: "More",
+  // Approved wording (Alex, mockup of 3 Dec 2026): the touch-up tools' group heading.
+  groupTouch: "Touch up",
   later: "Later",
   // Changed after review (the mockup had " comes in a later slice."): the status line for a dimmed tool or button.
   notYet: " is not available yet.",
@@ -93,6 +103,46 @@ export const TEXT = {
   penFull: "This stroke is as long as one can be, so it ended here. Draw on with a new stroke.",
   // NEW (proposed): Save opened while a crop frame waited for Apply crop: the frame is removed, never saved as if applied.
   cropDropped: "The crop frame was not applied, so it was removed.",
+  // The save dialog's caution as before (mockup), and its two touch-up variants.
+  cautionHid: "What you hid cannot be brought back once saved.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): caution, erase or replace only.
+  cautionTouched: "What you erased or replaced cannot be brought back once saved.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): caution, with Obfuscate too.
+  cautionBoth: "What you hid, erased or replaced cannot be brought back once saved.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text's text box, its placeholder and the hint under it.
+  retextPlaceholder: "Type the new text",
+  // Approved wording (Alex, mockup of 3 Dec 2026)
+  retextKeys: "Enter places it · Esc cancels",
+} as const;
+
+/** The touch-up tools' status lines (Plan 21). */
+export const TOUCH_WORDS = {
+  // Approved wording (Alex, mockup of 3 Dec 2026): after an erase.
+  erased: "Erased. The gap is filled from what is around it. Press Delete to bring it back.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): after an erase in a busy area.
+  erasedBusy: "Erased. The area around it is busy, so the gap is a smooth blend. Check it closely.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): a box too small.
+  bigger: "Drag a bigger box.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, box read.
+  read: "Type the new text. Size, colour and weight are guessed from the old text: change them in the toolbar if they look wrong.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, placed.
+  placed: "Text replaced. Double-click it to change the words; drag it to move it.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, re-edited.
+  changed: "Text changed.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, Enter with nothing typed.
+  nothingTyped: "Nothing typed, so nothing changed.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, Esc.
+  cancelled: "Cancelled. Nothing changed.",
+  // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, no text in the box (and every other refusal of the reading).
+  noText: "No text found in that box. Drag closer around the words.",
+  // UNAPPROVED wording: the engine refuses a box over its size limit, so nothing was erased.
+  tooLarge: "That area is too large to erase at once. Drag a smaller box.",
+  // UNAPPROVED wording: an erase box that does not touch the picture (dragged in the margin beside it).
+  outside: "Nothing was erased: the box is outside the picture.",
+  // UNAPPROVED wording: the browser's worker failed to make a fill (or could not start), so nothing was erased.
+  fillFailed: "Nothing was erased: the browser could not fill the gap. Delete it or move it to try again.",
+  // UNAPPROVED wording: Save or Download with a fill that failed, or did not finish.
+  saveBlocked: "A touch-up could not be filled, so nothing was saved. Delete it or move it, then save again.",
 } as const;
 
 /** NEW: why the new picture was not made in the browser. */

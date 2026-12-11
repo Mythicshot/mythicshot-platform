@@ -29,7 +29,40 @@ export type PenItem = Base & { kind: "freehand"; pts: number[] };
 export type TextItem = Base & { kind: "text"; x: number; y: number; text: string };
 export type StepItem = Base & { kind: "step"; x: number; y: number; n: number };
 
-export type Item = BoxItem | ObfuscateItem | BubbleItem | LineItem | PenItem | TextItem | StepItem;
+/** How a touch-up fills its gap (the engine's two modes, src/touch/erase.ts): carrying lines and edges across, or a smooth blend only. */
+export type FillMode = "lines" | "smooth";
+/** The typefaces new text can be set in (Plan 21, decision 9): the browser's generic families. */
+export type Typeface = "interface" | "serif" | "mono";
+/** Which edge of the old text the new text keeps (Plan 21, decision 7). */
+export type Keep = "left" | "centre" | "right";
+/** Erase (Plan 21): a box in whole picture pixels, filled from around it by the engine; nothing of its own is drawn. */
+export type EraseItem = Base & BoxFields & { kind: "erase"; mode: FillMode };
+/**
+ * Replace text (Plan 21): the old text's area erased (whole pixels) and new text set over it. `est` is the
+ * engine's reading of the old text (its ink's left and right edges and baseline, cap height and stroke);
+ * `dx`/`dy` how far the new text was dragged from its place; `at` (where its baseline starts) and `ink`
+ * (its drawn box) are laid out by the page from the font's metrics (src/draw/retext.ts). Its colour and
+ * size are the style's stroke and size; `sizeSet`/`boldSet` say the person chose them, so a new typeface
+ * does not guess them again.
+ */
+export type RetextItem = Base & {
+  kind: "retext";
+  area: Box;
+  mode: FillMode;
+  text: string;
+  font: Typeface;
+  bold: boolean;
+  keep: Keep;
+  sizeSet: boolean;
+  boldSet: boolean;
+  est: { left: number; right: number; baseline: number; cap: number; strokeQ: number };
+  dx: number;
+  dy: number;
+  at: Point;
+  ink: Box;
+};
+
+export type Item = BoxItem | ObfuscateItem | BubbleItem | LineItem | PenItem | TextItem | StepItem | EraseItem | RetextItem;
 export type Kind = Item["kind"];
 
 /** The desktop's annotation colours. */

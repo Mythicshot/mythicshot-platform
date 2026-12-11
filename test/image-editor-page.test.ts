@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH, IMAGE_FILES, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../src/image/assets.ts";
 import { IMAGE_WORDS, imageEditorCsp, imageEditorHtml } from "../src/dash/image-editor.ts";
-import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, notYet } from "../src/image/words.ts";
+import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, TOUCH_WORDS, notYet } from "../src/image/words.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
 import { readSource, sourceNow, stillSource } from "../src/source-now.ts";
 import { TOOLS } from "../src/draw/tools.ts";
@@ -151,13 +151,15 @@ describe("the image editor page: its words and its markup", () => {
     const allowed = new Set<string>([
       // The shared shell, with its account menu.
       "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Help", "Sign out", "This page needs JavaScript.",
-      ...Object.values(IMAGE_WORDS), TEXT.groupDraw, TEXT.groupShapes, TEXT.groupMore, TEXT.fitTo, ...TEXT.resizes, ...TEXT.effects, TEXT.hue, TEXT.opacity, TEXT.code,
+      ...Object.values(IMAGE_WORDS), TEXT.groupDraw, TEXT.groupShapes, TEXT.groupMore, TEXT.groupTouch, TEXT.fitTo, ...TEXT.resizes, ...TEXT.effects, TEXT.hue, TEXT.opacity, TEXT.code,
       ...["25%", "50%", "75%", "100%", "150%", "200%", "400%"],
       // The rail's key letters, and the digits drawn in two icons (the Step tool's "1", Actual size's "1:1").
       ...TOOLS.map((t) => t.key).filter((k) => k !== ""), "1", "1:1",
     ]);
     for (const t of texts) expect(allowed.has(t), t).toBe(true);
-    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Download image", "Cancel", "Replace this image", "Format", "PNG", "JPEG", "quality", "Download image saves a copy on this computer. The image on the site stays as it is.", "Save as a new image leaves the original as it is, at its link.", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image."]) {
+    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Download image", "Cancel", "Replace this image", "Format", "PNG", "JPEG", "quality", "Download image saves a copy on this computer. The image on the site stays as it is.", "Save as a new image leaves the original as it is, at its link.", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image.",
+      // Plan 21: the touch-up tools' words, from the approved mockup's new-wording.md.
+      "Touch up", "Fill the gap by", "Follow lines", "Smooth only", "Typeface", "Interface", "Serif", "Monospace", "B", "Bold", "Keep in place", "Keep left edge", "Keep centre", "Keep right edge", "The saved file notes that it was touched up."]) {
       expect(texts, word).toContain(word);
     }
     expect(texts).not.toContain("Keep editing");
@@ -190,7 +192,7 @@ describe("the image editor page: its words and its markup", () => {
     expect([q.getAttribute("type"), q.getAttribute("min"), q.getAttribute("max"), q.getAttribute("step"), q.getAttribute("value"), q.getAttribute("aria-label")]).toEqual(["range", "40", "100", "1", "90", "quality"]);
     expect(doc.getElementById("ie-dialog-download")!.textContent).toBe("Download image saves a copy on this computer. The image on the site stays as it is.");
     // The lines in the mockup's order: the text, the Format row, the caution, the other choice, the download line, then the buttons.
-    const order = ['id="ie-dialog-text"', 'class="ie-fmt"', 'id="ie-dialog-caution"', 'id="ie-dialog-new"', 'id="ie-dialog-download"', 'data-save="new"', 'data-save="download"', 'data-save="cancel"', 'data-save="replace"'];
+    const order = ['id="ie-dialog-text"', 'class="ie-fmt"', 'id="ie-dialog-caution"', 'id="ie-dialog-note"', 'id="ie-dialog-new"', 'id="ie-dialog-download"', 'data-save="new"', 'data-save="download"', 'data-save="cancel"', 'data-save="replace"'];
     for (let i = 1; i < order.length; i++) expect(html.indexOf(order[i - 1]), `${order[i - 1]} before ${order[i]}`).toBeLessThan(html.indexOf(order[i]));
   });
 
@@ -208,11 +210,48 @@ describe("the image editor page: its words and its markup", () => {
       }
     }
     expect(buttons.filter((b) => b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["picture"]);
+    // Plan 21: the group "Touch up" last, Erase and Replace text in one row under it.
+    const touch = buttons.filter((b) => ["erase", "retext"].includes(b.getAttribute("data-tool")!));
+    expect(touch.map((b) => b.getAttribute("aria-label"))).toEqual(["Erase tool  (X)", "Replace text tool  (I)"]);
+    expect(touch[0].parent).toBe(touch[1].parent);
+    const rail = doc.getElementById("ie-rail")!;
+    const headings = rail.all().filter((e) => e.className === "ie-gh").map((e) => e.textContent);
+    expect(headings).toEqual(["Draw", "Shapes", "More", "Touch up"]);
+    expect(rail.all().filter((e) => e.className === "ie-rrow").pop()).toBe(touch[0].parent);
     // The toolbar's buttons the desktop has and this slice does not, dimmed and saying Later.
     const later = doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true" && !e.hasAttribute("data-tool")).map((e) => e.getAttribute("aria-label") ?? e.textContent);
     // Out of the Tab order, still read by assistive technology (they keep their labels and say they are unavailable).
     for (const e of doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true")) expect(e.getAttribute("tabindex"), e.getAttribute("aria-label") ?? e.textContent).toBe("-1");
     expect(later).toEqual(["Save as…", "Copy the selected annotation, or the image  (Ctrl+C)", "Send to…", "Open captures folder", "Effects (flatten annotations into the image)", ...TEXT.resizes, ...TEXT.effects]);
+  });
+
+  it("has the touch-up controls of the approved mockup in the toolbar and the Properties panel, hidden until a touch-up tool or object is chosen", () => {
+    const byClass = (c: string) => doc.root.all().filter((e) => (e.className ?? "").split(" ").includes(c));
+    // Each control twice (toolbar, panel), labelled; their rows hidden in the fixed document.
+    for (const [cls, label, values] of [
+      ["ie-fillas", "Fill the gap by", ["lines", "smooth"]],
+      ["ie-font", "Typeface", ["interface", "serif", "mono"]],
+      ["ie-keep", "Keep in place", ["left", "centre", "right"]],
+    ] as const) {
+      const selects = byClass(cls);
+      expect(selects.map((e) => [e.tagName, e.getAttribute("aria-label")]), cls).toEqual([["select", label], ["select", label]]);
+      for (const sel of selects) expect(sel.all().filter((o) => o.tagName === "option").map((o) => o.getAttribute("value")), cls).toEqual([...values]);
+    }
+    expect(byClass("ie-fillas")[0].all().map((o) => o.textContent)).toEqual(["Follow lines", "Smooth only"]);
+    expect(byClass("ie-font")[0].all().map((o) => o.textContent)).toEqual(["Interface", "Serif", "Monospace"]);
+    expect(byClass("ie-keep")[0].all().map((o) => o.textContent)).toEqual(["Keep left edge", "Keep centre", "Keep right edge"]);
+    expect(byClass("ie-fillas")[0].getAttribute("title")).toBe("Fill the gap by: following lines and edges that cross it, or a smooth blend only");
+    expect(byClass("ie-font")[0].getAttribute("title")).toBe("Typeface. The old one cannot be known for sure: pick the closest.");
+    expect(byClass("ie-keep")[0].getAttribute("title")).toBe("Which side of the old text the new text keeps");
+    const bold = byClass("ie-c-bold");
+    expect(bold.map((e) => [e.tagName, e.getAttribute("type"), e.getAttribute("aria-label") ?? null])).toEqual([["button", "button", "Bold"], ["input", "checkbox", null]]);
+    expect(bold[0].textContent).toBe("B");
+    for (const w of [...byClass("ie-fillwrap"), ...byClass("ie-textwrap")]) expect(w.hasAttribute("hidden"), w.className).toBe(true);
+    expect(byClass("ie-fillwrap")).toHaveLength(2);
+    expect(byClass("ie-textwrap").length).toBeGreaterThanOrEqual(2);
+    // The save dialog's note, hidden until a touch-up is saved.
+    expect([doc.getElementById("ie-dialog-note")!.textContent, doc.getElementById("ie-dialog-note")!.hasAttribute("hidden")]).toEqual(["The saved file notes that it was touched up.", true]);
+    expect(doc.getElementById("ie-dialog-caution-text")!.textContent).toBe("What you hid cannot be brought back once saved.");
   });
 
   it("holds no data, no inline script or style, and links only to its own paths", () => {
@@ -232,10 +271,14 @@ describe("the image editor page: its words and its markup", () => {
     expect([...js.matchAll(/localStorage/g)].length).toBe(1);
     expect(js).toMatch(/window\.localStorage\b/);
     expect(js).toContain('"image-editor:styles:v1"');
-    expect(js.replace("window.localStorage", "")).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|indexedDB|importScripts|new Worker|XMLHttpRequest/);
+    expect(js.replace("window.localStorage", "")).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|indexedDB|importScripts|XMLHttpRequest|WebAssembly|["'`](?:blob|data):/);
+    // One worker (Plan 21: the touch-up engine off the main thread), made from this very script's own address
+    // (document.currentScript), which the page's policy already allows as a script: no worker-src, no other file.
+    expect([...js.matchAll(/new Worker\(/g)].length).toBe(1);
+    expect(js).toMatch(/document\.currentScript/);
     expect([...js.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     const decoded = js.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    const words = [TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, TEXT.downloaded, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
+    const words = [...Object.values(TOUCH_WORDS), TEXT.cautionTouched, TEXT.cautionBoth, TEXT.cautionHid, TEXT.retextPlaceholder, TEXT.retextKeys, TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, TEXT.downloaded, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
     for (const word of words) expect(decoded, word).toContain(word);
     // The stylesheet names only the annotation font's own address, and nothing outside this site.
     expect([...css.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1].replace(/["']/g, ""))).toEqual([ANNOTATION_FONT_PATH]);

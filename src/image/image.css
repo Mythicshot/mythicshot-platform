@@ -142,3 +142,10 @@
 .ie-plabel input[type=text] { flex: 1; min-width: 0; height: 22px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--ground); font-family: "Hack", "Cascadia Mono", Consolas, ui-monospace, monospace; }
 .ie-toast { position: fixed; left: 50%; bottom: 48px; z-index: 50; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 10px 16px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--raised); color: var(--text); opacity: 0; pointer-events: none; transition: opacity .2s; }
 .ie-toast.ie-show { opacity: 1; }
+
+/* The touch-up tools' controls (Plan 21), as the approved mockup placed them. */
+.ie-tu { display: inline-flex; align-items: center; gap: 4px; }
+.ie-fillas { width: 104px; }
+.ie-font { width: 96px; }
+.ie-keep { width: 118px; }
+.ie-c-bold { min-width: 26px; font-weight: 800; }

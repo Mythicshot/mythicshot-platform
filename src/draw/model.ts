@@ -83,7 +83,8 @@ export function movedWithin<T extends Item>(orig: T, dx: number, dy: number, W: 
   const ky = Math.min(KEEP_ON_PICTURE, b.h);
   const cx = clamp(dx, kx - (b.x + b.w), W - kx - b.x);
   const cy = clamp(dy, ky - (b.y + b.h), H - ky - b.y);
-  return moved(orig, cx, cy);
+  const def = kindOf(orig);
+  return (def.dragMoved ?? def.moved)(orig, cx, cy);
 }
 
 /** The next step's number: the highest step number in the picture plus one (deleting does not renumber). */
@@ -93,6 +94,9 @@ export function nextStepNumber(items: readonly Item[]): number {
 
 /** Whether any item hides part of the picture. */
 export const hidesSomething = (items: readonly Item[]) => items.some((it) => kindOf(it).layer === "hide");
+
+/** Whether any item touches up the picture (an Erase or a Replace text, Plan 21): what Save cautions about and notes in the file. */
+export const touchesUp = (items: readonly Item[]) => items.some((it) => kindOf(it).layer === "touch");
 
 /** Whether an item's text is typed in the text box (a text, a bubble). */
 export const hasText = (it: Item | null): boolean => it !== null && kindOf(it).text !== null;
