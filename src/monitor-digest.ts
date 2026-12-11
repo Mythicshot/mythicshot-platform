@@ -128,7 +128,7 @@ export async function priceAndPlanProblems(deps: Deps, since: number, until: num
   const prices = "SELECT 'price' AS kind, a.workspace_id AS workspace_id, a.detail AS detail, (SELECT w.stripe_subscription_id FROM workspace w WHERE w.id = a.workspace_id) AS subscription, a.at AS at, a.id AS id" +
     " FROM audit a WHERE a.event = 'billing_price_mismatch' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL";
   const plan = " UNION ALL SELECT 'plan' AS kind, w.id AS workspace_id, NULL AS detail, NULL AS subscription, 0 AS at, w.id AS id FROM workspace w WHERE w.plan_change IS NOT NULL" +
-    " AND (json_extract(w.plan_change, '$.state') = 'paid_unapplied' OR json_extract(w.plan_change, '$.stuck') = 1 OR json_extract(w.plan_change, '$.creditDue') IS NOT NULL)";
+    " AND (json_extract(w.plan_change, '$.state') = 'paid_unapplied' OR json_extract(w.plan_change, '$.stuck') = 1 OR json_extract(w.plan_change, '$.creditDue') IS NOT NULL OR json_extract(w.plan_change, '$.overDue') IS NOT NULL)";
   let rows: Row[];
   try {
     rows = await deps.db.all<Row>(`SELECT kind, workspace_id, detail, subscription FROM (${prices}${plan}) ORDER BY at, id LIMIT ${ROWS_AT_MOST}`, [since, until]);

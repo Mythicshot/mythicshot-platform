@@ -79,6 +79,37 @@ describe("plan-change", () => {
     }
   });
 
+  it("merge gate B1, B2: show names an overcharge over the cap; clear refuses while the change's invoice may still be paid or a credit is owed; a subscription Stripe no longer has holds nothing", async () => {
+    const over = await site("changed", { overDue: 150, charged: 5350 });
+    try {
+      expect((await run(over, ["plan-change", "show", over.ws])).lines.join("\n")).toContain("150 usd over the cap");
+    } finally {
+      over.db.close();
+    }
+    const open = await site("void_due", { invoice: "in_1Changeaaaaaaaaaaaaaaa" });
+    try {
+      open.stripe.invoices.set("in_1Changeaaaaaaaaaaaaaaa", { id: "in_1Changeaaaaaaaaaaaaaaa", object: "invoice", status: "open" });
+      expect(await run(open, ["plan-change", "clear", open.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.invoiceOpen] });
+      open.stripe.invoices.get("in_1Changeaaaaaaaaaaaaaaa")!.status = "void";
+      expect((await run(open, ["plan-change", "clear", open.ws])).code).toBe(0);
+    } finally {
+      open.db.close();
+    }
+    const owed = await site("changed", { creditDue: 100, charged: 5300 });
+    try {
+      expect(await run(owed, ["plan-change", "clear", owed.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.creditOwed] });
+    } finally {
+      owed.db.close();
+    }
+    const gone = await site("unknown");
+    try {
+      gone.stripe.subscriptions.delete("sub_A");
+      expect((await run(gone, ["plan-change", "clear", gone.ws])).code).toBe(0);
+    } finally {
+      gone.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

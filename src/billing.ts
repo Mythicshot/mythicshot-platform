@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { OPEN_CHANGES_SQL, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, isBeforePlanChange, movesOffered, settleAfterNotice, type SubFacts } from "./plan-change-rules.ts";
+import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -704,7 +704,7 @@ const NOTICE_BASE_CALLS = 10;
 const NOTICE_ROOM = (cost: number): boolean => cost + NOTICE_BASE_CALLS <= SUBREQUEST_BUDGET;
 
 /** The line when the sweep could not read the open plan changes. Fixed text. */
-// UNAPPROVED wording
+// Approved wording (Ember for Alex, 11 Dec 2026)
 export const PLAN_CHANGES_UNREAD = "billing: the billing sweep could not read the open plan changes from the database; they are looked at again at the next sweep.";
 
 /** How many open plan changes one sweep settles at most. */
@@ -723,7 +723,8 @@ export async function settlePlanChanges(deps: Deps, room: (cost: number) => bool
   try {
     // The weekly clearing first, one call, so it never waits on the open changes (M6).
     await deps.db.run(CLEAR_DECIDED_SQL, [deps.now() - DECIDED_KEEP_MS]);
-    ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [PLAN_CHANGES_PER_RUN]);
+    // Open changes, and those found failed or expired within RECHECK_MS of their first claim (the F3 re-check, merge gate B6).
+    ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [deps.now() - RECHECK_MS, PLAN_CHANGES_PER_RUN]);
   } catch (err) {
     if (isBeforePlanChange(err)) return "done";
     // Any other database error is said and passed over (F8): the sweep goes on to the price comparison.
@@ -1261,7 +1262,7 @@ function isAuditIdTaken(err: unknown): boolean {
 }
 
 /** The steps of a delete at Stripe an `action_started` row names (0.1.119). */
-type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void";
+type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void" | "plan_change_void";
 
 /**
  * The "about to do this" row (0.1.119, Alex's yes of 9 Dec 2026): written before a delete asks Stripe to change
@@ -1315,6 +1316,28 @@ async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string
     }
   }
   return done(list.body.has_more === true ? "more" : "ok");
+}
+
+/**
+ * The delete's step for a plan change in hand (Plan 14, merge gate B5): when the record is open and names its invoice,
+ * that invoice is voided at Stripe (voidChangeInvoice), after an `action_started` row (plan_change_void), and recorded as
+ * billing_invoices_voided. Counted: the record's read (1), who acts (1), the started row (2), the void (3), its record (2).
+ * "ok" (nothing to do, or done), "more" (no room), "failed" (Stripe gave no definite answer, or the row could not be written).
+ */
+async function voidPlanChangeInvoice(deps: Deps, workspaceId: string, adminId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+  if (!room(1)) return "more";
+  const read = await readChange(deps, workspaceId);
+  if (read === "before") return "ok";
+  const rec = recordOf(read.text);
+  if (rec === null || rec.invoice === undefined || !OPEN_STATES.includes(rec.state)) return "ok";
+  if (!room(8)) return "more";
+  const by = await cancelledBy(deps, adminId);
+  if (!(await startedRow(deps, adminId, workspaceId, "plan_change_void", by))) return "failed";
+  const v = await voidChangeInvoice(deps, rec.invoice);
+  if (v === null) return "failed";
+  if (v.r !== "void") return "ok";
+  const written = await recordTwice(deps, [auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: 1, plan_change: 1, ...by } })]);
+  return written === "ok" || written === "exists" ? "ok" : "failed";
 }
 
 /** True when a removal of the workspace or of the account is recorded, or the account is not active (0.1.62). One call. */
@@ -2013,6 +2036,10 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
     const voided = await voidOpenInvoices(deps, workspaceId, adminId, row.subscription, room);
     if (voided !== "ok") return voided;
   }
+  // A plan change in hand whose own invoice may still be paid (a bank approval, a payment in flight, a refused card's
+  // void not confirmed), also of a subscription the record no longer names: voided, after its started row (merge gate B5).
+  const changeVoided = await voidPlanChangeInvoice(deps, workspaceId, adminId, room);
+  if (changeVoided !== "ok") return changeVoided;
   if (!room(1)) return "more";
   const open = await deps.db.all<{ id: string; expires_at: number }>("SELECT id, expires_at FROM stripe_checkout WHERE workspace_id = ? AND expires_at > ? ORDER BY id LIMIT 20", [workspaceId, deps.now()]);
   for (const c of open) {

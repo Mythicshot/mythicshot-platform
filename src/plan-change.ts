@@ -99,7 +99,8 @@ export const CONFIRMED = {
 export const UNCONFIRMED = {
   // UNCONFIRMED in the sandbox: the monthly change with a pinned proration date and no anchor (the preview takes it).
   // Refused (400): stripe_refused, nothing changed. Ignored: the charge could differ by the moments between the second
-  // preview and the change, detected and recorded (the monthly move is never credited by itself). Safe.
+  // preview and the change, detected and recorded, and credited up to CREDIT_CAP as the yearly move is (rework round 4,
+  // F7; over the cap, mailed to the operator). Safe.
   monthlyProration: "proration_date",
   // UNCONFIRMED in the sandbox: whether a refused card answers 200 with a pending update or 402. Both are handled: the
   // change's open invoice voided, or every open invoice of the change found and voided. Safe.
