@@ -1991,11 +1991,18 @@ const CALLS_PER_CHECKOUT = 16;
  * this request's act, recorded by it whatever happens to the stored state. "missing": Stripe has no such subscription
  * (a read); null: no definite answer.
  */
-async function cancelForDeletion(deps: Deps, id: string, started: () => Promise<boolean>): Promise<{ sub: Subscription; act: boolean } | "missing" | null> {
+async function cancelForDeletion(deps: Deps, id: string, started: () => Promise<boolean>, releaseStarted?: () => Promise<boolean>): Promise<{ sub: Subscription; act: boolean } | "missing" | null> {
   if (deps.stripe === undefined) return null;
   const before = await readSubscription(deps, id);
   if (before === "missing") return "missing";
   if (before !== null && isFinal(before.status)) return { sub: before, act: false };
+  // Any schedule still on the subscription (one made or edited in Stripe, which no record releases) is released first,
+  // after its own started row, so the cancel never runs into it (sandbox fixes 3: a schedule manages its subscription's
+  // cancelling, sandbox 2026-12-11).
+  if (before !== null && before.schedule !== null && releaseStarted !== undefined) {
+    if (!(await releaseStarted())) return null;
+    if ((await releaseSchedule(deps, before.schedule, `plan_change_release_delete_${id}_${downNonce()}`)) === null) return null;
+  }
   // Its started row before the cancel (0.1.119); not written, Stripe is asked to change nothing.
   if (!(await started())) return null;
   try {
@@ -2116,9 +2123,10 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
     // billing_answer_refused row readSubscription writes when the answer's shape is refused), its started row (2, with
     // its retry), its cancel and the read after it (2, and 1 more for that read's refused row), its record (2) and, when
     // its guard fails, the record again (2). 12, an upper bound: test/intent-audit.test.ts meters the worst path at 11.
-    if (!room(12)) return "more";
+    // With a schedule still on it: its started row (2) and its release (2) too, so 16.
+    if (!room(16)) return "more";
     const by = await cancelledBy(deps, adminId);
-    const cancelled = await cancelForDeletion(deps, row.subscription, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", by));
+    const cancelled = await cancelForDeletion(deps, row.subscription, () => startedRow(deps, adminId, workspaceId, "subscription_cancel", by), () => startedRow(deps, adminId, workspaceId, "schedule_release", by));
     if (cancelled === null) return "failed";
     // The billing sweep takes no 404 as proof that a subscription is gone (missingAllowsRemoval).
     if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";

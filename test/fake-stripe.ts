@@ -287,6 +287,14 @@ export class FakeStripe implements Stripe {
       const f = Object.fromEntries(form ?? []);
       if (f["subscription_details[billing_cycle_anchor]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "Invalid object", param: "subscription_details[billing_cycle_anchor]" } } };
       if (f["subscription_details[billing_cycle_anchor][type]"] !== undefined && f["subscription_details[proration_date]"] !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "You cannot specify `proration_date` when `billing_cycle_anchor=now`", param: "subscription_details[proration_date]" } } };
+      // With the subscription alone, while a schedule's next phase resets the anchor: the day's invoice (2026-12-11, b).
+      const sched = f.subscription !== undefined && Object.keys(f).length === 1 ? this.schedules.get(this.subscriptions.get(f.subscription)?.schedule) : undefined;
+      const next = sched?.phases?.[1];
+      if (next !== undefined && next.billing_cycle_anchor === "phase_start") {
+        const price = next.items[0].price;
+        const amount = price === PERSONAL_PRICE ? 3600 : price === YEARLY_PRICE ? 7000 : 700;
+        return { status: 200, body: { object: "invoice", created: Math.floor((this.clock() + this.skewMs) / 1000), currency: "usd", amount_due: amount, subtotal: amount, total: amount, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } } }] } } };
+      }
       return this.preview === null ? { status: 400, body: { error: { type: "invalid_request_error" } } } : { status: 200, body: { created: Math.floor((this.clock() + this.skewMs) / 1000), ...JSON.parse(JSON.stringify(this.preview)) } };
     }
     if (method === "POST" && parts[2] === "invoices" && parts.length === 4) {
@@ -399,11 +407,13 @@ export class FakeStripe implements Stripe {
       const price = typeof item.price === "string" ? item.price : item.price.id;
       const end = Number(item.current_period_end);
       const start = Number(item.current_period_start ?? end - 365 * 86_400);
-      // Phase 0 carries what the subscription has beyond its price (rework 7): discounts, default tax rates, metadata.
+      // Phase 0 as the sandbox answered it (2026-12-11, g): automatic tax with Stripe's liability, the discounts, default
+      // tax rates and metadata (empty when the subscription has none), the price as a string id.
       const carried: Json = {
-        ...(Array.isArray(sub.discounts) ? { discounts: sub.discounts.map((d: unknown) => ({ coupon: null, discount: typeof d === "string" ? d : (d as Json).id, promotion_code: null })) } : {}),
-        ...(Array.isArray(sub.default_tax_rates) ? { default_tax_rates: JSON.parse(JSON.stringify(sub.default_tax_rates)) } : {}),
-        ...(sub.metadata !== undefined && sub.metadata !== null ? { metadata: { ...sub.metadata } } : {}),
+        automatic_tax: { enabled: true, liability: { type: "stripe" } },
+        discounts: Array.isArray(sub.discounts) ? sub.discounts.map((d: unknown) => ({ coupon: null, discount: typeof d === "string" ? d : (d as Json).id, promotion_code: null })) : [],
+        default_tax_rates: Array.isArray(sub.default_tax_rates) ? JSON.parse(JSON.stringify(sub.default_tax_rates)) : [],
+        metadata: sub.metadata !== undefined && sub.metadata !== null ? { ...sub.metadata } : {},
       };
       const sch: Json = { id, object: "subscription_schedule", created: Math.floor(this.clock() / 1000), status: "active", subscription: subId, customer: sub.customer, end_behavior: "release", current_phase: { start_date: start, end_date: end }, phases: [{ start_date: start, end_date: end, items: [{ price, quantity: 1 }], ...carried }] };
       this.schedules.set(id, sch);
@@ -426,23 +436,25 @@ export class FakeStripe implements Stripe {
       const phases: Json[] = [];
       for (let i = 0; f[`phases[${i}][items][0][price]`] !== undefined; i++) {
         const quantity = f[`phases[${i}][items][0][quantity]`];
-        phases.push({ price: f[`phases[${i}][items][0][price]`], quantity: quantity === undefined ? 1 : Number(quantity), start_date: f[`phases[${i}][start_date]`], end_date: f[`phases[${i}][end_date]`], iterations: f[`phases[${i}][iterations]`], proration_behavior: f[`phases[${i}][proration_behavior]`], billing_cycle_anchor: f[`phases[${i}][billing_cycle_anchor]`] });
+        phases.push({ price: f[`phases[${i}][items][0][price]`], quantity: quantity === undefined ? 1 : Number(quantity), start_date: f[`phases[${i}][start_date]`], end_date: f[`phases[${i}][end_date]`], durationUnit: f[`phases[${i}][duration][interval]`], durationCount: f[`phases[${i}][duration][interval_count]`], proration_behavior: f[`phases[${i}][proration_behavior]`], billing_cycle_anchor: f[`phases[${i}][billing_cycle_anchor]`] });
       }
+      // As the sandbox answered (2026-12-11, a): iterations is no parameter of this API version; duration is.
+      if (Object.keys(f).some((k) => /^phases\[\d+\]\[iterations\]$/.test(k))) return bad("Received unknown parameter: phases[iterations]");
       const known = new Set(["end_behavior", "proration_behavior"]);
       for (const k of Object.keys(f)) if (!k.startsWith("phases[") && !known.has(k)) return bad(`Received unknown parameter: ${k}`);
       if (phases.length === 0) return bad("phases is required");
       if (Number(phases[0]!.start_date) !== Number(sch.phases[0].start_date)) return bad("You cannot change the start date of the current phase");
       for (const [i, ph] of phases.entries()) {
-        if (i < phases.length - 1 && ph.end_date === undefined && ph.iterations === undefined) return bad(`phases[${i}] needs an end_date or iterations`);
-        if (i === phases.length - 1 && f.end_behavior !== "cancel" && ph.end_date === undefined && ph.iterations === undefined) return bad(`phases[${i}] needs an end_date or iterations`);
+        if (i < phases.length - 1 && ph.end_date === undefined && ph.durationUnit === undefined) return bad(`phases[${i}] needs an end_date or a duration`);
+        if (i === phases.length - 1 && f.end_behavior !== "cancel" && ph.end_date === undefined && ph.durationUnit === undefined) return bad(`phases[${i}] needs an end_date or a duration`);
       }
       const firstEnd = Number(phases[0]!.end_date ?? 0);
       sch.end_behavior = f.end_behavior ?? sch.end_behavior;
       sch.phases = phases.map((ph, i) => {
         const start = i === 0 ? Number(sch.phases[0].start_date) : firstEnd;
-        const yearly = ph.price === YEARLY_PRICE || ph.price === PERSONAL_PRICE;
-        const end = ph.end_date !== undefined ? Number(ph.end_date) : ph.iterations !== undefined ? start + Number(ph.iterations) * (yearly ? 365 : 31) * 86_400 : null;
-        return { start_date: start, end_date: end, items: [{ price: ph.price, quantity: ph.quantity }], ...(ph.proration_behavior === undefined ? {} : { proration_behavior: ph.proration_behavior }), ...(ph.billing_cycle_anchor === undefined ? {} : { billing_cycle_anchor: ph.billing_cycle_anchor }) };
+        const days = ph.durationUnit === "year" ? 365 : ph.durationUnit === "month" ? 31 : 0;
+        const end = ph.end_date !== undefined ? Number(ph.end_date) : ph.durationUnit !== undefined ? start + Number(ph.durationCount ?? 1) * days * 86_400 : null;
+        return { start_date: start, end_date: end, items: [{ price: ph.price, quantity: ph.quantity }], automatic_tax: { enabled: true, liability: { type: "stripe" } }, ...(ph.proration_behavior === undefined ? {} : { proration_behavior: ph.proration_behavior }), ...(ph.billing_cycle_anchor === undefined ? {} : { billing_cycle_anchor: ph.billing_cycle_anchor }) };
       });
       return keyed({ status: 200, body: JSON.parse(JSON.stringify(sch)) });
     }
@@ -454,7 +466,25 @@ export class FakeStripe implements Stripe {
     const s = this.subscriptions.get(sub)!;
     const sch = this.schedules.get(s.schedule)!;
     const next = sch.phases[1];
+    const now = Math.floor(this.clock() / 1000);
+    const was = typeof s.items.data[0].price === "string" ? s.items.data[0].price : s.items.data[0].price?.id;
+    const wasYearly = was === YEARLY_PRICE || was === PERSONAL_PRICE;
     this.applyPrice(s, next.items[0].price);
+    if (next.billing_cycle_anchor === "phase_start") {
+      // As the sandbox showed (2026-12-11, b, c): one invoice of exactly the new price, paid, tagged subscription_update,
+      // its period a year from that day, and the subscription's anchor that day.
+      this.n += 1;
+      const id = `in_1Changeover${this.n}aaaaaaaaaaaaaaa`;
+      const price = next.items[0].price;
+      const amount = price === PERSONAL_PRICE ? 3600 : price === YEARLY_PRICE ? 7000 : 700;
+      this.invoices.set(id, { id, object: "invoice", customer: s.customer, parent: { type: "subscription_details", subscription_details: { subscription: s.id } }, billing_reason: "subscription_update", amount_due: amount, amount_paid: amount, total: amount, subtotal: amount, currency: "usd", status: "paid", created: now, automatic_tax: { enabled: true, status: "complete" }, lines: { object: "list", has_more: false, data: [{ amount, pricing: { price_details: { price } }, period: { start: now, end: now + 365 * 86_400 } }] } });
+      s.latest_invoice = id;
+      s.billing_cycle_anchor = now;
+    } else if (!wasYearly) {
+      // Without the anchor reset, from a monthly price: nothing charged, the period stretched a year from the old start.
+      s.items.data[0].current_period_end = Number(sch.phases[0].start_date) + 365 * 86_400;
+    }
+    // The schedule keeps its two phases and stays active; its current phase is the new one (e).
     sch.current_phase = { start_date: next.start_date, end_date: next.end_date };
   }
 
@@ -466,6 +496,8 @@ export class FakeStripe implements Stripe {
     if (s === undefined) return { status: 404, body: { error: { code: "resource_missing" } } };
     const f = Object.fromEntries(form);
     const target = f["items[0][price]"];
+    // As the sandbox answered (2026-12-11, h): cancelling behaviour is the schedule's while one manages the subscription.
+    if (f.cancel_at_period_end !== undefined && typeof s.schedule === "string") return { status: 400, body: { error: { type: "invalid_request_error", message: "The subscription is managed by the subscription schedule, and updating any cancelation behavior directly is not allowed. Please update the schedule instead." } } };
     // As the sandbox answered the change (2026-12-10): the anchor as a plain string is refused (an object with a `type`
     // field is expected), and an expand deeper than four levels is refused.
     if (f.billing_cycle_anchor !== undefined) return { status: 400, body: { error: { type: "invalid_request_error", message: "expected an object with a `type` field", param: "billing_cycle_anchor" } } };

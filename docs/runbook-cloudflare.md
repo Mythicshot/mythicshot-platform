@@ -861,7 +861,7 @@ A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the A
 
 - Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding, deleting a draft of, or stopping the collection of the invoice of a change that was not paid; write includes read). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_preview` and `permission`; nothing is changed.
 - Subscriptions: write (already needed for a delete's cancel): the change itself.
-- Subscription schedules: write (a move down to Personal, scheduled for the end of the paid period: the schedule made from the subscription, its phases, and its release on "Keep my current plan", on a delete, or when the subscription is cancelled on Stripe's page; write includes read). Without it the move down answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_schedule`; nothing is changed.
+- Subscription schedules: write (a move down to Personal, scheduled for the end of the paid period: the schedule made from the subscription, its phases (a one-year duration and the billing date reset at the Personal phase), and its release on "Keep my current plan", on a delete (also a schedule made in Stripe), or when the subscription is cancelled on Stripe's page; write includes read). The confirmation's check of the day's amount uses the invoice preview, under Invoices. Without it the move down answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_schedule`; nothing is changed.
 - PaymentMethods: read (the card the change is charged to). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `payment_method`; nothing is changed.
 - Customers: read (when the subscription has no payment method of its own, Stripe charges the customer's default, read with it); without it such a subscriber's preview answers 502 the same way (`customer_payment_method`).
 - PaymentIntents: read (what an unpaid change's payment waits for: the bank's approval, a refused card, a payment in flight). Without it an unpaid change is voided at once and the subscriber is told it did not go through.
@@ -871,7 +871,7 @@ An existing listener (the endpoint registered in Stripe under Developers, Webhoo
 
 No other event is needed for the move down: the site follows it from `customer.subscription.updated` (which the listener already has) and the daily billing sweep; the `subscription_schedule.*` events are not used.
 
-**How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card; an Essentials subscriber's shows Mythicshot Personal with the day it changes, and after confirming, the Billing card says "Changes to Mythicshot Personal on <date>."
+**How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card; an Essentials subscriber's shows Mythicshot Personal with the day it changes, and after confirming, the Billing card says "Changes to Mythicshot Personal on <date>." On the day (a test clock moved past it), Stripe shows one paid invoice of exactly the Personal price, its billing reason "Subscription update", for a year from that day, and the plan on the card is Mythicshot Personal.
 
 ### A plan change needs a person
 

@@ -77,12 +77,17 @@ describe("the preview and the schedule", () => {
       "phases[0][items][0][price]": YEARLY_PRICE,
       "phases[0][end_date]": String(END),
       "phases[1][items][0][price]": PERSONAL_PRICE,
-      "phases[1][iterations]": "1",
+      // As the sandbox takes it (2026-12-11): a year's duration and the billing date reset at the Personal phase.
+      "phases[1][duration][interval]": "year",
+      "phases[1][duration][interval_count]": "1",
+      "phases[1][billing_cycle_anchor]": "phase_start",
       end_behavior: "release",
     });
     // Nothing changed now: no invoice, no price, the plan as it was.
     expect(s.stripe.subscriptions.get(A.subscription)!.items.data[0].price.id).toBe(YEARLY_PRICE);
-    expect(s.stripe.calls.filter((x) => x.path.startsWith("/v1/invoices"))).toEqual([]);
+    // No invoice made or touched: one preview of the day's invoice, the money check (sandbox fixes 4).
+    expect(s.stripe.calls.filter((x) => x.path.startsWith("/v1/invoices")).map((x) => x.path)).toEqual(["/v1/invoices/create_preview"]);
+    expect(s.stripe.invoices.size).toBe(0);
     expect(await planOf(s.deps, s.a.workspaceId)).toEqual({ plan: "yearly", mark: null });
     // The card shows the scheduled change, and offers no other move until it is undone.
     const st = (await state(s)).json;
@@ -357,7 +362,7 @@ describe("isolation and the other paths", () => {
       seen.push([r, n]);
     }
     // Metered (the worst of the paths above): a figure that grows is reviewed here.
-    expect(seen).toEqual([[PLAN_CHANGE_PATHS.preview, 8], [PLAN_CHANGE_PATHS.confirm, 12], [PLAN_CHANGE_PATHS.undo, 9], ["/api/v1/billing/webhook", 7]]);
+    expect(seen).toEqual([[PLAN_CHANGE_PATHS.preview, 8], [PLAN_CHANGE_PATHS.confirm, 13], [PLAN_CHANGE_PATHS.undo, 9], ["/api/v1/billing/webhook", 7]]);
   });
 
   it("allowance before the day is Essentials'", async () => {

@@ -30,65 +30,65 @@ import { isNotNullViolation, type Deps } from "./ports.ts";
 import { formatBytes, usageOf } from "./usage.ts";
 
 /**
- * What the sandbox confirmed (Plan 14's sandbox trial of 2026-12-09, test mode, an Essentials monthly subscription):
- * a schedule made from the subscription, a move to Personal scheduled for the period's end with nothing charged and the
- * subscription as it was meanwhile, and releasing the schedule removing it cleanly; the test key could write schedules.
- * Not these exact parameters: those are in DOWN_UNCONFIRMED.
+ * What the sandbox confirmed. The trial of 2026-12-09 (test mode, an Essentials monthly subscription): a schedule made
+ * from the subscription, a move to Personal scheduled for the period's end with nothing charged meanwhile, and releasing
+ * the schedule removing it cleanly. The trial of the scheduled move, 2026-12-11 (API 2026-11-18.endive, a test clock,
+ * this module's own calls; the vault note "Plan 14 - Changing plan"):
+ * - a. phases[n][iterations] is refused ("Received unknown parameter: phases[iterations]"); phases[1][duration][interval]
+ *   year with interval_count 1 is taken;
+ * - b. from monthly Essentials with phases[1][billing_cycle_anchor]=phase_start, the day makes one invoice of exactly the
+ *   Personal price, one line, paid, its period that day plus a year, the subscription's anchor that day (without the
+ *   reset, from monthly, nothing is charged and the period is stretched from the old anchor); POST
+ *   /v1/invoices/create_preview with the subscription alone, while scheduled, answers that invoice's total;
+ * - c. that invoice's billing_reason is subscription_update, and it names the subscription under parent.subscription_details;
+ * - d. automatic_tax stays enabled in both phases as returned, and on the day's invoice (status complete);
+ * - e. at the changeover the schedule keeps its two phases and their dates, its current_phase becomes the Personal one
+ *   together with the subscription's price, the subscription keeps naming the schedule, and the schedule stays active;
+ * - f. releasing during the Personal phase answers released: the subscription stays on Personal, nothing is charged;
+ * - g. the create answer's phase 0 ends at the item's current_period_end, starts at the period's start, and carries
+ *   automatic_tax {enabled, liability: stripe}, discounts [], default_tax_rates [], metadata {}, its price as a string;
+ * - h. cancel_at_period_end set through the API on a subscription a schedule manages is refused (400: update the
+ *   schedule instead);
+ * - i. a plain subscription update needs billing_cycle_anchor[type]=now (the object form).
  */
 export const DOWN_CONFIRMED = {
   createFrom: "from_subscription",
   release: "release",
+  phaseDuration: "phases[1][duration][interval]=year, [interval_count]=1",
+  anchorReset: "phases[1][billing_cycle_anchor]=phase_start",
+  dayInvoice: "one paid subscription_update invoice of exactly the Personal price",
+  automaticTax: "phases[n][automatic_tax][enabled]=true",
+  phaseMovesWithPrice: "current_phase and the item's price change together; two phases kept; schedule active",
+  subscriptionNamesSchedule: "subscription.schedule while attached",
+  releaseInPersonalPhase: "release after the changeover: Personal kept, nothing charged",
+  cancelRefusedWhileScheduled: "cancel_at_period_end refused while a schedule manages the subscription",
 } as const;
 
 /** Every entry is UNCONFIRMED in the sandbox; beside each, what happens if it is false, and whether that is safe for money. */
 export const DOWN_UNCONFIRMED = {
-  // UNCONFIRMED in the sandbox: the update's exact form (phases[0] restated with its start and end, phases[1] with
-  // iterations 1 and proration_behavior none, end_behavior release). Refused (400): the schedule just made is released
-  // and the page says the payment service did not answer; nothing changes at Stripe. Safe.
-  updateForm: "phases[0..1], end_behavior=release",
-  // UNCONFIRMED in the sandbox: that each phase keeps Stripe collecting tax as seller of record (automatic_tax in each
-  // phase, as the subscription has it). If Stripe refused it, as above (safe). If a phase silently dropped it, the
-  // Personal year would be charged without Stripe's tax: a tax question, not a double charge, and NOT proven safe; the
-  // next sandbox trial must check the changeover invoice before this is switched on.
-  automaticTax: "phases[n][automatic_tax][enabled]=true",
-  // UNCONFIRMED in the sandbox ("a scheduled change taking effect" is not tried yet): that on the day Stripe charges
-  // the Personal price for a new year, with no proration. Either way the plan follows Stripe's notice and the amount is
-  // Stripe's own invoice; the site charges nothing. Safe for the plan.
-  changeover: "phase 1 starts at the period's end, no proration (MUST be checked before switch-on: the confirmation step shows the amount)",
-  // UNCONFIRMED in the sandbox (rework 4 item 10): that the subscription names its schedule (`schedule`) while one is
-  // attached. The site tells "ours", "none" and "another" by it; were it missing, a move would look gone and be said so.
-  subscriptionNamesSchedule: "subscription.schedule while attached",
-  // UNCONFIRMED in the sandbox (rework 4 item 10): what deleting or cancelling, through the API, a subscription with a
-  // schedule attached does to the schedule. A delete releases the site's schedule first, so it does not depend on it.
+  // UNCONFIRMED in the sandbox (not tried on 2026-12-11): a move from YEARLY Essentials (the same interval) with the
+  // anchor reset. If Stripe charged other than the Personal price on the day, the confirmation's money check (the
+  // preview of the day's invoice) refuses the move before it is scheduled. Safe.
+  yearlyToPersonal: "yearly Essentials to Personal with the anchor reset",
+  // UNCONFIRMED in the sandbox: what deleting a subscription through the API does to an attached schedule. A delete
+  // releases any schedule on the subscription first, so it does not depend on it.
   cancelWithScheduleByApi: "DELETE /v1/subscriptions with a schedule attached",
-  // UNCONFIRMED in the sandbox: what Stripe does with an attached schedule when the subscription is cancelled on its
-  // page (the fake cancels the schedule). Either way the read-back sees the subscription cancelling or ended, or no
-  // schedule, and the card stops showing the move; the site charges nothing. Safe.
-  cancelWithSchedule: "the schedule is canceled",
-  // UNCONFIRMED in the sandbox (rework 7, rework 2 S7): that the create answer's phase 0 carries the subscription's
-  // discounts and metadata, and that restating them (phases[0][discounts][i] with one of discount, coupon or
-  // promotion_code; phases[0][metadata][key]) keeps them as they were; default tax rates are not restated, automatic tax
-  // being on. If Stripe refused the form, as updateForm (safe); if it dropped one silently, the rest of the paid period
-  // is unchanged (already paid), and the Personal year would be charged without a discount the customer had on
-  // Essentials: not a double charge, but to check.
-  restated: "discounts (one key each), metadata of phase 0",
-  // UNCONFIRMED in the sandbox, MUST be checked before switch-on (rework 3 item 12a): that releasing the schedule during
-  // its Personal phase (after the changeover) leaves the subscription on the Personal price and charges nothing. The site
-  // does so on the day, so a move back up is not refused for a year. If Stripe charged or changed the price, it would be
-  // money taken by the site's own call: not safe until tried.
-  releaseInPersonalPhase: "release after the changeover",
-  // UNCONFIRMED in the sandbox, MUST be checked before switch-on (rework 3 item 12b): that the schedule's
-  // current_phase.start_date moves only together with the subscription's item price. Because it may not, the site
-  // writes the move done and releases only when the subscription's PRICE is the Personal one; the phase alone only
-  // makes it look again (safe either way).
-  phaseMovesWithPrice: "current_phase.start_date and the item's price change together",
-  // UNCONFIRMED in the sandbox, and not in the repository's notes of Stripe's documents (rework, the fake left as it is):
-  // whether Stripe's own customer page lets a subscriber cancel (cancel_at_period_end) while a schedule manages the
-  // subscription. Either way the settling releases the schedule once it sees the subscription cancelling. Safe.
-  portalCancelWithSchedule: "cancel_at_period_end on a scheduled subscription",
-  // UNCONFIRMED in the sandbox: whether the seller-of-record arrangement (Managed Payments) allows subscription
-  // schedules beyond what the trial of 9 Dec 2026 showed (made, scheduled, released): the changeover itself, and the
-  // phases' exact form. Should it refuse, every refusal is recorded and nothing is charged. Safe.
+  // UNCONFIRMED in the sandbox, MUST be checked before switch-on: what Stripe's own customer page does with a
+  // subscription a schedule manages (cancel, card change): the API refuses cancel_at_period_end then (h), the page may
+  // too, or may not offer it. The settling releases the schedule once it sees the subscription cancelling, so the
+  // cancellation governs.
+  portalWithSchedule: "Stripe's customer page (cancel, card change) with a schedule attached",
+  // UNCONFIRMED in the sandbox: that the create answer's phase 0 carries a subscription's discounts and metadata when it
+  // has some (the trial's had none: g), and that restating them (phases[0][discounts][i] with one of discount, coupon or
+  // promotion_code; phases[0][metadata][key]) keeps them; default tax rates are not restated, automatic tax being on. If
+  // Stripe refused the form, the schedule is released (safe); if it dropped one silently, the Personal year could be
+  // charged without a discount the customer had on Essentials: not a double charge, but to check.
+  restated: "a discount carried through the phases",
+  // UNCONFIRMED in the sandbox: anything that needs another card (a failed charge on the day, a bank approval). The
+  // plan follows Stripe's notice; a failed charge is the ordinary past due.
+  otherCard: "the day's charge failing or needing the bank",
+  // UNCONFIRMED in the sandbox: whether the seller-of-record arrangement (Managed Payments) allows schedules beyond what
+  // the trials showed. Should it refuse, every refusal is recorded and nothing is charged. Safe.
   managedPaymentsSchedules: "schedules under the seller-of-record arrangement",
 } as const;
 
@@ -381,7 +381,11 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
         ["phases[0][automatic_tax][enabled]", "true"],
         ["phases[1][items][0][price]", rec.to],
         ["phases[1][items][0][quantity]", "1"],
-        ["phases[1][iterations]", "1"],
+        // As the sandbox took it (2026-12-11): a duration of one year (iterations is refused), and the billing date reset
+        // at the Personal phase's start, so the day charges exactly the Personal price for a year from then.
+        ["phases[1][duration][interval]", "year"],
+        ["phases[1][duration][interval_count]", "1"],
+        ["phases[1][billing_cycle_anchor]", "phase_start"],
         ["phases[1][proration_behavior]", "none"],
         ["phases[1][automatic_tax][enabled]", "true"],
         ...restatedOf(phases[0]),
@@ -393,6 +397,12 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
     return lost();
   }
   if (u.status === 200 && isObj(u.body) && scheduleIsTheMove(u.body, rec)) {
+    // The money check (sandbox fixes 4): Stripe's preview of the subscription's next invoice, taken now, is the day's
+    // invoice (sandbox, 2026-12-11: its total is exactly the Personal price). Tax aside, as step 2 compares: another
+    // amount releases the schedule and answers that the amount changed; no definite answer leaves the claim, sent again.
+    const due = await dayAmount(deps, rec.sub);
+    if (due === null) return lost();
+    if (due !== rec.amount) return releaseAnd(scheduleId, "down_refused", "refused", kit.changedSince);
     await finish("down_scheduled", "scheduled");
     return scheduledAnswer();
   }
@@ -400,6 +410,30 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
   // Refused, or an answer that is not the move: the schedule made a moment ago is released, so nothing is left at Stripe.
   await refused(deps, "plan_change_schedule", u.status === 200 ? "phases" : `status_${u.status}`, ws);
   return releaseAnd(scheduleId, "down_failed", "stripe_refused", stripeUnavailable);
+}
+
+/**
+ * What Stripe says the subscription's next invoice will be, before tax (POST /v1/invoices/create_preview with the
+ * subscription alone, one call): while the move is scheduled, the day's invoice (the sandbox, 2026-12-11). Its
+ * `subtotal` when Stripe gives one, else the sum of its lines; null for no definite answer.
+ */
+async function dayAmount(deps: Deps, sub: string): Promise<number | null> {
+  if (deps.stripe === undefined) return null;
+  try {
+    const a = await deps.stripe.call("POST", "/v1/invoices/create_preview", [["subscription", sub]]);
+    if (a.status !== 200 || !isObj(a.body)) return null;
+    if (typeof a.body.subtotal === "number" && Number.isSafeInteger(a.body.subtotal)) return a.body.subtotal;
+    const lines = isObj(a.body.lines) && Array.isArray(a.body.lines.data) && a.body.lines.has_more !== true ? a.body.lines.data : null;
+    if (lines === null) return null;
+    let sum = 0;
+    for (const l of lines) {
+      if (!isObj(l) || typeof l.amount !== "number" || !Number.isSafeInteger(l.amount)) return null;
+      sum += l.amount;
+    }
+    return sum;
+  } catch {
+    return null;
+  }
 }
 
 /**

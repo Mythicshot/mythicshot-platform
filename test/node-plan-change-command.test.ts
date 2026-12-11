@@ -247,6 +247,16 @@ describe("plan-change", () => {
     }
   });
 
+  it("sandbox fixes 2: on the day of a move down, the day's own Personal invoice (made before this change's preview) never blocks a clear", async () => {
+    const s = await site("unknown", { st: Math.floor((NOW - 3_000_000) / 1000) });
+    try {
+      s.stripe.invoices.set("in_1Dayofmovezzzzzzzzzzzz", { id: "in_1Dayofmovezzzzzzzzzzzz", object: "invoice", status: "paid", billing_reason: "subscription_update", customer: "cus_A", subscription: "sub_A", parent: { subscription_details: { subscription: "sub_A" } }, created: Math.floor((NOW - 3_000_000) / 1000) - 120, amount_paid: 3600, total: 3600, lines: { object: "list", has_more: false, data: [{ amount: 3600, pricing: { price_details: { price: "price_FAKE_PERSONAL" } } }] } });
+      expect((await run(s, ["plan-change", "clear", s.ws])).code).toBe(0);
+    } finally {
+      s.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

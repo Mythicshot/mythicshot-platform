@@ -275,7 +275,7 @@ describe("the minor items", () => {
     expect((await previewFor(s, "personal")).json.warn).toBeNull();
   });
 
-  it("16 (as rework 2 S5 decided): a move gone while the subscription names another schedule: offered by what the row knows, refused by the preview, which reads Stripe", async () => {
+  it("16 (sandbox fixes 5 i): Stripe naming another schedule on a move the card showed: held from foreign, no move offered, the preview refused", async () => {
     const s = await site();
     await essentials(s);
     await scheduled(s);
@@ -284,9 +284,9 @@ describe("the minor items", () => {
     s.stripe.subscriptions.get(A.subscription)!.schedule = "sub_sched_1Operatorccccccc";
     s.stripe.schedules.set("sub_sched_1Operatorccccccc", { id: "sub_sched_1Operatorccccccc", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
     await updated(s);
-    expect((await record(s, s.a.workspaceId))!.state).toBe("down_gone");
-    expect((await state(s)).json.change_plan).toEqual(["personal"]);
-    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
+    expect((await record(s, s.a.workspaceId))!).toMatchObject({ state: "down_scheduled", stuck: 1, stuckFrom: "foreign" });
+    expect((await state(s)).json).not.toHaveProperty("change_plan");
+    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_stuck");
   });
 
   it("17: a move dropped without the customer's undo is said on the card, until a new preview or 30 days; not after an undo, nor when the subscription is cancelling", async () => {

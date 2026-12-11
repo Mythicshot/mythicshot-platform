@@ -66,7 +66,7 @@ import type { Config, Deps, FileStore } from "../ports.ts";
 import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
 import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
-import { claimBusy, readChange, recordOf, takenBy, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
+import { claimBusy, notThisChange, readChange, recordOf, takenBy, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
 import { DOWN_OPEN_STATES, downBusy, downOf, type DownRecord } from "../plan-change-down-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
@@ -1984,7 +1984,8 @@ export async function planChangeCommand(parsed: { kind: "plan-change"; action: "
           out(PLAN_CHANGE_SAID.noStripe);
           return 1;
         }
-        const change = (i: unknown) => i !== null && typeof i === "object" && (i as Record<string, unknown>).billing_reason === "subscription_update";
+        // A subscription update that is no part of this change (the day of a move down: sandbox fixes 2) never refuses.
+        const change = (i: unknown) => i !== null && typeof i === "object" && (i as Record<string, unknown>).billing_reason === "subscription_update" && !notThisChange(i as Record<string, unknown>, rec);
         // Paid from the card or from the customer's credit (rework 2 R1): money taken, its own refusal unless handled (S6).
         const paidFor = (i: unknown) => (i as Record<string, unknown>).status === "paid" && takenBy(i as Record<string, unknown>) !== null;
         if (data.some((i) => change(i) && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft"))) {

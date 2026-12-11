@@ -131,6 +131,9 @@ export async function write(s: Site, w: Writer) {
 }
 
 /** The writers meant to end a flag on a base (everything else must leave it). */
+/** A second flag a base carries that must survive the same way (sandbox fixes 5 iv): reshaped ends only with a revert. */
+export const ALSO: Partial<Record<Base, "reshaped">> = { scheduled_reshaped: "reshaped" };
+
 export const ENDS: Partial<Record<Base, Writer[]>> = {
   // A dropped move is said until the customer's next preview, or for 30 days.
   gone_dropped: ["preview", "clear_31_days"],

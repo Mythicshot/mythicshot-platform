@@ -395,13 +395,25 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     // own handling of the unpaid subscription) governs and no Personal year is charged on the day (UNCONFIRMED in the sandbox).
     if ((facts.cancelling === true || facts.status === "unpaid") && rec.schedule !== undefined && facts.schedule === rec.schedule) {
       if (!(await claim())) return "none";
-      // A schedule edited in Stripe is never released here (round 5 R5): gone, still attached, for a person.
-      if (rec.stuckFrom === "foreign") return decide("down_gone", "schedule_gone", { attached: 1 }, {});
+      // A schedule edited in Stripe, or reshaped around the move's moment, is never released here (round 5 R5, sandbox
+      // fixes 5 ii): gone, still attached, for a person.
+      if (rec.stuckFrom === "foreign" || rec.reshaped === 1) return decide("down_gone", "schedule_gone", { attached: 1 }, {});
       const r = await releaseSchedule(deps, rec.schedule, releaseKey(workspaceId, cur));
       if (r === null) return unsure(true);
       return decide("down_gone", "schedule_gone", {}, {});
     }
     const ended = facts.status === "canceled" || facts.status === "incomplete_expired" || facts.status === "unpaid";
+    // Stripe names another schedule on a move the card showed (sandbox fixes 5 i): held from foreign, said being
+    // checked, never a silent gone; once held, only looked at.
+    if (!ended && facts.schedule !== null && facts.schedule !== (rec.schedule ?? null)) {
+      if (rec.stuck === 1) {
+        await put(downNext(cur, { checked: now, failSince: undefined }));
+        return "none";
+      }
+      if (!(await claim())) return "none";
+      await put(downNext(cur, { stuck: 1, stuckFrom: "foreign", foreign: 1, checked: now, failSince: undefined }));
+      return "settled";
+    }
     if (ended || facts.schedule !== (rec.schedule ?? null)) {
       if (!(await claim())) return "none";
       return decide("down_gone", "schedule_gone", facts.schedule !== null && facts.schedule !== rec.schedule ? { foreign: 1 } : {}, {});
@@ -423,7 +435,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
       // The edit reverted in Stripe: the stuck mark ends (named), and the undo is back (round 5, money 4).
       if (sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.stuckFrom === "foreign") {
         if (!(await claim())) return "none";
-        // reshaped ends with it, only here, before the changeover (activation rework 2 m2).
+        // reshaped ends with it here: a schedule that is exactly the move again while the record is still scheduled (the
+        // Personal price not yet on the subscription), also past the move's moment (sandbox fixes 5 iii).
         await put(downNext(cur, { checked: now, foreign: undefined }, { stuck: "reverted", ...(rec.reshaped === 1 ? { reshaped: "reverted" as const } : {}) }), [downOutcomeRow(deps, workspaceId, by, rec, "schedule_restored")]);
         return "settled";
       }

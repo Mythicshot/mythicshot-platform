@@ -344,7 +344,8 @@ describe("activation rework 2: a schedule reshaped around the move's moment", ()
     s.stripe.schedules.set("sub_sched_1Operatoreeeeeee", { id: "sub_sched_1Operatoreeeeeee", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
     await updated(s);
     const r = (await record(s, s.a.workspaceId))!;
-    expect([r.state, r.foreign, r.dropped]).toEqual(["down_gone", 1, undefined]);
+    // Held from foreign since sandbox fixes 5 i (no longer a gone record), and never said dropped.
+    expect([r.state, r.foreign, r.dropped, r.stuckFrom]).toEqual(["down_scheduled", 1, undefined, "foreign"]);
     expect((await state(s)).json).not.toHaveProperty("plan_change_dropped");
   });
 });
