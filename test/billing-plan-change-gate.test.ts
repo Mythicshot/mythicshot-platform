@@ -170,3 +170,34 @@ describe("rework round 1 of step 3: items 8 and 9", () => {
     expect((await record(t, t.a.workspaceId))!.state).not.toBe("paid_unapplied");
   });
 });
+
+describe("rework round 2 of step 3: R1", () => {
+  it("a change invoice paid from the customer's credit (amount_paid 0, total over 0) is money taken: the card's part and the credit's are both recorded; only a true zero invoice is no payment", async () => {
+    const s = await site();
+    await personal(s);
+    yearly(s);
+    s.stripe.change = "fails";
+    const p = await previewFor(s, "yearly");
+    lose(s);
+    await confirm(s, p.json.token);
+    Object.assign(changeInvoices(s)[0]!, { status: "paid", amount_paid: 0, total: 5200, starting_balance: -5200, ending_balance: 0 });
+    s.stripe.lapsePending(A.subscription);
+    s.tick(CLAIM_STALE_MS + 1000);
+    await updated(s);
+    const rec = (await record(s, s.a.workspaceId))!;
+    expect([rec.state, rec.charged, rec.creditUsed]).toEqual(["paid_unapplied", 0, 5200]);
+    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", expect.objectContaining({ outcome: "paid_unapplied", credit_used: 5200 })]);
+    const t = await site();
+    await personal(t);
+    yearly(t);
+    t.stripe.change = "fails";
+    const q = await previewFor(t, "yearly");
+    lose(t);
+    await confirm(t, q.json.token);
+    Object.assign(changeInvoices(t)[0]!, { status: "paid", amount_paid: 0, total: 0, starting_balance: 0, ending_balance: 0 });
+    t.stripe.lapsePending(A.subscription);
+    t.tick(CLAIM_STALE_MS + 1000);
+    await updated(t);
+    expect((await record(t, t.a.workspaceId))!.state).not.toBe("paid_unapplied");
+  });
+});

@@ -18,8 +18,11 @@ import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, downOf, settleDown } from "./plan-change-down-rules.ts";
 
-/** The most calls a move down's settling makes: the subscription read, the schedule read, a release (2), the write. */
-export const DOWN_SETTLE_CALLS = 1 + 1 + 2 + 1;
+/**
+ * The most calls a move down's settling makes (rework 2 R3, counted by path): the subscription read, its claim's write,
+ * the schedule's read, the started row of a release on the day, the release (and the read after it), the write.
+ */
+export const DOWN_SETTLE_CALLS = 1 + 1 + 1 + 1 + 2 + 1;
 
 /** A plan a change may lead to in this build. */
 export type Target = "monthly" | "yearly";
@@ -128,7 +131,9 @@ export const PLAN_CHANGE_MOVES: Readonly<Partial<Record<Plan, readonly Move[]>>>
  * admin gave and no subscription) has none. A move down already scheduled is told by the column, not here: the state
  * answer offers no move while one stands (src/billing.ts).
  */
-export function movesOffered(row: BillingRow, standing: Standing, prices: PriceList): Move[] {
+export function movesOffered(row: BillingRow, standing: Standing, prices: PriceList, at: { schedule?: boolean } = {}): Move[] {
+  // A subscription that names a schedule (ours, still attached after the move down was done): no move runs into it.
+  if (at.schedule === true) return [];
   if (standing.kind !== "subscribed" || standing.pastDue || standing.stale || standing.endsAt !== null) return [];
   if (row.status !== "active" || row.subscription === null || row.customer === null) return [];
   const from = row.plan as Plan | null;
@@ -205,6 +210,8 @@ export type ChangeRecord = {
   creditDue?: number;
   /** An overcharge over CREDIT_CAP, for a person to credit by hand (merge gate B1); cleared only by `plan-change clear`. */
   overDue?: number;
+  /** Paid without the change from the customer's credit: how much credit it used (rework 2 R1). */
+  creditUsed?: number;
   /** How many clean-ups found no definite answer, when the first of them was (F6), whether the operator was told it is stuck, and when it was last looked at. */
   tries?: number;
   firstUnknown?: number;
@@ -240,7 +247,7 @@ export function recordOf(text: string | null): ChangeRecord | null {
   const f = r.fig;
   if (typeof r.customer !== "string" || !/^cus_[A-Za-z0-9_]{1,250}$/.test(r.customer)) return null;
   if (!isObj(f) || !int(f.total) || !int(f.tax) || !whole(f.left) || !whole(f.plus) || !whole(f.minus) || typeof f.card !== "string" || !/^(?:pm|card|src)_[A-Za-z0-9_]{1,250}$/.test(f.card) || typeof f.start !== "string" || !DAY_WORDS.test(f.start) || typeof f.end !== "string" || !DAY_WORDS.test(f.end)) return null;
-  for (const k of ["first", "claimed", "expires", "pd", "charged", "st", "pe", "credited", "creditDue", "tries", "checked", "firstUnknown", "overDue"] as const) if (r[k] !== undefined && !whole(r[k])) return null;
+  for (const k of ["first", "claimed", "expires", "pd", "charged", "st", "pe", "credited", "creditDue", "tries", "checked", "firstUnknown", "overDue", "creditUsed"] as const) if (r[k] !== undefined && !whole(r[k])) return null;
   if (r.stuck !== undefined && r.stuck !== 1) return null;
   if (r.claim !== undefined && (typeof r.claim !== "string" || !TOKEN.test(r.claim))) return null;
   if (r.invoice !== undefined && (typeof r.invoice !== "string" || !INVOICE.test(r.invoice))) return null;
@@ -423,13 +430,31 @@ export function windowOf(rec: ChangeRecord): { from: number; to: number } {
  * are acted on, and any other kind in the window leaves the change unsettled (F1). True when none is left, with how many
  * were voided; false when Stripe gave no definite answer, another kind is there, or more are left than VOIDS_AT_MOST.
  */
-export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "first" | "claimed" | "at" | "invoice">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null; several: boolean } }> {
+/**
+ * What a paid invoice took (rework 2 R1): the card's part (amount_paid) and the credit's (the customer's balance before
+ * less after, when Stripe gives both), or null when it took nothing (no amount paid, a total of 0 and no balance moved).
+ */
+export function takenBy(inv: Record<string, unknown>): { card: number | null; credit: number | null } | null {
+  const int = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
+  const card = int(inv.amount_paid);
+  const total = int(inv.total);
+  const start = int(inv.starting_balance);
+  const end = int(inv.ending_balance);
+  const credit = start !== null && end !== null ? Math.max(0, end - start) : null;
+  // An invoice of a shape that says neither amount: taken, amounts unknown (never passed over).
+  if (card === null && total === null) return { card: null, credit };
+  if ((card ?? 0) <= 0 && (total ?? 0) <= 0 && (credit ?? 0) <= 0) return null;
+  // Paid with nothing from the card and no balances given: the total came from the credit.
+  return { card, credit: credit ?? ((card ?? 0) === 0 && (total ?? 0) > 0 ? total : null) };
+}
+
+export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "customer" | "pe" | "st" | "first" | "claimed" | "at" | "invoice">): Promise<{ ok: boolean; voided: number; paid?: { id: string; amount: number | null; credit: number | null; several: boolean } }> {
   if (deps.stripe === undefined) return { ok: false, voided: 0 };
   const { from, to } = windowOf(rec as ChangeRecord);
   const acting: string[] = [];
   // A change's invoice found PAID in the window (merge gate B3): money taken while the price did not change. Every such
   // invoice is summed and more than one flagged; one paid for 0 is no payment (rework 9).
-  let paid: { id: string; amount: number | null; several: boolean } | undefined;
+  let paid: { id: string; amount: number | null; credit: number | null; several: boolean } | undefined;
   let after: string | null = null;
   for (let page = 0; ; page++) {
     if (page === LIST_PAGES_AT_MOST) return { ok: false, voided: 0 };
@@ -447,9 +472,12 @@ export async function voidLeftOpen(deps: Deps, rec: Pick<ChangeRecord, "sub" | "
       if (inv.customer !== rec.customer && !(isObj(inv.customer) && inv.customer.id === rec.customer)) return { ok: false, voided: 0 };
       if (invoiceSubscription(inv) !== rec.sub) return { ok: false, voided: 0 };
       if (inv.status === "paid" && inv.billing_reason === "subscription_update") {
-        const amount = typeof inv.amount_paid === "number" && Number.isSafeInteger(inv.amount_paid) ? inv.amount_paid : null;
-        if (amount === 0) continue;
-        paid = paid === undefined ? { id: inv.id, amount, several: false } : { id: paid.id, amount: paid.amount === null || amount === null ? null : paid.amount + amount, several: true };
+        // Paid from the card, or from the customer's credit (amount_paid 0, total over 0: rework 2 R1); only a true zero
+        // invoice is no payment.
+        const taken = takenBy(inv);
+        if (taken === null) continue;
+        const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+        paid = paid === undefined ? { id: inv.id, amount: taken.card, credit: taken.credit, several: false } : { id: paid.id, amount: add(paid.amount, taken.card), credit: add(paid.credit, taken.credit), several: true };
         continue;
       }
       if (inv.status !== "open" && inv.status !== "draft") continue;
@@ -649,7 +677,7 @@ export async function cleanUp(depsIn: Deps, workspaceId: string, text: string, r
   // Found paid while the price did not change: money taken without the change, with its amount (B3).
   if (left.paid !== undefined) {
     console.error(PAID_UNAPPLIED);
-    return write({ ...decidedAs(rec, "paid_unapplied"), invoice: left.paid.id, ...(left.paid.amount === null ? {} : { charged: left.paid.amount }) }, "paid_unapplied", { ...(voided > 0 ? { voided } : {}), ...(left.paid.several ? { several: 1 } : {}) });
+    return write({ ...decidedAs(rec, "paid_unapplied"), invoice: left.paid.id, ...(left.paid.amount === null ? {} : { charged: left.paid.amount }), ...(left.paid.credit === null || left.paid.credit === 0 ? {} : { creditUsed: left.paid.credit }) }, "paid_unapplied", { ...(voided > 0 ? { voided } : {}), ...(left.paid.several ? { several: 1 } : {}), ...(left.paid.credit === null || left.paid.credit === 0 ? {} : { credit_used: left.paid.credit }) });
   }
   const lapsed = rec.state === "bank" || rec.state === "processing";
   return write(decidedAs(rec, lapsed ? "expired" : "failed"), lapsed ? "expired" : "cleaned_up", voided > 0 ? { voided } : {});
@@ -681,7 +709,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
     // A move down (Plan 14 step 3): settled from the subscription's facts; the sweep also reads its schedule.
     const down = downOf(read.text);
     if (down !== null) {
-      if (!DOWN_OPEN_STATES.includes(down.state)) return "none";
+      if (!DOWN_OPEN_STATES.includes(down.state) && !(down.state === "down_done" && down.attached === 1)) return "none";
       if (room !== undefined && !room(DOWN_SETTLE_CALLS)) return "skipped";
       const facts = await readSub(down.sub, deps);
       const r = await settleDown(deps, workspaceId, read.text, down, facts === null ? null : { price: facts.price, status: facts.status ?? null, schedule: facts.schedule ?? null, cancelling: facts.cancelling === true }, by, by === "sweep");
@@ -702,7 +730,7 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
  * the one looked at longest ago first (`checked`: M6), and the one that clears a decided change after DECIDED_KEEP_MS (P3).
  * Fixed text.
  */
-export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
+export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.attached') = 1 OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
 export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.stuck') IS NULL AND json_extract(plan_change, '$.at') < ? AND (json_extract(plan_change, '$.dropped') IS NULL OR coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.at')) < ?)`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */

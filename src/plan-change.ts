@@ -660,6 +660,8 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     const read = await readChange(deps, ws);
     if (read === "before") return unavailable();
     let text = read.text;
+    // A move-down record that waits for a person (stuck) is the operator's alert: never replaced (rework 2 S3).
+    if (downOf(text)?.stuck === 1) return stuck();
     // A move to Personal scheduled at Stripe (step 3) stands until its day or its undo: no other preview replaces it.
     // Settled first from Stripe's facts (the schedule may have been released or changed in Stripe), then refused if it stands.
     const down = downOf(text);

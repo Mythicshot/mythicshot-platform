@@ -84,7 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
-import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, downNonce, downOf, downOutcomeRow, droppedOf, foreignOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
+import { DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, downNonce, downOf, downOutcomeRow, droppedOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -1472,20 +1472,24 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     // offered while it stands (a move up would run into the schedule). Read only for an Essentials subscription; a
     // database from before the column answers as before.
     // Shown under a free plan given meanwhile too: the schedule still acts at Stripe on its day, so its undo stays in reach.
-    // A move dropped without the customer's undo is said for 30 days while the subscription goes on (rework 17), and
-    // Personal is not offered while the subscription names a schedule this site did not make (rework 16).
+    // A move dropped without the customer's undo is said for 30 days while the subscription goes on (rework 17). The
+    // moves are offered by what the row knows (rework 2 S5: the preview reads Stripe and refuses a schedule made there),
+    // and none while our schedule is still attached after the move was done (S2).
     let scheduled: { plan: string; at: number; undo: boolean } | null = null;
     let dropped = false;
-    let foreign = false;
+    let attached = false;
     if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
       const change = await readChange(deps, auth.workspaceId);
       if (change !== "before") {
         scheduled = scheduledOf(change.text, now);
         dropped = standing.kind === "subscribed" && standing.endsAt === null && droppedOf(change.text, now);
-        foreign = foreignOf(change.text);
       }
     }
-    const moves = scheduled !== null ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!)).filter((m) => !(foreign && m === "personal"));
+    if (row.subscription !== null && row.plan === "personal") {
+      const change = await readChange(deps, auth.workspaceId);
+      attached = change !== "before" && attachedOf(change.text);
+    }
+    const moves = scheduled !== null ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!), { schedule: attached });
     return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), ...(dropped ? { plan_change_dropped: true } : {}), checkout });
   });
 

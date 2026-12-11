@@ -3,74 +3,23 @@
 // items (unpaid, a stale claim's undo, the restated phase, stuck timed from the undo, the resend's checks, the warning's
 // allowance, no offer while Stripe names a schedule, a dropped move said on the card, isolation). Fake Stripe only.
 import { describe, expect, it } from "vitest";
-import { BILLING_PATHS } from "../src/billing.ts";
 import { billingSweep } from "../src/billing-sweep.ts";
 import { PLAN_CHANGE_PATHS } from "../src/plan-change.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
-import { BILLING, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, withShownPrice } from "./fake-stripe.ts";
-import { A, DAY, S0, confirm, post, previewFor, record, site, state, updated, type Site, type Who } from "./plan-change-world.ts";
-
-const END = S0 + 200 * 86_400;
-const MONTHLY = BILLING.priceId!;
-const B = { customer: "cus_B", subscription: "sub_B" };
-const MIN = 60_000;
-const undo = (s: Site, who: Who = s.sa) => post(s, PLAN_CHANGE_PATHS.undo, {}, who);
-const releases = (s: Site) => s.stripe.calls.filter((c) => c.method === "POST" && c.path.endsWith("/release"));
-const schedOf = (s: Site, sub = A.subscription) => s.stripe.schedules.get(s.stripe.subscriptions.get(sub)!.schedule) as Json | undefined;
-const only = (s: Site) => [...s.stripe.schedules.values()] as Json[];
-const undone = async (s: Site) => (await s.deps.db.all("SELECT 1 FROM audit WHERE event = 'plan_change_undone'")).length;
-
-let mediaN = 0;
-async function item(s: Site, ws: string, bytes: number) {
-  mediaN += 1;
-  const id = "med_" + mediaN.toString(16).padStart(24, "0");
-  const link = Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => "abcdefghijklmnopqrstuvwxyz234567"[b % 32]).join("");
-  await s.deps.db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, state, created_at, online_at) VALUES (?, ?, ?, 'image', 'image/png', ?, 1, 1, 1, NULL, 'online', 1, 1)", [id, ws, link, bytes]);
-}
-
-/** An Essentials subscription (yearly unless said) for A (or B), its period ending at `end` (seconds). */
-async function essentials(s: Site, o: { plan?: "yearly" | "monthly"; end?: number; who?: "a" | "b" } = {}) {
-  const plan = o.plan ?? "yearly";
-  const end = o.end ?? END;
-  const ws = o.who === "b" ? s.b.workspaceId : s.a.workspaceId;
-  const ids = o.who === "b" ? B : A;
-  const r = await post(s, BILLING_PATHS.checkout, withShownPrice(JSON.stringify({ plan })), o.who === "b" ? s.sb : s.sa);
-  expect(r.status, r.text).toBe(200);
-  const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [ws]))!.checkout_session_id as string;
-  s.stripe.subscription(ids.subscription, ids.customer, "active", { price: plan === "yearly" ? YEARLY_PRICE : MONTHLY, periodEnd: end });
-  s.stripe.subscriptions.get(ids.subscription)!.items.data[0].current_period_start = end - (plan === "yearly" ? 365 : 31) * 86_400;
-  s.stripe.card(ids.subscription, "visa", "4242");
-  const n = await notify(s.deps, eventOf("checkout.session.completed", { id: cs, object: "checkout.session", client_reference_id: ws, customer: ids.customer, subscription: ids.subscription, payment_status: "paid" }));
-  expect(n.status, n.text).toBe(200);
-}
-
-async function scheduled(s: Site, who: Who = s.sa, end = END) {
-  const p = await previewFor(s, "personal", who);
-  expect(p.status, p.text).toBe(200);
-  const c = await confirm(s, p.json.token, who);
-  expect(c.json, c.text).toEqual({ outcome: "scheduled", plan: "personal", at: end * 1000 });
-  return p;
-}
-
-/** The phases' update answers no definite answer (thrown after the schedule was made): the record holds the schedule's id. */
-function losePhases(s: Site) {
-  s.stripe.hook = async (call) => {
-    if (call.method === "POST" && /^\/v1\/subscription_schedules\/sub_sched_[A-Za-z0-9]+$/.test(call.path)) {
-      s.stripe.hook = null;
-      throw new Error("connection reset");
-    }
-  };
-}
+import { PERSONAL_PRICE, YEARLY_PRICE } from "./fake-stripe.ts";
+import { A, DAY, confirm, post, previewFor, record, site, state, updated } from "./plan-change-world.ts";
+import { B, END, MIN, MONTHLY, essentials, item, losePhases, only, releases, schedOf, scheduled, undo, undone } from "./plan-change-down-world.ts";
 
 describe("M1: undo after the changeover", () => {
-  it("Stripe moved the price on the day and its notice is late: undo is refused with its own code, the move is written done, nothing is released", async () => {
+  it("Stripe moved the price on the day and its notice is late: undo is refused with its own code, the move is written done, our schedule released only as the day's own release (rework 2 S2)", async () => {
     const s = await site();
     await essentials(s);
     await scheduled(s);
     s.stripe.applyScheduleOn(A.subscription);
     const u = await undo(s);
     expect([u.status, u.json.error]).toEqual([409, "plan_change_too_late"]);
-    expect(releases(s)).toEqual([]);
+    expect(releases(s)).toHaveLength(1);
+    expect(s.stripe.subscriptions.get(A.subscription)!.items.data[0].price.id).toBe(PERSONAL_PRICE);
     expect((await record(s, s.a.workspaceId))!.state).toBe("down_done");
     expect(await undone(s)).toBe(0);
   });
@@ -272,13 +221,14 @@ describe("the minor items", () => {
     expect(only(s).map((x) => x.status)).toEqual(["released"]);
   });
 
-  it("7: the restated phase carries the discounts, tax rates and metadata the creation answered", async () => {
+  it("7: the restated phase carries the discounts (one key each, the discount first) and metadata the creation answered; no tax rates beside automatic tax (rework 2 S7)", async () => {
     const s = await site();
     await essentials(s);
     Object.assign(s.stripe.subscriptions.get(A.subscription)!, { discounts: ["di_1Fakeaaaaaaaa"], default_tax_rates: [{ id: "txr_1Fakeaaaaaaa" }], metadata: { source: "site" } });
     await scheduled(s);
     const f = Object.fromEntries(s.stripe.calls.filter((c) => /^\/v1\/subscription_schedules\/sub_sched_[A-Za-z0-9]+$/.test(c.path) && c.method === "POST")[0]!.form!);
-    expect(f).toMatchObject({ "phases[0][discounts][0][discount]": "di_1Fakeaaaaaaaa", "phases[0][default_tax_rates][0]": "txr_1Fakeaaaaaaa", "phases[1][default_tax_rates][0]": "txr_1Fakeaaaaaaa", "phases[0][metadata][source]": "site" });
+    expect(f).toMatchObject({ "phases[0][discounts][0][discount]": "di_1Fakeaaaaaaaa", "phases[0][metadata][source]": "site" });
+    expect(Object.keys(f).filter((k) => k.includes("default_tax_rates") || k.endsWith("[coupon]") || k.endsWith("[promotion_code]"))).toEqual([]);
   });
 
   it("11: an undo whose answer was lost is marked stuck a day after the undo, not a day after the first confirmation", async () => {
@@ -325,7 +275,7 @@ describe("the minor items", () => {
     expect((await previewFor(s, "personal")).json.warn).toBeNull();
   });
 
-  it("16: a move gone while the subscription names another schedule (edited in Stripe): Personal is not offered", async () => {
+  it("16 (as rework 2 S5 decided): a move gone while the subscription names another schedule: offered by what the row knows, refused by the preview, which reads Stripe", async () => {
     const s = await site();
     await essentials(s);
     await scheduled(s);
@@ -335,7 +285,8 @@ describe("the minor items", () => {
     s.stripe.schedules.set("sub_sched_1Operatorccccccc", { id: "sub_sched_1Operatorccccccc", object: "subscription_schedule", created: 1, status: "active", subscription: A.subscription, phases: [] });
     await updated(s);
     expect((await record(s, s.a.workspaceId))!.state).toBe("down_gone");
-    expect((await state(s)).json).not.toHaveProperty("change_plan");
+    expect((await state(s)).json.change_plan).toEqual(["personal"]);
+    expect((await previewFor(s, "personal")).json.error).toBe("plan_change_not_offered");
   });
 
   it("17: a move dropped without the customer's undo is said on the card, until a new preview or 30 days; not after an undo, nor when the subscription is cancelling", async () => {

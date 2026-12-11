@@ -86,13 +86,20 @@ export const DOWN_WORDS = {
   stop: ".",
   goBefore: "Change on ",
   warnUsing: "You are using ",
-  warnAnd: " and Mythicshot Personal has 1 GB. Nothing is deleted, but new uploads are refused until you make room.",
+  // The mockup's "1 GB" is the allowance after the move, written by formatBytes (rework 2 P10: the real figure when it is not 1 GB).
+  warnHas: " and Mythicshot Personal has ",
+  warnRest: ". Nothing is deleted, but new uploads are refused until you make room.",
   changesTo: "Changes to ",
   on: " on ",
   undo: "Keep my current plan",
   kept: "You keep your current plan.",
   // Approved wording (Ember for Alex, 11 Dec 2026) (rework 17: a move dropped without the customer's undo)
   dropped: "Your move to Mythicshot Personal is no longer scheduled. Your plan stays as it is.",
+  // Approved wording (Ember for Alex, 11 Dec 2026) (rework 2 P2: the undo's refusals on the card)
+  tooLate: "It is too late to undo this here: your plan is changing to Mythicshot Personal now.",
+  notScheduled: "No move to Mythicshot Personal is scheduled any more. Your plan stays as it is.",
+  undoUnavailable: "We could not undo this here. We have been told and are looking into it.",
+  noAnswer: "Stripe did not answer in time. Press the button again.",
 } as const;
 
 /** The helpers of src/plan-change.ts both steps share. */
@@ -128,7 +135,7 @@ export function downScreen(o: { ends: number; amount: number; cur: string; used:
     total: [w.chargedToday, kit.money(0, o.cur)],
     foot: `${w.footBefore}${date}${w.stop}`,
     go: `${w.goBefore}${date}`,
-    warn: o.allowance !== null && o.used > o.allowance ? `${w.warnUsing}${formatBytes(o.used)}${w.warnAnd}` : null,
+    warn: o.allowance !== null && o.used > o.allowance ? `${w.warnUsing}${formatBytes(o.used)}${w.warnHas}${formatBytes(o.allowance)}${w.warnRest}` : null,
   };
 }
 
@@ -209,17 +216,20 @@ function restatedOf(phase: unknown): [string, string][] {
   if (!isObj(phase)) return [];
   const out: [string, string][] = [];
   const discounts = Array.isArray(phase.discounts) ? phase.discounts : [];
-  discounts.forEach((d, i) => {
-    for (const k of ["coupon", "discount", "promotion_code"] as const) {
+  let n = 0;
+  for (const d of discounts) {
+    // Exactly one of the three per entry, the discount itself first (rework 2 S7).
+    for (const k of ["discount", "coupon", "promotion_code"] as const) {
       const v = isObj(d) ? idOf(d[k]) : null;
-      if (v !== null && ID.test(v)) out.push([`phases[0][discounts][${i}][${k}]`, v]);
+      if (v !== null && ID.test(v)) {
+        out.push([`phases[0][discounts][${n}][${k}]`, v]);
+        n += 1;
+        break;
+      }
     }
-  });
-  const rates = Array.isArray(phase.default_tax_rates) ? phase.default_tax_rates : [];
-  rates.forEach((r, i) => {
-    const v = idOf(r);
-    if (v !== null && ID.test(v)) for (const n of [0, 1]) out.push([`phases[${n}][default_tax_rates][${i}]`, v]);
-  });
+  }
+  // Default tax rates are not restated: automatic tax is on in both phases (Stripe's tax as seller of record), and
+  // Stripe does not take tax rates beside it (rework 2 S7).
   if (isObj(phase.metadata)) for (const [k, v] of Object.entries(phase.metadata)) if (/^[A-Za-z0-9_.-]{1,40}$/.test(k) && typeof v === "string" && v.length <= 500) out.push([`phases[0][metadata][${k}]`, v]);
   return out;
 }
@@ -380,6 +390,8 @@ export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string,
   const tooLate = () => kit.json(409, { error: "plan_change_too_late", detail: "the move to Mythicshot Personal has taken effect or is taking effect now; it can no longer be undone here" });
   const shown = (r: DownRecord | null) => r !== null && (r.state === "down_scheduled" || r.state === "down_releasing" || (r.state === "down_scheduling" && r.schedule !== undefined));
   if (!shown(rec)) return notScheduled(kit);
+  // Waiting for a person (rework 2 P1): nothing more is tried here.
+  if (rec!.stuck === 1) return kit.json(409, { error: "plan_change_undo_unavailable", detail: "the move to Mythicshot Personal cannot be undone here; the operator is told" });
   // A confirmation or an undo still in hand: wait; an undo whose answer was lost may be pressed again from 30 seconds.
   if (rec!.state !== "down_scheduled" && downBusy(rec!, now)) {
     if (!(rec!.state === "down_releasing" && downResendable(rec!, now) === "now")) return kit.busy();
@@ -405,7 +417,21 @@ export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string,
     await settleDown(deps, ws, text!, { ...r0, state: "down_scheduled" }, facts, userId, false).catch(() => "unknown");
     return tooLate();
   }
-  if (facts.price !== r0.from || facts.schedule !== r0.schedule || facts.status !== "active") {
+  // An undo that landed at Stripe and whose answer was lost: found on the old price with no schedule, it is kept (rework 2 S4).
+  if (r0.state === "down_releasing" && facts.price === r0.from && facts.schedule === null && (facts.status === "active" || facts.status === "past_due")) {
+    const fresh: DownRecord = { ...r0, claim: downNonce(), claimed: now };
+    if ((await writeDown(deps, ws, text, fresh)) === "lost") return kit.busy();
+    await writeDown(deps, ws, JSON.stringify(fresh), { ...fresh, state: "down_released", checked: now }, [auditStatement(deps, { event: "plan_change_undone", userId, workspaceId: ws, detail: { plan: "personal", plan_was: r0.plan_was, by: "account" } }, { onlyAfterOneChange: true })]);
+    return kit.json(200, { outcome: "kept" });
+  }
+  // Our schedule attached but the price neither the old one nor Personal (changed in Stripe): nothing released here; the
+  // record is for a person, and the card stops offering the undo (rework 2 P1).
+  if (facts.schedule === r0.schedule && facts.price !== r0.from) {
+    await writeDown(deps, ws, text, { ...r0, stuck: 1, checked: now }).catch(() => "lost");
+    return kit.json(409, { error: "plan_change_undo_unavailable", detail: "the move to Mythicshot Personal cannot be undone here; the operator is told" });
+  }
+  // A past-due subscription may undo too (rework 2 P1); anything else that is not the move any more is settled.
+  if (facts.price !== r0.from || facts.schedule !== r0.schedule || (facts.status !== "active" && facts.status !== "past_due")) {
     if (r0.state === "down_scheduled") await settleDown(deps, ws, text!, r0, facts, userId, false).catch(() => "unknown");
     return notScheduled(kit);
   }
@@ -433,7 +459,7 @@ export async function downUndo(deps: Deps, kit: Kit, ws: string, userId: string,
 async function keptIfSo(deps: Deps, kit: Kit, rec: DownRecord): Promise<Response> {
   const s = await readSubscription(deps, rec.sub);
   if (s === null) return kit.noAnswer();
-  if (s !== "missing" && s.price === rec.from && s.schedule === null && s.status === "active") return kit.json(200, { outcome: "kept" });
+  if (s !== "missing" && s.price === rec.from && s.schedule === null && (s.status === "active" || s.status === "past_due")) return kit.json(200, { outcome: "kept" });
   return notScheduled(kit);
 }
 

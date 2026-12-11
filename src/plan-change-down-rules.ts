@@ -60,6 +60,8 @@ export type DownRecord = {
   foreign?: 1;
   /** The move was shown on the card and ended without the customer's undo (rework 17): the card says so for 30 days. */
   dropped?: 1;
+  /** Done, but our schedule is still attached at Stripe (its release did not land): no move up while it is (rework 2 S2). */
+  attached?: 1;
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -82,7 +84,7 @@ export function downOf(text: string | null): DownRecord | null {
   if (v.schedule !== undefined && (typeof v.schedule !== "string" || !/^sub_sched_[A-Za-z0-9_]{1,250}$/.test(v.schedule))) return null;
   for (const k of ["first", "claimed", "checked", "tries"] as const) if (v[k] !== undefined && !whole(v[k])) return null;
   if (v.claim !== undefined && (typeof v.claim !== "string" || !/^[0-9a-f]{32}$/.test(v.claim))) return null;
-  for (const k of ["stuck", "settling", "foreign", "dropped"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
+  for (const k of ["stuck", "settling", "foreign", "dropped", "attached"] as const) if (v[k] !== undefined && v[k] !== 1) return null;
   if (v.ufirst !== undefined && !whole(v.ufirst)) return null;
   return v as unknown as DownRecord;
 }
@@ -249,9 +251,30 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     if (since !== null && rec.stuck !== 1 && since <= now - DOWN_STUCK_MS) await writeDown(deps, workspaceId, held, { ...cur, stuck: 1, checked: now }).catch(() => "lost");
     return "unknown";
   };
+  // The Personal price on the subscription (or the schedule's Personal phase running): the move is done, never
+  // "released" (rework 2 S1); an undo still open then is for a person (stuck, undo_late). Our schedule, still attached,
+  // is released under the claim's key after its started row, so a move back up is not refused for a year (S2): the
+  // subscription stays on Personal and nothing is charged. A release that does not land leaves `attached`.
+  const done = async (): Promise<"settled" | "unknown"> => {
+    const late = rec.state === "down_releasing";
+    const again = rec.state === "down_done";
+    const keepStuck = late || (again && rec.stuck === 1);
+    let attached = rec.schedule !== undefined && facts !== null && facts.schedule === rec.schedule;
+    if (attached && (await startedRelease(deps, workspaceId, by))) {
+      const r = await releaseSchedule(deps, rec.schedule!, releaseKey(workspaceId, cur));
+      if (r !== null) attached = false;
+    }
+    const { attached: _a, ...rest } = cur;
+    cur = rest;
+    return decide("down_done", again ? "released_after_change" : late ? "undo_late" : "changed", { ...(keepStuck ? { stuck: 1 as const } : {}), ...(attached ? { attached: 1 as const } : {}) });
+  };
   if (facts === null) return unsure();
+  if (rec.state === "down_done" && rec.attached === 1) {
+    if (!(await claim())) return "none";
+    return done();
+  }
+  if (facts.price === rec.to && (rec.state === "down_scheduled" || ((rec.state === "down_scheduling" || rec.state === "down_releasing") && !downBusy(rec, now)))) return (await claim()) ? done() : "none";
   if (rec.state === "down_scheduled") {
-    if (facts.price === rec.to) return (await claim()) ? decide("down_done", "changed") : "none";
     // Cancelled on Stripe's page, or unpaid, with the schedule still attached: released, so the cancellation (or Stripe's
     // own handling of the unpaid subscription) governs and no Personal year is charged on the day (UNCONFIRMED in the sandbox).
     if ((facts.cancelling === true || facts.status === "unpaid") && rec.schedule !== undefined && facts.schedule === rec.schedule) {
@@ -283,6 +306,8 @@ export async function settleDown(deps: Deps, workspaceId: string, text: string, 
     if (id === undefined) return decide(rec.state === "down_releasing" ? "down_released" : "down_failed", rec.state === "down_releasing" ? "released" : "failed");
     const sch = await readSchedule(deps, id, rec);
     if (sch === null) return unsure();
+    // The Personal phase running at Stripe: done, never released mid-phase (rework 2 S1).
+    if (sch !== "gone" && sch.current === "personal" && rec.schedule !== undefined) return done();
     if (rec.state === "down_scheduling" && sch !== "gone" && sch.status === "active" && sch.isTheMove && rec.schedule !== undefined) return decide("down_scheduled", "scheduled");
     // A schedule the record does not name (its creation's answer was lost) is this change's only if Stripe made it within
     // the claim's own time (from a minute before its first claim to the claim's going stale) as one phase on the price
@@ -311,7 +336,8 @@ export function scheduledOf(text: string | null, now: number): { plan: string; a
   const rec = downOf(text);
   if (rec === null || now >= rec.ends) return null;
   const shown = rec.state === "down_scheduled" || rec.state === "down_releasing" || (rec.state === "down_scheduling" && rec.schedule !== undefined);
-  return shown ? { plan: PERSONAL_PLAN_NAME, at: rec.ends, undo: rec.state === "down_scheduled" || !downBusy(rec, now) } : null;
+  // No undo while a claim is in hand, nor once the record waits for a person (rework 2 P1).
+  return shown ? { plan: PERSONAL_PLAN_NAME, at: rec.ends, undo: rec.stuck !== 1 && (rec.state === "down_scheduled" || !downBusy(rec, now)) } : null;
 }
 
 /** For the state answer: whether a move the card showed was dropped without the customer's undo, within DROPPED_KEEP_MS (rework 17). */
@@ -320,7 +346,23 @@ export function droppedOf(text: string | null, now: number): boolean {
   return rec !== null && rec.dropped === 1 && (rec.state === "down_gone" || rec.state === "down_failed") && (rec.checked ?? rec.at) > now - DROPPED_KEEP_MS;
 }
 
-/** For the state answer: whether the subscription names a schedule this site did not make (Personal is not offered then: rework 16). */
-export function foreignOf(text: string | null): boolean {
-  return downOf(text)?.foreign === 1;
+/** For the state answer: whether our schedule is still attached after the move was done (no move up while it is: rework 2 S2). */
+export function attachedOf(text: string | null): boolean {
+  const rec = downOf(text);
+  return rec !== null && rec.state === "down_done" && rec.attached === 1;
+}
+
+/**
+ * The "about to do this" row before a release on the day (rework 2 S2), as a delete writes it (action_started,
+ * schedule_release): by the billing sweep, Stripe's notice, or the account. One write; false when it was not written,
+ * and then nothing is released.
+ */
+async function startedRelease(deps: Deps, workspaceId: string, by: DownActor): Promise<boolean> {
+  const who = by === "sweep" ? { userId: SWEEP_ACTOR, by: "billing_sweep" } : by === null ? { userId: null, by: "stripe_notice" } : { userId: by, by: "account" };
+  try {
+    await deps.db.batch([auditStatement(deps, { event: "action_started", userId: who.userId, workspaceId, detail: { action: "schedule_release", by: who.by } })]);
+    return true;
+  } catch {
+    return false;
+  }
 }

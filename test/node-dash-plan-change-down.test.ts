@@ -107,11 +107,11 @@ describe("the Billing card's scheduled move", () => {
 });
 
 describe("the box, moving down", () => {
-  async function toConfirm(after: Answer) {
+  async function toConfirm(after: Answer, later: Answer = { status: 200, json: scheduledState() }, ends = ENDS) {
     let gets = 0;
     const p = page((r) => {
-      if (r.method === "GET") return { status: 200, json: gets++ === 0 ? essentials({ change_plan: ["personal"] }) : scheduledState() };
-      if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: PREVIEW };
+      if (r.method === "GET") return gets++ === 0 ? { status: 200, json: essentials({ change_plan: ["personal"] }) } : later;
+      if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: { ...PREVIEW, ends } };
       if (r.path === "/api/v1/billing/plan-change") return after;
       throw new Error(`unexpected ${r.method} ${r.path}`);
     });
@@ -124,11 +124,11 @@ describe("the box, moving down", () => {
     return p;
   }
 
-  it("the confirmation step writes both days in the viewer's own time, the undo's the last whole day before the change", async () => {
+  it("the confirmation step writes its days in the viewer's own time, one day for all three as the mockup has it", async () => {
     const p = await toConfirm({ status: 200, json: { outcome: "scheduled", plan: "personal", at: ENDS } });
     const lines = p.$("pc-lines")!.all().filter((e) => e.tagName === "dd").map((e) => e.textContent);
     expect(lines[0]).toBe("19 January 2027");
-    expect(p.text("pc-foot")).toBe("Nothing is sent back for the time already paid. You can undo this until 18 January 2027.");
+    expect(p.text("pc-foot")).toBe("Nothing is sent back for the time already paid. You can undo this until 19 January 2027.");
     expect(p.text("pc-go")).toBe("Change on 19 January 2027");
     p.$("pc-go")!.click();
     await p.settle();
@@ -152,3 +152,113 @@ describe("the box, moving down", () => {
     expect(p.$("pc-message")!.hidden).toBe(false);
   });
 });
+
+describe("rework round 2: the days (P3)", () => {
+  async function days(tz: string, ends: number) {
+    process.env.TZ = tz;
+    try {
+      let gets = 0;
+      const p = page((r) => {
+        if (r.method === "GET") return { status: 200, json: gets++ === 0 ? essentials({ change_plan: ["personal"] }) : essentials({ scheduled_change: { plan: "Mythicshot Personal", at: ends, undo: true }, next_payment_at: ends }) };
+        if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: { ...PREVIEW, ends } };
+        return { status: 200, json: { outcome: "scheduled", plan: "personal", at: ends } };
+      });
+      await p.settle();
+      p.$("bc-change")!.click();
+      (p.doc.root.all().find((e) => e.tagName === "input" && e.value === "personal") as FakeElement).click();
+      p.$("pc-next")!.click();
+      await p.settle();
+      const keep = p.$("pc-lines")!.all().filter((e) => e.tagName === "dd")[0]!.textContent;
+      const foot = p.text("pc-foot")!;
+      const go = p.text("pc-go")!;
+      p.$("pc-go")!.click();
+      await p.settle();
+      const card = p.text("bc-sched-text")!;
+      const next = p.doc.root.all().find((e) => e.getAttribute("data-row") === "next-payment" || (e.tagName === "div" && e.textContent.startsWith("Next payment")))?.textContent ?? "";
+      return { keep, until: foot.replace("Nothing is sent back for the time already paid. You can undo this until ", "").replace(/\.$/, ""), go: go.replace("Change on ", ""), card: card.replace("Changes to Mythicshot Personal on ", "").replace(/\.$/, ""), next };
+    } finally {
+      process.env.TZ = "America/Los_Angeles";
+    }
+  }
+
+  it("Los Angeles: the evening before the UTC day, the same day in all places, the card's Next payment row included", async () => {
+    const d = await days("America/Los_Angeles", ENDS);
+    expect([d.keep, d.until, d.go, d.card]).toEqual(["19 January 2027", "19 January 2027", "19 January 2027", "19 January 2027"]);
+    expect(d.next).toContain("19 January 2027");
+  });
+
+  it("UTC+13: the same UTC moment is already the 20th", async () => {
+    const d = await days("Etc/GMT-13", ENDS);
+    expect([d.keep, d.until, d.go, d.card]).toEqual(["20 January 2027", "20 January 2027", "20 January 2027", "20 January 2027"]);
+  });
+
+  it("exactly at local midnight: the change is on the 20th, the undo until the 19th", async () => {
+    const d = await days("America/Los_Angeles", Date.UTC(2027, 0, 20, 8));
+    expect([d.keep, d.until, d.go, d.card]).toEqual(["20 January 2027", "19 January 2027", "20 January 2027", "20 January 2027"]);
+  });
+
+  it("a day the clocks change: 03:00 on 14 March is that day; its midnight the day before for the undo", async () => {
+    const at3 = await days("America/Los_Angeles", Date.UTC(2027, 2, 14, 10));
+    expect([at3.keep, at3.until, at3.go]).toEqual(["14 March 2027", "14 March 2027", "14 March 2027"]);
+    const atMidnight = await days("America/Los_Angeles", Date.UTC(2027, 2, 14, 8));
+    expect([atMidnight.keep, atMidnight.until]).toEqual(["14 March 2027", "13 March 2027"]);
+  });
+});
+
+describe("rework round 2: the undo's refusals (P2), P4 and P5", () => {
+  const LINES: Record<string, string> = {
+    plan_change_too_late: "It is too late to undo this here: your plan is changing to Mythicshot Personal now.",
+    plan_change_not_scheduled: "No move to Mythicshot Personal is scheduled any more. Your plan stays as it is.",
+    plan_change_undo_unavailable: "We could not undo this here. We have been told and are looking into it.",
+    plan_change_no_answer: "Stripe did not answer in time. Press the button again.",
+    plan_change_busy: "Stripe did not answer in time. Press the button again.",
+  };
+  for (const [error, said] of Object.entries(LINES)) {
+    it(`${error}: its own line on the card, shown and focused`, async () => {
+      const p = page((r) => (r.method === "GET" ? { status: 200, json: scheduledState() } : { status: error === "plan_change_no_answer" ? 502 : 409, json: { error } }));
+      await p.settle();
+      p.$("bc-undo")!.click();
+      await p.settle();
+      const line = p.doc.root.all().find((e) => e.getAttribute("role") === "status" && !e.hidden && e.textContent === said);
+      expect(line, error).toBeDefined();
+      expect(p.doc.activeElement).toBe(line);
+    });
+  }
+
+  it("P4: the box's not-offered answer for an Essentials subscriber redraws the card with no \"Your plan is now\" claim", async () => {
+    let gets = 0;
+    const p = page((r) => {
+      if (r.method === "GET") return { status: 200, json: gets++ === 0 ? essentials({ change_plan: ["personal"] }) : essentials({ change_plan: ["personal"] }) };
+      return { status: 409, json: { error: "plan_change_not_offered" } };
+    });
+    await p.settle();
+    p.$("bc-change")!.click();
+    (p.doc.root.all().find((e) => e.tagName === "input" && e.value === "personal") as FakeElement).click();
+    p.$("pc-next")!.click();
+    await p.settle();
+    expect(p.$("pc-dialog")).toBeNull();
+    expect(p.doc.root.all().some((e) => e.textContent.startsWith("Your plan is now"))).toBe(false);
+  });
+
+  it("P5: scheduled, and the state cannot be read after: the card says the move from the confirmation's answer", async () => {
+    const p = await toConfirmOutside({ status: 200, json: { outcome: "scheduled", plan: "personal", at: ENDS } }, "network");
+    p.$("pc-go")!.click();
+    await p.settle();
+    expect(p.doc.root.all().some((e) => !e.hidden && e.textContent === "Changes to Mythicshot Personal on 19 January 2027.")).toBe(true);
+  });
+});
+
+async function toConfirmOutside(after: Answer, later: Answer) {
+  let gets = 0;
+  const p = page((r) => {
+    if (r.method === "GET") return gets++ === 0 ? { status: 200, json: essentials({ change_plan: ["personal"] }) } : later;
+    if (r.path === "/api/v1/billing/plan-change/preview") return { status: 200, json: PREVIEW };
+    return after;
+  });
+  await p.settle();
+  p.$("bc-change")!.click();
+  (p.doc.root.all().find((e) => e.tagName === "input" && e.value === "personal") as FakeElement).click();
+  p.$("pc-next")!.click();
+  await p.settle();
+  return p;
+}

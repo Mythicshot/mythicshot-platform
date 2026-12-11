@@ -66,7 +66,7 @@ import type { Config, Deps, FileStore } from "../ports.ts";
 import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
 import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
-import { claimBusy, readChange, recordOf, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
+import { claimBusy, readChange, recordOf, takenBy, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
 import { DOWN_OPEN_STATES, downBusy, downOf, type DownRecord } from "../plan-change-down-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
@@ -299,6 +299,9 @@ const usage = (name: string): string[] => [
   "      On a site with billing: print the workspace's plan change in hand (Mythicshot Personal to Essentials): its state, the amounts and the Stripe ids. Changes nothing.",
   "  plan-change clear <workspace id>",
   "      Remove it, so the subscriber can ask for a new preview: after money taken without the change was put right in Stripe, or a change stuck at Stripe was looked at. Refuses while Stripe still holds the change. Recorded in the audit record.",
+  // UNAPPROVED wording (rework 2 S6: the flag's usage line and its description)
+  "  plan-change clear <workspace id> --paid-handled",
+  "      The same, after a payment taken for the change was refunded or credited in Stripe. Recorded in the audit record as handled.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -368,6 +371,12 @@ export const PLAN_CHANGE_SAID = {
     `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
   ],
   scheduleHeld: "Stripe still holds a schedule on this subscription, so nothing was cleared. Release it in Stripe first (the move then does not happen), then run this again.",
+  // UNAPPROVED wording (rework 2 S6: a payment taken for the change; P8: a move down's flags in show)
+  paidTaken: "A payment was taken for this change, so nothing was cleared. Refund or credit it in Stripe, then run this again with --paid-handled.",
+  downFlags: (r: DownRecord): string => {
+    const f = [r.stuck === 1 ? "stuck (the operator was told)" : null, r.foreign === 1 ? "foreign (a schedule made in Stripe is on the subscription)" : null, r.dropped === 1 ? "dropped (the card says the move is no longer scheduled)" : null, r.attached === 1 ? "attached (the site's schedule is still on the subscription after the move)" : null].filter((x) => x !== null);
+    return `Flags: ${f.length === 0 ? "none" : f.join(", ")}.`;
+  },
 } as const;
 
 export const PLAN_SAID = {
@@ -491,7 +500,7 @@ type Parsed =
   | { kind: "jobs-stop" }
   | { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null }
   | { kind: "plan-list" }
-  | { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }
+  | { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -555,6 +564,8 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   // plan-change show|clear <workspace id>, exactly.
   if (argv[0] === "plan-change") {
     if (argv.length === 3 && (argv[1] === "show" || argv[1] === "clear") && /^ws_[0-9a-f]{24}$/.test(argv[2])) return { kind: "plan-change", action: argv[1], workspaceId: argv[2] };
+    // clear … --paid-handled: a payment taken for the change was refunded or credited in Stripe by a person (rework 2 S6).
+    if (argv.length === 4 && argv[1] === "clear" && /^ws_[0-9a-f]{24}$/.test(argv[2]) && argv[3] === "--paid-handled") return { kind: "plan-change", action: "clear", workspaceId: argv[2], paidHandled: true };
     return null;
   }
   // The terms commands take words, not options: exactly these shapes and nothing more.
@@ -1863,7 +1874,7 @@ async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "e
  * change's subscription at Stripe (one call) when it may still hold the change, refusing while it holds a pending update
  * or a confirmation is being sent; one plan_change_cleared row under the operator's fixed id, by "cli", with the state.
  */
-async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string; paidHandled?: boolean }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   if (!billingConfigured(deps.config)) {
     out(PLAN_SAID.noBilling);
     return 0;
@@ -1886,6 +1897,7 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
     return 0;
   }
   const now = (opts.now ?? Date.now)();
+  let paidSeen = false;
   if (claimBusy(rec, now)) {
     out(PLAN_CHANGE_SAID.busy);
     return 1;
@@ -1944,10 +1956,18 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
           return 1;
         }
         const change = (i: unknown) => i !== null && typeof i === "object" && (i as Record<string, unknown>).billing_reason === "subscription_update";
-        const paidFor = (i: unknown) => (i as Record<string, unknown>).status === "paid" && (i as Record<string, unknown>).amount_paid !== 0;
-        if (data.some((i) => change(i) && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft" || paidFor(i)))) {
+        // Paid from the card or from the customer's credit (rework 2 R1): money taken, its own refusal unless handled (S6).
+        const paidFor = (i: unknown) => (i as Record<string, unknown>).status === "paid" && takenBy(i as Record<string, unknown>) !== null;
+        if (data.some((i) => change(i) && ((i as Record<string, unknown>).status === "open" || (i as Record<string, unknown>).status === "draft"))) {
           out(PLAN_CHANGE_SAID.invoiceOpen);
           return 1;
+        }
+        if (data.some((i) => change(i) && paidFor(i))) {
+          if (parsed.paidHandled !== true) {
+            out(PLAN_CHANGE_SAID.paidTaken);
+            return 1;
+          }
+          paidSeen = true;
         }
         const last = data.at(-1) as Record<string, unknown> | undefined;
         if (body!.has_more !== true || last === undefined || typeof last.id !== "string") break;
@@ -1973,7 +1993,7 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
   try {
     await deps.db.batch([
       { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, read.text] },
-      auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli" } }, { onlyAfterOneChange: true }),
+      auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli", ...(paidSeen ? { paid_handled: 1 } : {}) } }, { onlyAfterOneChange: true }),
     ]);
   } catch (err) {
     if (!isNotNullViolation(err)) throw err;
@@ -1992,6 +2012,7 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
 async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions, text: string, rec: DownRecord): Promise<number> {
   if (parsed.action === "show") {
     for (const line of PLAN_CHANGE_SAID.showDown(parsed.workspaceId, rec)) out(line);
+    out(PLAN_CHANGE_SAID.downFlags(rec));
     return 0;
   }
   const now = (opts.now ?? Date.now)();

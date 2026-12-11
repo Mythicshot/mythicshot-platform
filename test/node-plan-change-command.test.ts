@@ -117,7 +117,7 @@ describe("plan-change", () => {
       await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
       s.stripe.subscriptions.get("sub_A")!.schedule = down.schedule;
       const shown = await run(s, ["plan-change", "show", s.ws]);
-      expect(shown.lines).toEqual(PLAN_CHANGE_SAID.showDown(s.ws, down as never));
+      expect(shown.lines).toEqual([...PLAN_CHANGE_SAID.showDown(s.ws, down as never), PLAN_CHANGE_SAID.downFlags(down as never)]);
       expect(shown.lines[0]).toContain("to Mythicshot Personal on ");
       expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.scheduleHeld] });
       s.stripe.subscriptions.get("sub_A")!.schedule = null;
@@ -134,7 +134,31 @@ describe("plan-change", () => {
       const inv = (id: string, status: string, reason: string) => ({ id, object: "invoice", status, billing_reason: reason, customer: "cus_A", subscription: "sub_A", parent: { subscription_details: { subscription: "sub_A" } }, created: Math.floor((NOW - 3_000_000) / 1000), amount_paid: 5200 });
       for (let n = 0; n < 120; n++) s.stripe.invoices.set(`in_1Cycle${String(n).padStart(16, "0")}`, inv(`in_1Cycle${String(n).padStart(16, "0")}`, "paid", "subscription_cycle"));
       s.stripe.invoices.set("in_1Paidzzzzzzzzzzzzzzzz", { ...inv("in_1Paidzzzzzzzzzzzzzzzz", "paid", "subscription_update"), created: Math.floor((NOW - 3_600_000) / 1000) });
-      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.invoiceOpen] });
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.paidTaken] });
+    } finally {
+      s.db.close();
+    }
+  });
+
+  it("rework 2 S6: a PAID change invoice (also one paid from credit) has its own refusal, and --paid-handled clears it, saying so in the audit row", async () => {
+    const s = await site("unknown");
+    try {
+      s.stripe.invoices.set("in_1Paidcreditzzzzzzzzzz", { id: "in_1Paidcreditzzzzzzzzzz", object: "invoice", status: "paid", billing_reason: "subscription_update", customer: "cus_A", subscription: "sub_A", parent: { subscription_details: { subscription: "sub_A" } }, created: Math.floor((NOW - 3_000_000) / 1000), amount_paid: 0, total: 5200, starting_balance: -5200, ending_balance: 0 });
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.paidTaken] });
+      expect(await run(s, ["plan-change", "clear", s.ws, "--paid-handled"])).toEqual({ code: 0, lines: [PLAN_CHANGE_SAID.cleared(s.ws, "unknown")] });
+      const rows = await s.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'plan_change_cleared'");
+      expect(rows.map((r) => JSON.parse(r.detail))).toEqual([{ state: "unknown", by: "cli", paid_handled: 1 }]);
+    } finally {
+      s.db.close();
+    }
+  });
+
+  it("rework 2 P8: show prints a move down's flags", async () => {
+    const down = { v: 1, kind: "down", token: "b".repeat(32), state: "down_failed", plan_was: "yearly", sub: "sub_A", customer: "cus_A", from: "price_FAKE_YEARLY", to: "price_FAKE_PERSONAL", ends: NOW + 30 * 86_400_000, amount: 3600, cur: "usd", at: NOW - 3_600_000, stuck: 1, foreign: 1, dropped: 1 };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
+      expect((await run(s, ["plan-change", "show", s.ws])).lines).toContain("Flags: stuck (the operator was told), foreign (a schedule made in Stripe is on the subscription), dropped (the card says the move is no longer scheduled).");
     } finally {
       s.db.close();
     }
