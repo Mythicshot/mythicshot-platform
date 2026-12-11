@@ -1277,8 +1277,17 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await until("undone and filled", async () => (await veils()) === 0);
       expect(await offPatch()).toBe(0);
 
-      // Replace text: a frame over HELLO; its old text is read, its area erased, the box opens with the guesses in the toolbar.
+      // A new Replace text's box open and Delete pressed: nothing is made, nothing to undo back to.
       await ev(`(__key("Escape"), __key("i"), true)`);
+      const undoBefore = (await ev<{ undo: boolean }>(`__state()`)).undo;
+      await ev(`(__drag(36, 42, 132, 70), true)`);
+      await until("the text box", async () => ev<boolean>(`!document.getElementById("ie-textpop").hidden`));
+      await ev(`(document.querySelector(".ie-toolbar [data-act=delete]").click(), true)`);
+      report.deletedWhileTyping = await ev(`({ open: !document.getElementById("ie-textpop").hidden, msg: __msg(), undo: !document.getElementById("ie-undo").disabled, veils: [...document.getElementById("ie-chrome").querySelectorAll("rect")].filter((r) => r.getAttribute("fill") === "#77737f").length })`);
+      expect(report.deletedWhileTyping).toMatchObject({ open: false, undo: undoBefore, veils: 0 });
+      expect((report.deletedWhileTyping as { msg: string }).msg).toMatch(/– Cancelled\. Nothing changed\.$/);
+
+      // Replace text: a frame over HELLO; its old text is read, its area erased, the box opens with the guesses in the toolbar.
       await ev(`(__drag(36, 42, 132, 70), true)`);
       await until("the text box", async () => ev<boolean>(`!document.getElementById("ie-textpop").hidden`));
       report.retext = await ev(`({ placeholder: document.getElementById("ie-text-in").placeholder, keys: document.getElementById("ie-text-keys").textContent, font: document.querySelector(".ie-toolbar .ie-font").value, keep: document.querySelector(".ie-toolbar .ie-keep").value, size: document.querySelector(".ie-toolbar .ie-dv[data-prop=size]").value, textwrap: !document.querySelector(".ie-toolbar .ie-textwrap").hidden, msg: __msg() })`);
@@ -1388,7 +1397,17 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await ev(`(window.__frames = 0, window.__count = () => { window.__frames++; requestAnimationFrame(window.__count); }, requestAnimationFrame(window.__count), true)`);
       const t0 = Date.now();
       await ev(`(__key("x"), __drag(6, 6, 994, 994), window.__frames = 0, true)`);
-      // Save at once, the fill still being made: the save waits for it.
+      // Save at once, the fill still being made: the dialog stays, the status line says why, and Cancel ends the wait with nothing saved.
+      report.waiting = await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), { msg: __msg(), open: !document.getElementById("ie-dialog").hidden, replaceOff: document.querySelector("#ie-dialog [data-save=replace]").disabled })`);
+      expect(report.waiting).toMatchObject({ open: true, replaceOff: true });
+      expect((report.waiting as { msg: string }).msg).toMatch(/– Finishing the touch-ups before saving…$/);
+      await ev(`(document.querySelector("#ie-dialog [data-save=cancel]").click(), true)`);
+      await wait(1500);
+      const afterCancel = await ev<{ open: boolean; msg: string }>(`({ open: !document.getElementById("ie-dialog").hidden, msg: __msg() })`);
+      expect(afterCancel.open).toBe(false);
+      expect(afterCancel.msg).not.toMatch(/replaced|Saving/);
+      expect((await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace ?? null).toBeNull();
+      // Saved again: it waits, if it must, then saves.
       await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       let saved = "";
       for (let i = 0; i < 1200; i++) {

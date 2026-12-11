@@ -6,7 +6,7 @@
 // Tested in test/image-note.test.ts.
 import { touchesUp, type Item } from "../draw/model.ts";
 
-/** The note's text (decision 6's example line, as the build brief gave it). */
+/** The note's text. Approved wording (Ember for Alex, 11 Dec 2026). */
 export const TOUCH_NOTE = "Touched up in Mythicshot: erased or replaced content";
 
 /** The note a picture with these items carries, or null when it has no touch-up. */
@@ -55,6 +55,8 @@ function jpegInsertAt(b: Uint8Array): number {
 
 /** The encoded file with the note written into it; any other bytes (another format, a damaged file) unchanged. */
 export function withNote(bytes: Uint8Array, note: string): Uint8Array {
+  // Written once: a file that carries it already is left as it is.
+  if (noteOf(bytes) === note) return bytes;
   const text = latin1(note);
   if (isPng(bytes)) {
     const data = new Uint8Array([...latin1("Comment"), 0, ...text]);

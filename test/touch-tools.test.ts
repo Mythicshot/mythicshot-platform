@@ -5,8 +5,9 @@
 // the old text's left edge, centre or right edge), and the tools that make them. Pure: no canvas.
 import { describe, expect, it } from "vitest";
 import { KINDS, kindOf, type Painter } from "../src/draw/kinds.ts";
-import { bounds, defaultStyle, hidesSomething, hits, handles, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
-import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, type Measure } from "../src/draw/retext.ts";
+import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
+import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, type Measure } from "../src/draw/retext.ts";
+import { TOUCH_WORDS, readingLine, refusalLine } from "../src/image/words.ts";
 import { TOOLS, dragTo, pressOutcome, startDrag, startStyles, toolOf } from "../src/draw/tools.ts";
 import { analyseText, type TextAnalysis } from "../src/touch/text.ts";
 import { textCases } from "./touch-pictures.ts";
@@ -142,5 +143,65 @@ describe("Replace text's placing", () => {
     calls.length = 0;
     kindOf(base).draw(g as unknown as Painter, base, () => 0, null);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("the state Replace text's new text is drawn and measured in (F1)", () => {
+  /** A canvas context stand-in with every text setting, recording the settings at each fillText. */
+  function textCtx() {
+    const seen: Record<string, unknown>[] = [];
+    const g: Record<string, unknown> = { font: "", fillStyle: "", textAlign: "start", textBaseline: "top", fontKerning: "auto", letterSpacing: "3px", wordSpacing: "2px", direction: "rtl", fontStretch: "condensed", fontVariantCaps: "small-caps", textRendering: "optimizeSpeed", lineWidth: 1, lineCap: "", lineJoin: "", strokeStyle: "" };
+    const keys = ["font", "textAlign", "textBaseline", "fontKerning", "letterSpacing", "wordSpacing", "direction", "fontStretch", "fontVariantCaps", "textRendering"];
+    for (const m of ["beginPath", "moveTo", "lineTo", "closePath", "rect", "fill", "stroke", "fillRect", "setLineDash"]) g[m] = () => {};
+    g.fillText = () => seen.push(Object.fromEntries(keys.map((k) => [k, g[k]])));
+    return { g, seen };
+  }
+  const placed = layoutRetext({ ...retextFrom(found(), { x: 100, y: 50, w: 70, h: 24 }, "lines", "left", 1, style, measure), text: "Total" }, measure);
+  const WANT = { textAlign: "left", textBaseline: "alphabetic", fontKerning: "normal", letterSpacing: "0px", wordSpacing: "0px", direction: "ltr", fontStretch: "normal", fontVariantCaps: "normal", textRendering: "auto" };
+
+  it("sets every setting that changes text, the same whatever was drawn before it (an annotation's text sets kerning off)", () => {
+    const { g, seen } = textCtx();
+    const text: Item = { id: 9, kind: "text", x: 5, y: 5, text: "Hi", style };
+    kindOf(text).draw(g as unknown as Painter, text, () => 10, null);
+    kindOf(placed).draw(g as unknown as Painter, placed, () => 10, null);
+    const fresh = textCtx();
+    kindOf(placed).draw(fresh.g as unknown as Painter, placed, () => 10, null);
+    expect(seen[1]).toEqual({ font: retextFont(placed), ...WANT });
+    expect(fresh.seen[0]).toEqual(seen[1]);
+    // And an annotation's text after it is drawn as it always was (its own settings, kerning off).
+    kindOf(text).draw(g as unknown as Painter, text, () => 10, null);
+    expect(seen[2].fontKerning).toBe("none");
+  });
+
+  it("the page measures in exactly that state", () => {
+    const { g } = textCtx();
+    retextState(g as never, retextFont(placed));
+    expect(Object.fromEntries(Object.keys(WANT).map((k) => [k, g[k]]))).toEqual(WANT);
+    expect(g.font).toBe(retextFont(placed));
+  });
+});
+
+describe("clicks", () => {
+  it("an annotation is hit before a touch-up, whatever their order (a touch-up is painted under every annotation)", () => {
+    const arrow: Item = { id: 1, kind: "arrow", x1: 10, y1: 30, x2: 90, y2: 30, style };
+    const e: Item = { id: 2, kind: "erase", x: 0, y: 0, w: 100, h: 60, mode: "lines", style };
+    expect(itemAt([arrow, e], { x: 50, y: 30 }, 2, () => 0)?.id).toBe(1);
+    expect(itemAt([e, arrow], { x: 50, y: 30 }, 2, () => 0)?.id).toBe(1);
+    expect(itemAt([arrow, e], { x: 50, y: 50 }, 2, () => 0)?.id).toBe(2);
+  });
+});
+
+describe("the status lines for a refusal (the page's mapping)", () => {
+  it("a reading: a failure, too small, too large, and every other reason (known or not) as no text", () => {
+    expect([readingLine(null), readingLine("small"), readingLine("large")]).toEqual([TOUCH_WORDS.readFailed, TOUCH_WORDS.bigger, TOUCH_WORDS.retextLarge]);
+    for (const r of ["busy", "flat", "low-contrast", "not-text", "lines", "shape", "invalid", "no-surroundings", "a-reason-added-later"]) expect(readingLine(r), r).toBe(TOUCH_WORDS.noText);
+  });
+
+  it("a fill: too small, outside, too large alone or with a neighbour, and Replace text's own line for size", () => {
+    expect([refusalLine("invalid", false), refusalLine("outside", false), refusalLine("large", false), refusalLine("joint", false), refusalLine("large", true), refusalLine("joint", true)]).toEqual([TOUCH_WORDS.bigger, TOUCH_WORDS.outside, TOUCH_WORDS.tooLarge, TOUCH_WORDS.joint, TOUCH_WORDS.retextLarge, TOUCH_WORDS.joint]);
+    expect(TOUCH_WORDS.joint).toBe("That area and the touch-up next to it are too large to fill together. Use a smaller box, or one further away.");
+    expect(TOUCH_WORDS.retextLarge).toBe("That box is too large. Drag closer around the words.");
+    expect(TOUCH_WORDS.readFailed).toBe("The text could not be read. Drag the box again.");
+    expect(TOUCH_WORDS.finishing).toBe("Finishing the touch-ups before saving…");
   });
 });

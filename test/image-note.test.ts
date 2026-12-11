@@ -122,6 +122,9 @@ describe("the note in a touched-up picture", () => {
     expect(Buffer.from(pixelsOf(noted)).equals(Buffer.from(px))).toBe(true);
     expect(imageInfo(noted)).toEqual({ type: "png", width: w, height: h });
     expect([noteOf(noted), noteOf(file)]).toEqual([TOUCH_NOTE, null]);
+    // Written once: a file that has it already is left as it is.
+    expect(withNote(noted, TOUCH_NOTE)).toEqual(noted);
+    expect(withNote(withNote(JPEG, TOUCH_NOTE), TOUCH_NOTE)).toEqual(withNote(JPEG, TOUCH_NOTE));
   });
 
   it("a JPEG: a comment segment after the application segments, the rest of the file byte for byte as encoded", () => {

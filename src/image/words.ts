@@ -135,14 +135,22 @@ export const TOUCH_WORDS = {
   cancelled: "Cancelled. Nothing changed.",
   // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, no text in the box (and every other refusal of the reading).
   noText: "No text found in that box. Drag closer around the words.",
-  // UNAPPROVED wording: the engine refuses a box over its size limit, so nothing was erased.
+  // Approved wording (Ember for Alex, 11 Dec 2026): the engine refuses a box over its size limit, so nothing was erased.
   tooLarge: "That area is too large to erase at once. Drag a smaller box.",
-  // UNAPPROVED wording: an erase box that does not touch the picture (dragged in the margin beside it).
+  // Approved wording (Ember for Alex, 11 Dec 2026): an erase box that does not touch the picture (dragged in the margin beside it).
   outside: "Nothing was erased: the box is outside the picture.",
-  // UNAPPROVED wording: the browser's worker failed to make a fill (or could not start), so nothing was erased.
+  // Approved wording (Ember for Alex, 11 Dec 2026): the browser's worker failed to make a fill (or could not start), so nothing was erased.
   fillFailed: "Nothing was erased: the browser could not fill the gap. Delete it or move it to try again.",
-  // UNAPPROVED wording: Save or Download with a fill that failed, or did not finish.
+  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Download with a fill that failed, or did not finish.
   saveBlocked: "A touch-up could not be filled, so nothing was saved. Delete it or move it, then save again.",
+  // Approved wording (Ember for Alex, 11 Dec 2026): a box refused only because it would be filled together with a touch-up next to it.
+  joint: "That area and the touch-up next to it are too large to fill together. Use a smaller box, or one further away.",
+  // Approved wording (Ember for Alex, 11 Dec 2026): a Replace text box over the size limit.
+  retextLarge: "That box is too large. Drag closer around the words.",
+  // Approved wording (Ember for Alex, 11 Dec 2026): the worker could not read the old text (nothing was made).
+  readFailed: "The text could not be read. Drag the box again.",
+  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Download waiting for the touch-ups' fills (Cancel stops it).
+  finishing: "Finishing the touch-ups before saving…",
 } as const;
 
 /** NEW: why the new picture was not made in the browser. */
@@ -175,4 +183,23 @@ export const SEND_FAILED: Record<UploadFailure, string> = {
 export function notYet(label: string): string {
   const at = label.indexOf("  (");
   return (at >= 0 ? label.slice(0, at) : label).trim() + TEXT.notYet;
+}
+
+/**
+ * The status line for a Replace text reading that made nothing: the worker failed (null), the box too small
+ * or too large, or any other reason, known or not, as no text found.
+ */
+export function readingLine(reason: string | null): string {
+  if (reason === null) return TOUCH_WORDS.readFailed;
+  if (reason === "small") return TOUCH_WORDS.bigger;
+  if (reason === "large") return TOUCH_WORDS.retextLarge;
+  return TOUCH_WORDS.noText;
+}
+
+/** The status line for a touch-up the engine would refuse (nothing is erased): an Erase's, or a Replace text's (`retext`). */
+export function refusalLine(reason: "invalid" | "outside" | "large" | "joint", retext: boolean): string {
+  if (reason === "joint") return TOUCH_WORDS.joint;
+  if (reason === "large") return retext ? TOUCH_WORDS.retextLarge : TOUCH_WORDS.tooLarge;
+  if (reason === "outside") return TOUCH_WORDS.outside;
+  return TOUCH_WORDS.bigger;
 }

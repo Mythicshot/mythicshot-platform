@@ -25,6 +25,41 @@ export const guessBold = (strokeQ: number, cap: number, face: Typeface): boolean
 /** The canvas font of a Replace text object: regular or bold (decision 8), its size, its family. */
 export const retextFont = (it: Pick<RetextItem, "bold" | "font" | "style">): string => `${it.bold ? 700 : 400} ${it.style.size}px ${FAMILY[it.font]}`;
 
+/** The text settings of a canvas context that change how a line is drawn or measured (the optional ones exist in every current browser). */
+export type TextState = {
+  font: string;
+  textAlign: string;
+  textBaseline: string;
+  fontKerning?: string;
+  letterSpacing?: string;
+  wordSpacing?: string;
+  direction?: string;
+  fontStretch?: string;
+  fontVariantCaps?: string;
+  textRendering?: string;
+};
+
+/**
+ * Sets every text setting of `g` for Replace text's new text in `font`, the same on the screen's canvas, the
+ * canvas a save flattens into and the canvas that measures it, whatever was drawn there before (an
+ * annotation's text turns kerning off on the same context): kerning on, no extra spacing, left to right.
+ */
+export function retextState(g: TextState, font: string): void {
+  g.font = font;
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  const set = (k: keyof TextState, v: string) => {
+    if (k in g) (g as Record<string, string>)[k] = v;
+  };
+  set("fontKerning", "normal");
+  set("letterSpacing", "0px");
+  set("wordSpacing", "0px");
+  set("direction", "ltr");
+  set("fontStretch", "normal");
+  set("fontVariantCaps", "normal");
+  set("textRendering", "auto");
+}
+
 /** A line's ink measured in a font, as a canvas's measureText gives it: left and right of the start, above and below the baseline. */
 export type Measure = (text: string, font: string) => { left: number; right: number; ascent: number; descent: number };
 

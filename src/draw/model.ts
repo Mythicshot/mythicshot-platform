@@ -37,9 +37,14 @@ export const bounds = (it: Item, widthOf: WidthOf): Box => kindOf(it).bounds(it,
 /** Whether `p` touches the item within `tol` picture pixels plus half its line width (the desktop's Item::hit). */
 export const hits = (it: Item, p: Point, tol: number, widthOf: WidthOf): boolean => kindOf(it).hit(it, p, tol + it.style.width / 2, widthOf);
 
-/** The topmost item under `p`, or null. */
+/**
+ * The topmost item under `p`, or null. A touch-up is part of the picture, painted under every annotation
+ * (Plan 21), so annotations are hit first, then touch-ups, each topmost first.
+ */
 export function itemAt(items: readonly Item[], p: Point, tol: number, widthOf: WidthOf): Item | null {
-  for (let i = items.length - 1; i >= 0; i--) if (hits(items[i], p, tol, widthOf)) return items[i];
+  for (const touch of [false, true]) {
+    for (let i = items.length - 1; i >= 0; i--) if ((kindOf(items[i]).layer === "touch") === touch && hits(items[i], p, tol, widthOf)) return items[i];
+  }
   return null;
 }
 

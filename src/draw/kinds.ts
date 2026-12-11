@@ -12,7 +12,7 @@
 //
 // Drawing goes through Painter, the part of a canvas's 2D context the kinds use, so the kinds carry
 // no document type and are tested with a recording stand-in (test/draw-kinds.test.ts).
-import { retextFont } from "./retext.ts";
+import { retextFont, retextState, type TextState } from "./retext.ts";
 import { ascentOf, canvasFont, lineHeight, linesOf, measureText, wrapText, type WidthOf } from "./text.ts";
 import {
   MAX_PEN_POINTS,
@@ -372,9 +372,7 @@ const retext: KindDef<RetextItem> = {
   drawnLength: () => Infinity,
   draw: (g, it, _w, mono) => {
     if (it.text === "") return;
-    g.font = retextFont(it);
-    g.textBaseline = "alphabetic";
-    g.textAlign = "left";
+    retextState(g as unknown as TextState, retextFont(it));
     g.fillStyle = mono ?? it.style.stroke;
     g.fillText(it.text, it.at.x, it.at.y);
   },

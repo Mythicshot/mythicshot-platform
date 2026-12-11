@@ -5,10 +5,12 @@
 // test/touch-fill.test.ts and test/touch-privacy.test.ts with the real engine.
 //
 // The rules it keeps:
-// - The engine reads the ORIGINAL picture only (never an annotation, never a pixel inside the box), in the
-//   loaded picture's own pixels, so a crop changes nothing of a fill and an arrow over an erase stays an arrow.
-// - Every Obfuscate area is hidden in what the engine reads, as the renderer hides it on the picture, so
-//   an erase beside or over one never carries what was hidden out of it.
+// - The engine reads the ORIGINAL picture only (never an annotation, never a pixel inside the box), so an
+//   arrow over an erase stays an arrow. An applied crop is the picture's edge: the engine is given the
+//   picture shown (coordinates on it) and never reads what the crop removed; the crop is part of a job.
+// - Every Obfuscate area is hidden in what the engine reads, as the renderer hides it on the picture, and
+//   before any hiding every touch-up's patch is made a fixed neutral colour (NEUTRAL), so nothing inside
+//   a touch-up reaches a block mean or a blur, for that touch-up or for any other.
 // - Touch-ups that would read each other's boxes (the work area of one reaching the patch of another)
 //   are filled as one box around them all, so no fill ever reads what another one erased.
 // - The worker is sent only the part of the picture the engine reads (its work area, or a text box and
@@ -18,7 +20,7 @@
 // - An empty patch (invalid, outside, large) is refused before anything is sent: nothing was erased.
 import { kindOf } from "../draw/kinds.ts";
 import { norm, type Box, type Crop, type FillMode, type HideAs, type Item, type Typeface } from "../draw/model.ts";
-import { hideArea, pixelArea } from "../draw/pixels.ts";
+import { TOUCH_NEUTRAL, blocksOver, hideArea, pixelArea } from "../draw/pixels.ts";
 import { BAND, ERASE_MAX_WORK_PIXELS, PAD, TEXT_MAX_BOX_PIXELS, TEXT_MIN_SIDE, TEXT_RING } from "../touch/constants.ts";
 import { eraseWithStats, span, type EraseReason, type Picture } from "../touch/erase.ts";
 import { analyseText, type TextAnalysis } from "../touch/text.ts";
@@ -74,11 +76,18 @@ export function textRegion(box: Box, SW: number, SH: number): TextRegion {
 /** An Obfuscate area as the picture shows it, in the loaded picture's pixels. */
 export type Hide = Rect & { mode: HideAs };
 
-/** One fill the worker makes: the box (loaded picture pixels), how, the areas hidden in what it reads, the hiding's block scale, and the engine's patch and work area. */
-export type FillJob = { key: string; box: Rect; mode: FillMode; hides: Hide[]; block: { w: number; h: number }; patch: Rect; work: Rect };
+/** The colour every touch-up's patch is made before any hiding is computed (the renderer's too). */
+export const NEUTRAL = TOUCH_NEUTRAL;
 
-/** Every touch-up's fill: the jobs by key, each item's job and its own part of that job's patch, and the items refused. */
-export type Plan = { jobs: Map<string, FillJob>; parts: Map<number, { key: string; part: Rect }>; refused: Map<number, "invalid" | "outside" | "large"> };
+/** One fill the worker makes, on the picture shown: the box, how, the areas hidden in what it reads, the touch-up patches made neutral there, the hiding's block scale, the engine's patch and work area, and where the picture shown lies in the loaded one. */
+export type FillJob = { key: string; box: Rect; mode: FillMode; hides: Hide[]; holes: Rect[]; block: { w: number; h: number }; patch: Rect; work: Rect; origin: { x: number; y: number } };
+
+/**
+ * Every touch-up's fill: the jobs by key, each item's job and its own part of that job's patch, the items
+ * refused ("large" alone, "joint" only with a neighbour), the items wholly outside the picture shown
+ * (cropped away: nothing to fill), and every touch-up's patch (made neutral before hiding).
+ */
+export type Plan = { jobs: Map<string, FillJob>; parts: Map<number, { key: string; part: Rect }>; refused: Map<number, "invalid" | "large" | "joint">; outside: Set<number>; holes: Map<number, Rect> };
 
 /** The picture shown: its crop of the loaded picture (W x H), the loaded picture's size, and which load it is (a new picture after a replace). */
 export type View = { crop: Crop; W: number; H: number; picture: { w: number; h: number }; generation: number };
@@ -86,13 +95,13 @@ export type View = { crop: Crop; W: number; H: number; picture: { w: number; h: 
 /** A touch-up's box on the picture shown. */
 const touchBox = (it: Item): Box | null => (it.kind === "erase" ? norm(it) : it.kind === "retext" ? it.area : null);
 
-/** Every Obfuscate area as the renderer hides it (clipped to the picture shown), in the loaded picture's pixels, in the list's order. */
+/** Every Obfuscate area as the renderer hides it (clipped to the picture shown), on the picture shown, in the list's order. */
 function hidesOf(items: readonly Item[], v: View): Hide[] {
   const out: Hide[] = [];
   for (const it of items) {
     if (it.kind !== "obfuscate") continue;
     const a = pixelArea(it, v.W, v.H);
-    if (a !== null) out.push({ x: a.x + v.crop.x, y: a.y + v.crop.y, w: a.w, h: a.h, mode: it.mode });
+    if (a !== null) out.push({ x: a.x, y: a.y, w: a.w, h: a.h, mode: it.mode });
   }
   return out;
 }
@@ -113,32 +122,37 @@ function hidesOver(all: readonly Hide[], r: Rect): Hide[] {
   return all.filter((_, i) => take[i]);
 }
 
+/** The touch-up patches inside any of these hidden areas. */
+const holesIn = (holes: Iterable<Rect>, hides: readonly Hide[]) => [...holes].filter((h) => hides.some((d) => meets(d, h)));
+
 /** The hiding's block scale: the loaded picture's size, as the renderer's (hideScale). */
 const blockOf = (v: View) => ({ w: Math.max(v.picture.w, v.W), h: Math.max(v.picture.h, v.H) });
 
-const keyOf = (v: View, box: Rect, mode: FillMode, hides: readonly Hide[], block: { w: number; h: number }) => JSON.stringify([v.generation, box, mode, hides, block]);
+const keyOf = (v: View, box: Rect, mode: FillMode, hides: readonly Hide[], holes: readonly Rect[], block: { w: number; h: number }) => JSON.stringify([v.generation, v.crop, box, mode, hides, holes, block]);
+
+/** Every touch-up's patch on the picture shown (made neutral before hiding, and shown neutral until filled). */
+export const holesOf = (p: Plan): Rect[] => [...p.holes.values()];
 
 /**
- * The fills the items need on the picture shown. Each touch-up is one job, its box moved into the loaded
- * picture's pixels; those that would read each other's boxes are one job around them all (filled smooth
- * if any of them is); a job the engine would refuse refuses its items.
+ * The fills the items need on the picture shown (an applied crop is the picture). Each touch-up is one job;
+ * those that would read each other's boxes are one job around them all (filled smooth if any of them is);
+ * a job the engine would refuse refuses its items.
  */
 export function planFills(items: readonly Item[], v: View): Plan {
-  const plan: Plan = { jobs: new Map(), parts: new Map(), refused: new Map() };
+  const plan: Plan = { jobs: new Map(), parts: new Map(), refused: new Map(), outside: new Set(), holes: new Map() };
   type Node = { ids: number[]; box: Rect; mode: FillMode; patch: Rect; work: Rect };
   const nodes: Node[] = [];
-  const own = new Map<number, Rect>();
   for (const it of items) {
     const b = touchBox(it);
     if (b === null) continue;
-    const box = { x: b.x + v.crop.x, y: b.y + v.crop.y, w: b.w, h: b.h };
-    const area = eraseArea(box, v.picture.w, v.picture.h);
-    if (area.reason !== "ok") {
-      plan.refused.set(it.id, area.reason);
-      continue;
+    const box = { x: b.x, y: b.y, w: b.w, h: b.h };
+    const area = eraseArea(box, v.W, v.H);
+    if (area.reason === "outside") plan.outside.add(it.id);
+    else if (area.reason !== "ok") plan.refused.set(it.id, area.reason);
+    else {
+      plan.holes.set(it.id, area.patch);
+      nodes.push({ ids: [it.id], box, mode: (it as { mode: FillMode }).mode, patch: area.patch, work: area.work });
     }
-    own.set(it.id, area.patch);
-    nodes.push({ ids: [it.id], box, mode: (it as { mode: FillMode }).mode, patch: area.patch, work: area.work });
   }
   for (let merged = true; merged; ) {
     merged = false;
@@ -148,50 +162,50 @@ export function planFills(items: readonly Item[], v: View): Plan {
         if (!meets(a.work, b.patch) && !meets(b.work, a.patch)) continue;
         const x = Math.min(a.box.x, b.box.x), y = Math.min(a.box.y, b.box.y);
         const box = { x, y, w: Math.max(a.box.x + a.box.w, b.box.x + b.box.w) - x, h: Math.max(a.box.y + a.box.h, b.box.y + b.box.h) - y };
-        const area = eraseArea(box, v.picture.w, v.picture.h);
+        const area = eraseArea(box, v.W, v.H);
         nodes.splice(j, 1);
         if (area.reason !== "ok") {
           nodes.splice(i, 1);
-          for (const id of [...a.ids, ...b.ids]) plan.refused.set(id, area.reason);
+          for (const id of [...a.ids, ...b.ids]) plan.refused.set(id, "joint");
         } else nodes[i] = { ids: [...a.ids, ...b.ids], box, mode: a.mode === "lines" && b.mode === "lines" ? "lines" : "smooth", patch: area.patch, work: area.work };
         merged = true;
         break outer;
       }
     }
   }
+  for (const id of plan.refused.keys()) plan.holes.delete(id);
   const allHides = hidesOf(items, v);
   const block = blockOf(v);
+  const origin = { x: v.crop.x, y: v.crop.y };
   for (const n of nodes) {
     const hides = hidesOver(allHides, n.work);
-    const key = keyOf(v, n.box, n.mode, hides, block);
-    plan.jobs.set(key, { key, box: n.box, mode: n.mode, hides, block, patch: n.patch, work: n.work });
+    const holes = holesIn(plan.holes.values(), hides);
+    const key = keyOf(v, n.box, n.mode, hides, holes, block);
+    plan.jobs.set(key, { key, box: n.box, mode: n.mode, hides, holes, block, patch: n.patch, work: n.work, origin });
+    for (const id of n.ids) plan.parts.set(id, { key, part: plan.holes.get(id)! });
   }
-  // Parts in the list's order, each its own patch (inside its job's).
-  for (const it of items) {
-    const part = own.get(it.id);
-    if (part === undefined || plan.refused.has(it.id)) continue;
-    const n = nodes.find((x) => x.ids.includes(it.id))!;
-    plan.parts.set(it.id, { key: keyOf(v, n.box, n.mode, hidesOver(allHides, n.work), block), part });
-  }
+  // Parts in the list's order.
+  plan.parts = new Map(items.filter((it) => plan.parts.has(it.id)).map((it) => [it.id, plan.parts.get(it.id)!]));
   return plan;
 }
 
-/** A Replace text reading: the box (loaded picture pixels), the part read (the box and its ring), the areas hidden there, the typeface. */
-export type TextJob = { box: Box; region: Rect; hides: Hide[]; block: { w: number; h: number }; typeface: Typeface };
+/** A Replace text reading on the picture shown: the box, the part read (the box and its ring), the areas hidden there and the touch-ups made neutral, the typeface, the crop's place. */
+export type TextJob = { box: Box; region: Rect; hides: Hide[]; holes: Rect[]; block: { w: number; h: number }; typeface: Typeface; origin: { x: number; y: number } };
 
-/** The reading of the old text in `box` (dragged on the picture shown), or why the engine would refuse it before reading. */
+/** The reading of the old text in `box` (dragged on the picture shown, which an applied crop is), or why the engine would refuse it before reading. */
 export function textJob(box: Box, items: readonly Item[], v: View, typeface: Typeface): TextJob | { refused: "invalid" | "small" | "large" } {
-  const loaded = { x: box.x + v.crop.x, y: box.y + v.crop.y, w: box.w, h: box.h };
-  const r = textRegion(loaded, v.picture.w, v.picture.h);
+  const r = textRegion(box, v.W, v.H);
   if (r.reason !== "ok") return { refused: r.reason };
-  return { box: loaded, region: r.ring, hides: hidesOver(hidesOf(items, v), r.ring), block: blockOf(v), typeface };
+  const hides = hidesOver(hidesOf(items, v), r.ring);
+  return { box: { x: box.x, y: box.y, w: box.w, h: box.h }, region: r.ring, hides, holes: holesIn(planFills(items, v).holes.values(), hides), block: blockOf(v), typeface, origin: { x: v.crop.x, y: v.crop.y } };
 }
 
 /**
  * What the engine reads in `region`: the original picture (`read` gives its pixels, RGBA), with every
- * hidden area hidden in it as the renderer hides it, one after another in the list's order.
+ * touch-up patch in `holes` made NEUTRAL and then every hidden area hidden in it as the renderer hides it,
+ * one after another in the list's order, each block of it that a patch reaches made NEUTRAL as a whole.
  */
-export function sourceOf(region: Rect, hides: readonly Hide[], block: { w: number; h: number }, read: (r: Rect) => Uint8ClampedArray): Uint8ClampedArray {
+export function sourceOf(region: Rect, hides: readonly Hide[], holes: readonly Rect[], block: { w: number; h: number }, read: (r: Rect) => Uint8ClampedArray): Uint8ClampedArray {
   const copyInto = (to: Uint8ClampedArray, tr: Rect, from: Uint8ClampedArray, fr: Rect) => {
     const c = common(tr, fr);
     if (c === null) return;
@@ -200,19 +214,30 @@ export function sourceOf(region: Rect, hides: readonly Hide[], block: { w: numbe
       to.set(from.subarray(s, s + c.w * 4), ((c.y + y - tr.y) * tr.w + (c.x - tr.x)) * 4);
     }
   };
+  const neutral = (to: Uint8ClampedArray, tr: Rect, rects: readonly Rect[] = holes) => {
+    for (const h of rects) {
+      const c = common(tr, h);
+      if (c === null) continue;
+      for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) to.set(NEUTRAL, ((c.y + y - tr.y) * tr.w + (c.x + x - tr.x)) * 4);
+    }
+  };
   const done: Uint8ClampedArray[] = [];
   hides.forEach((h, i) => {
     const d = read(h);
+    neutral(d, h);
     for (let j = 0; j < i; j++) copyInto(d, h, done[j], hides[j]);
+    // Every block a touch-up reaches made neutral as a whole, as the renderer makes it.
+    neutral(d, h, holes.map((o) => blocksOver(h, o, block.w, block.h)).filter((c) => c !== null));
     hideArea(d, h.w, h.h, h.mode, block.w, block.h);
     done.push(d);
   });
   const out = read(region);
+  neutral(out, region);
   hides.forEach((h, i) => copyInto(out, region, done[i], h));
   return out;
 }
 
-/** A job sent to the worker: the part of the picture read (in the whole picture's coordinates) and its pixels, and the engine's input. */
+/** A job sent to the worker: the part of the picture read (in the picture's coordinates) and its pixels, and the engine's input. */
 export type FillRequest =
   | { id: number; job: "erase"; region: Rect; data: ArrayBuffer; box: Box; mode: FillMode }
   | { id: number; job: "text"; region: Rect; data: ArrayBuffer; box: Box; typeface: Typeface };
@@ -223,60 +248,87 @@ export type FillAnswer =
   | { id: number; ok: true; job: "erase"; patch: { x: number; y: number; w: number; h: number; data: ArrayBuffer; reason: EraseReason }; busy: boolean }
   | { id: number; ok: true; job: "text"; analysis: TextAnalysis };
 
-/** The picture the engine is given: the whole picture's coordinates up to the region's far edges, the region's pixels in place, nothing before it. */
-function picture(region: Rect, data: ArrayBuffer): Picture {
+/**
+ * The most pixels of a picture given to the engine in the whole picture's coordinates (everything before
+ * the part left empty, so its grain's seed is the whole picture's): past it, the part is given as a
+ * picture of its own and the answer moved back (the same patch, its grain seeded from the part's place).
+ */
+export const PADDED_MAX_PIXELS = 4_000_000;
+
+/** The picture the engine is given, and how far its coordinates are from the picture's. */
+function picture(region: Rect, data: ArrayBuffer, padded: boolean): { pic: Picture; dx: number; dy: number } {
   const src = new Uint8ClampedArray(data);
   if (!Number.isInteger(region.x) || !Number.isInteger(region.y) || !Number.isInteger(region.w) || !Number.isInteger(region.h) || region.x < 0 || region.y < 0 || region.w < 1 || region.h < 1 || src.length !== region.w * region.h * 4) throw new Error("bad region");
+  if (!padded) return { pic: { width: region.w, height: region.h, data: src }, dx: region.x, dy: region.y };
   const width = region.x + region.w;
   const height = region.y + region.h;
-  // Rows above the region are never read and never written, so they stay unbacked zero pages.
   const out = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < region.h; y++) out.set(src.subarray(y * region.w * 4, (y + 1) * region.w * 4), ((region.y + y) * width + region.x) * 4);
-  return { width, height, data: out };
+  return { pic: { width, height, data: out }, dx: 0, dy: 0 };
 }
 
-/** The worker's work: the engine on the part sent, exactly as on the whole picture. Throws on a request it cannot read. */
+const shifted = (b: Box, dx: number, dy: number): Box => ({ x: b.x - dx, y: b.y - dy, w: b.w, h: b.h });
+
+/**
+ * The worker's work: the engine on the part sent, as on the whole picture. A text reading is always given
+ * the part alone (the engine reads only the box and its ring, and has no seed: the same answer, moved
+ * back); an erase is given the whole picture's coordinates up to PADDED_MAX_PIXELS. Throws on a request it cannot read.
+ */
 export function answer(req: FillRequest): FillAnswer {
   if (req === null || typeof req !== "object" || !(req.data instanceof ArrayBuffer)) throw new Error("bad request");
-  const pic = picture(req.region, req.data);
-  if (req.job === "text") return { id: req.id, ok: true, job: "text", analysis: analyseText(pic, req.box, req.typeface) };
+  if (req.job === "text") {
+    const { pic, dx, dy } = picture(req.region, req.data, false);
+    const a = analyseText(pic, shifted(req.box, dx, dy), req.typeface);
+    const ink = a.found ? { left: a.ink.left + dx, right: a.ink.right + dx, top: a.ink.top + dy, baseline: a.ink.baseline + dy, bottom: a.ink.bottom + dy } : a.ink;
+    return { id: req.id, ok: true, job: "text", analysis: { ...a, ink } };
+  }
   if (req.job !== "erase") throw new Error("bad job");
-  const { patch, stats } = eraseWithStats(pic, req.box, req.mode);
+  const { pic, dx, dy } = picture(req.region, req.data, (req.region.x + req.region.w) * (req.region.y + req.region.h) <= PADDED_MAX_PIXELS);
+  const { patch, stats } = eraseWithStats(pic, shifted(req.box, dx, dy), req.mode);
   const bytes = patch.data.byteOffset === 0 && patch.data.byteLength === patch.data.buffer.byteLength ? patch.data.buffer : patch.data.slice().buffer;
-  return { id: req.id, ok: true, job: "erase", patch: { x: patch.x, y: patch.y, w: patch.w, h: patch.h, data: bytes as ArrayBuffer, reason: patch.reason }, busy: stats.noisy };
+  const moved = patch.w > 0 ? { x: patch.x + dx, y: patch.y + dy } : { x: 0, y: 0 };
+  return { id: req.id, ok: true, job: "erase", patch: { ...moved, w: patch.w, h: patch.h, data: bytes as ArrayBuffer, reason: patch.reason }, busy: stats.noisy };
 }
 
 /** The bytes an answer hands over to the page rather than copying. */
 export const transferOf = (a: FillAnswer): ArrayBuffer[] => (a.ok && a.job === "erase" ? [a.patch.data] : []);
 
-/** What the queue needs from the page: a worker to post to, the original picture's pixels, an image of a patch for the canvas, and word of fills done or failed. */
+/**
+ * What the queue needs from the page: a worker to post to, the loaded picture's pixels, an image of a patch
+ * for the canvas, word of fills done or failed; and, optionally, a timer and a way to start the worker again.
+ */
 export type FillIO<I> = {
   post(req: FillRequest, transfer: ArrayBuffer[]): void;
   read(r: Rect): Uint8ClampedArray;
   image(data: Uint8ClampedArray, w: number, h: number): I;
   changed(keys: string[]): void;
+  later?(fn: () => void, ms: number): () => void;
+  restart?(): void;
 };
 
-/** A patch part to put into the picture shown: the image, where its top left goes, and the part of it put. */
-export type Put<I> = { image: I; x: number; y: number; dx: number; dy: number; dw: number; dh: number };
+/** A patch part to put into the picture shown: whose it is, the image, where its top left goes, and the part of it put. */
+export type Put<I> = { id: number; image: I; x: number; y: number; dx: number; dy: number; dw: number; dh: number };
 
 type Entry<I> = { state: "pending" | "ready" | "failed"; job: FillJob; wanted: number; used: number; image: I | null; patch: Rect | null; busy: boolean; bytes: number };
 
 /** The patches kept that no object needs now (for Undo and Redo), at most this many bytes. */
-export const KEPT_BYTES = 192_000_000;
+export const KEPT_BYTES = 48_000_000;
+/** How long the worker has for one job before it is taken as lost (the engine's cap takes seconds). */
+export const JOB_MS = 60_000;
 
 /**
  * The fills: one job in the worker at a time (so a newer request for an object never waits behind an
  * older one that is no longer wanted: what is not wanted any more is dropped before it is sent), newest
- * first, a text reading before any fill; answers kept by their job, so Undo back to a place is filled at
- * once; a failed job stays failed until the object changes.
+ * first, a text reading before any fill (a newer reading supersedes one waiting); answers kept by their
+ * job, so Undo back to a place is filled at once; a failed job stays failed until what is wanted
+ * changes; a job not answered within JOB_MS fails and the worker is started again.
  */
 export class Fills<I> {
   private cache = new Map<string, Entry<I>>();
   private parts = new Map<number, { key: string; part: Rect }>();
   private wanted = new Set<string>();
   private texts: { job: TextJob; resolve: (a: TextAnalysis | null) => void }[] = [];
-  private flight: { id: number; key: string | null; resolve: ((a: TextAnalysis | null) => void) | null } | null = null;
+  private flight: { id: number; key: string | null; resolve: ((a: TextAnalysis | null) => void) | null; stop: (() => void) | null } | null = null;
   private waiters: (() => void)[] = [];
   private ids = 0;
   private clock = 0;
@@ -286,23 +338,31 @@ export class Fills<I> {
     private readonly keptBytes = KEPT_BYTES,
   ) {}
 
-  /** The fills the items need now (planFills): new jobs are queued newest first, jobs no longer wanted and not yet sent are dropped. */
+  /** The fills the items need now (planFills): new jobs are queued newest first, jobs no longer wanted and not yet sent are dropped, failed ones tried again when what is wanted changed. */
   plan(p: Plan): void {
     const tick = ++this.clock;
+    const next = new Set(p.jobs.keys());
+    const changed = next.size !== this.wanted.size || [...next].some((k) => !this.wanted.has(k));
     this.parts = p.parts;
-    this.wanted = new Set(p.jobs.keys());
+    this.wanted = next;
     for (const [key, job] of p.jobs) {
       const e = this.cache.get(key);
       if (e === undefined) this.cache.set(key, { state: "pending", job, wanted: tick, used: tick, image: null, patch: null, busy: false, bytes: 0 });
-      else e.used = tick;
+      else {
+        e.used = tick;
+        if (e.state === "failed" && changed && this.flight?.key !== key) {
+          e.state = "pending";
+          e.wanted = tick;
+        }
+      }
     }
-    for (const [key, e] of this.cache) if (e.state === "pending" && !this.wanted.has(key) && this.flight?.key !== key) this.cache.delete(key);
+    for (const [key, e] of this.cache) if (e.state !== "ready" && !this.wanted.has(key) && this.flight?.key !== key) this.cache.delete(key);
     this.trim();
     this.pump();
     this.settle();
   }
 
-  /** An item's fill: ready (its patch is put), pending, failed (nothing was erased), or none (no touch-up, or refused). */
+  /** An item's fill: ready (its patch is put), pending, failed (nothing was erased), or none (no touch-up, refused, or cropped away). */
   state(id: number): "ready" | "pending" | "failed" | "none" {
     const p = this.parts.get(id);
     if (p === undefined) return "none";
@@ -332,14 +392,14 @@ export class Fills<I> {
     return false;
   }
 
-  /** The parts to put into the picture shown (`crop` of the loaded picture), in the list's order; `skip`, items being dragged. */
-  puts(crop: Crop, skip: ReadonlySet<number> = new Set()): Put<I>[] {
+  /** The parts to put into the picture shown, in the list's order; `skip`, items being dragged. */
+  puts(skip: ReadonlySet<number> = new Set()): Put<I>[] {
     const out: Put<I>[] = [];
     for (const [id, p] of this.parts) {
       if (skip.has(id)) continue;
       const e = this.cache.get(p.key);
       if (e === undefined || e.state !== "ready" || e.image === null || e.patch === null) continue;
-      out.push({ image: e.image, x: e.patch.x - crop.x, y: e.patch.y - crop.y, dx: p.part.x - e.patch.x, dy: p.part.y - e.patch.y, dw: p.part.w, dh: p.part.h });
+      out.push({ id, image: e.image, x: e.patch.x, y: e.patch.y, dx: p.part.x - e.patch.x, dy: p.part.y - e.patch.y, dw: p.part.w, dh: p.part.h });
     }
     return out;
   }
@@ -352,8 +412,9 @@ export class Fills<I> {
     });
   }
 
-  /** Reads the old text of a Replace text: the engine's reading, or null when the worker failed. */
+  /** Reads the old text of a Replace text: the engine's reading, or null when the worker failed or a newer reading superseded it. */
   readText(job: TextJob): Promise<TextAnalysis | null> {
+    for (const t of this.texts.splice(0)) t.resolve(null);
     return new Promise((resolve) => {
       this.texts.push({ job, resolve });
       this.pump();
@@ -365,6 +426,7 @@ export class Fills<I> {
     const f = this.flight;
     if (f === null || a === null || typeof a !== "object" || a.id !== f.id) return;
     this.flight = null;
+    f.stop?.();
     if (f.resolve !== null) f.resolve(a.ok && a.job === "text" ? a.analysis : null);
     else if (f.key !== null) {
       const e = this.cache.get(f.key);
@@ -389,6 +451,7 @@ export class Fills<I> {
     const f = this.flight;
     this.flight = null;
     if (f !== null) {
+      f.stop?.();
       if (f.resolve !== null) f.resolve(null);
       else if (f.key !== null) {
         const e = this.cache.get(f.key);
@@ -408,17 +471,31 @@ export class Fills<I> {
     this.settle();
   }
 
+  private send(req: FillRequest, key: string | null, resolve: ((a: TextAnalysis | null) => void) | null): void {
+    this.flight = { id: req.id, key, resolve, stop: null };
+    const flight = this.flight;
+    flight.stop =
+      this.io.later?.(() => {
+        if (this.flight !== flight) return;
+        this.io.restart?.();
+        this.lost();
+      }, JOB_MS) ?? null;
+    this.io.post(req, [req.data]);
+  }
+
   private pump(): void {
     if (this.flight !== null) return;
     const text = this.texts.shift();
     const id = ++this.ids;
+    const bytes = (d: Uint8ClampedArray) => (d.byteOffset === 0 && d.byteLength === d.buffer.byteLength ? d.buffer : d.slice().buffer) as ArrayBuffer;
+    const reader = (o: { x: number; y: number }) => (r: Rect) => this.io.read({ x: r.x + o.x, y: r.y + o.y, w: r.w, h: r.h });
     if (text !== undefined) {
-      this.flight = { id, key: null, resolve: text.resolve };
       try {
-        const data = sourceOf(text.job.region, text.job.hides, text.job.block, (r) => this.io.read(r));
-        const buf = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data.buffer : data.slice().buffer;
-        this.io.post({ id, job: "text", region: text.job.region, data: buf as ArrayBuffer, box: text.job.box, typeface: text.job.typeface }, [buf as ArrayBuffer]);
+        const t = text.job;
+        const data = bytes(sourceOf(t.region, t.hides, t.holes, t.block, reader(t.origin)));
+        this.send({ id, job: "text", region: t.region, data, box: t.box, typeface: t.typeface }, null, text.resolve);
       } catch {
+        this.flight = { id, key: null, resolve: text.resolve, stop: null };
         this.lost();
       }
       return;
@@ -430,12 +507,11 @@ export class Fills<I> {
     }
     if (next === null) return;
     const job = next.job;
-    this.flight = { id, key: job.key, resolve: null };
     try {
-      const data = sourceOf(job.work, job.hides, job.block, (r) => this.io.read(r));
-      const buf = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data.buffer : data.slice().buffer;
-      this.io.post({ id, job: "erase", region: job.work, data: buf as ArrayBuffer, box: job.box, mode: job.mode }, [buf as ArrayBuffer]);
+      const data = bytes(sourceOf(job.work, job.hides, job.holes, job.block, reader(job.origin)));
+      this.send({ id, job: "erase", region: job.work, data, box: job.box, mode: job.mode }, job.key, null);
     } catch {
+      this.flight = { id, key: job.key, resolve: null, stop: null };
       this.lost();
     }
   }
@@ -452,13 +528,23 @@ export class Fills<I> {
     let total = 0;
     for (const [k, e] of this.cache) if (!this.wanted.has(k)) total += e.bytes;
     if (total <= this.keptBytes) return;
-    const old = [...this.cache.entries()].filter(([k, e]) => !this.wanted.has(k) && e.state !== "pending").sort((a, b) => a[1].used - b[1].used);
+    const old = [...this.cache.entries()].filter(([k, e]) => !this.wanted.has(k) && e.state === "ready").sort((a, b) => a[1].used - b[1].used);
     for (const [k, e] of old) {
       if (total <= this.keptBytes) break;
       this.cache.delete(k);
       total -= e.bytes;
     }
   }
+}
+
+/** The touch-ups that show on the picture now (not wholly cropped away): what Save cautions about and notes in the file. */
+export function shownTouches(items: readonly Item[], p: Plan, W: number, H: number): Item[] {
+  return items.filter((it) => {
+    if (it.kind !== "erase" && it.kind !== "retext") return false;
+    if (!p.outside.has(it.id)) return true;
+    // A Replace text's new text may still be on the picture although its old text was cropped away.
+    return it.kind === "retext" && it.text !== "" && it.ink.x < W && it.ink.y < H && it.ink.x + it.ink.w > 0 && it.ink.y + it.ink.h > 0;
+  });
 }
 
 /** Whether an item is a touch-up (an Erase or a Replace text). */
