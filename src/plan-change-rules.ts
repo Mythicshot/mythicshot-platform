@@ -19,8 +19,10 @@ import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, RETRIES_RELEASE_SQL, downOf, needsSql, retriesRelease, settleDown } from "./plan-change-down-rules.ts";
 
 /**
- * The most calls a move down's settling makes (rework 2 R3, counted by path): the subscription read, its claim's write,
- * the schedule's read, the started row of a release on the day, the release (and the read after it), the write.
+ * The most calls a move down's settling makes (counted by path, sandbox fixes rework 2): the subscription read, its
+ * claim's write, then the heaviest branch: a stale claim's schedule read, the day's preview (the money check), the
+ * release (and the read after it), the write (its rows in the same batch). The day's own release is lighter: its
+ * started row instead of the two reads.
  */
 export const DOWN_SETTLE_CALLS = 1 + 1 + 1 + 1 + 2 + 1;
 

@@ -8,7 +8,10 @@ import { billingSweep } from "../src/billing-sweep.ts";
 import { notThisChange, windowOf } from "../src/plan-change-rules.ts";
 import { type Json } from "./bundle.ts";
 import { PERSONAL_PRICE, YEARLY_PRICE } from "./fake-stripe.ts";
-import { A, DAY, MONTHLY_PRICE, confirm, previewFor, record, site, state, updated, yearly, type Site } from "./plan-change-world.ts";
+import { A, DAY, MONTHLY_PRICE, audits, confirm, monthly, personal, previewFor, record, site, state, updated, yearly, type Site } from "./plan-change-world.ts";
+import { budgetSeen } from "./bundle.ts";
+import { billingPricesCheck } from "../src/monitor-checks.ts";
+import type { CheckContext } from "../src/monitor.ts";
 import { END, MIN, essentials, releases, schedOf, scheduled } from "./plan-change-down-world.ts";
 
 const phasesCall = (s: Site) => s.stripe.calls.find((c) => c.method === "POST" && /^\/v1\/subscription_schedules\/sub_sched_[A-Za-z0-9]+$/.test(c.path))!;
@@ -336,5 +339,114 @@ describe("sandbox facts j-m in the fake", () => {
     const start = subOf(s).items.data[0].current_period_start as number;
     const a = await s.stripe.call("POST", "/v1/invoices/create_preview", [["customer", A.customer], ["subscription", A.subscription], ["subscription_details[items][0][id]", "si_TfftB3cKAPe0Zr"], ["subscription_details[items][0][price]", PERSONAL_PRICE], ["subscription_details[proration_date]", String(start - 10)]]);
     expect([a.status, String(((a.body as Json).error as Json).message)]).toEqual([400, expect.stringContaining("Cannot specify proration date outside of current subscription period")]);
+  });
+});
+
+describe("sandbox fixes rework 2", () => {
+  it("m-A: a refused claim the card never showed (scheduling with a schedule id) is never said dropped", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    s.stripe.failing.clear();
+    // The schedule released in Stripe meanwhile: the settling decides the claim failed.
+    const id = subOf(s).schedule as string;
+    s.stripe.schedules.get(id)!.status = "released";
+    subOf(s).schedule = null;
+    s.tick(6 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.dropped]).toEqual(["down_failed", undefined]);
+  });
+
+  it("m-B 1: a definite refusal of the day's preview (no Invoices permission) releases the schedule: down_failed, stripe_refused, its row, 502", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview" && Object.keys(Object.fromEntries(call.form!)).length === 1) {
+        s.stripe.hook = null;
+        answer.status = 403;
+        answer.body = { error: { type: "invalid_request_error", code: "secret_key_required" } };
+      }
+    };
+    const c = await confirm(s, p.json.token);
+    expect([c.status, c.json.error]).toEqual([502, "stripe_unavailable"]);
+    expect(subOf(s).schedule).toBeNull();
+    expect((await record(s, s.a.workspaceId))!.state).toBe("down_failed");
+    const rows = await s.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'billing_answer_refused'");
+    expect(rows.map((r) => JSON.parse(r.detail))).toContainEqual({ call: "plan_change_day", field: "status_403" });
+  });
+
+  it("m-B 2: a claim whose check never gets an answer is released an hour after its claim went stale, never left for the day", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    s.tick(6 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.state).toBe("down_scheduling");
+    s.tick(60 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    const r = (await record(s, s.a.workspaceId))!;
+    expect(r.state).toBe("down_failed");
+    expect(subOf(s).schedule).toBeNull();
+    expect((await audits(s, s.a.workspaceId)).at(-1)).toEqual(["plan_change_outcome", expect.objectContaining({ outcome: "unchecked_released" })]);
+  });
+
+  it("m-B 2: and when that release gets no answer either, stuck after a day, mailed, the held line", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    s.stripe.failing.add(`/v1/subscription_schedules/${subOf(s).schedule}/release`);
+    s.tick(DAY + 2 * 60 * MIN);
+    await billingSweep(s.deps, { removal: false });
+    expect((await record(s, s.a.workspaceId))!.stuck).toBe(1);
+    expect((await billingPricesCheck.run({ deps: s.deps, now: s.deps.now(), billing: true } as unknown as CheckContext)).key).toContain(`plan_change:${s.a.workspaceId}`);
+    expect((await state(s)).json.plan_change_held).toBe(true);
+  });
+
+  it("m-B 3: the day comes on an unchecked claim: stuck from unsure, changed_unchecked", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.failing.add("/v1/invoices/create_preview");
+    await confirm(s, p.json.token);
+    s.stripe.applyScheduleOn(A.subscription);
+    s.tick(6 * MIN);
+    await updated(s);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect([r.state, r.stuck, r.stuckFrom]).toEqual(["down_done", 1, "unsure"]);
+    expect((await audits(s, s.a.workspaceId)).some((a) => (a[1] as Json).outcome === "changed_unchecked")).toBe(true);
+  });
+
+  it("m-C: a monthly (pinned) move up's record is not marked stStripe and keeps the 10-minute margin", async () => {
+    const s = await site();
+    await personal(s);
+    monthly(s);
+    expect((await previewFor(s, "monthly")).status).toBe(200);
+    const r = (await record(s, s.a.workspaceId))!;
+    expect(r.stStripe).toBeUndefined();
+    expect(windowOf(r as never).from).toBe((r.st as number) - 600);
+  });
+
+  it("m-D: a proration line on the Personal price in the day's preview is refused; the worst confirmation path is metered", async () => {
+    const s = await site();
+    await essentials(s, { plan: "monthly" });
+    const p = await previewFor(s, "personal");
+    s.stripe.hook = async (call, answer) => {
+      if (call.path === "/v1/invoices/create_preview" && Object.keys(Object.fromEntries(call.form!)).length === 1) {
+        s.stripe.hook = null;
+        (answer.body as Json).lines.data[0].parent.subscription_item_details.proration = true;
+      }
+    };
+    budgetSeen.clear();
+    expect((await confirm(s, p.json.token)).json.error).toBe("plan_change_changed");
+    // The worst confirmation: the check differs, the release (and its read), the write: 14 calls.
+    expect(budgetSeen.get("POST /api/v1/billing/plan-change")).toBe(14);
   });
 });

@@ -727,7 +727,9 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     // Stripe's own time (the window of what the change may leave, M4), unless it is more than 5 minutes from ours (F5),
     // and the period end then.
     const ours = Math.floor(deps.now() / 1000);
-    const stripes = p.created !== null && Math.abs(p.created - ours) <= 300;
+    // Stripe's own time only for a preview not pinned (a pinned monthly preview's `created` may be the pinned moment, the
+    // server's: sandbox, 2026-12-11; rework 2 m-C).
+    const stripes = pin.pd === undefined && p.created !== null && Math.abs(p.created - ours) <= 300;
     const timing = { st: stripes ? p.created! : ours, ...(stripes ? { stStripe: 1 as const } : {}), ...(now.sub.periodEnd === null ? {} : { pe: Math.floor(now.sub.periodEnd / 1000) }) };
     const rec: ChangeRecord = { v: 1, token, state: "previewed", target: plan, ...pin, ...timing, due: p.due, cur: p.cur, fig: figuresOf(p, now.card), at: deps.now() };
     if ((await writeChange(deps, ws, text, rec)) === "lost") return busy();

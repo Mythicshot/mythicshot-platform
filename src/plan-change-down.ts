@@ -72,6 +72,10 @@ export const DOWN_CONFIRMED = {
   subscriptionNamesSchedule: "subscription.schedule while attached",
   releaseInPersonalPhase: "release after the changeover: Personal kept, nothing charged",
   cancelRefusedWhileScheduled: "cancel_at_period_end refused while a schedule manages the subscription",
+  // Confirmed after the second trial (2026-12-11): the site's own schedule reads back phases[1].billing_cycle_anchor
+  // "phase_start" (phase 0's null) in the update's answer, on GET and in the list; phase items' price and `subscription`
+  // are string ids on GET; invoice lists carry lines.data with has_more false for these invoices.
+  readBack: "phases[1].billing_cycle_anchor phase_start read back; string ids; invoice lines listed",
 } as const;
 
 /** Every entry is UNCONFIRMED in the sandbox; beside each, what happens if it is false, and whether that is safe for money. */
@@ -96,6 +100,11 @@ export const DOWN_UNCONFIRMED = {
   // UNCONFIRMED in the sandbox: whether the seller-of-record arrangement (Managed Payments) allows schedules beyond what
   // the trials showed. Should it refuse, every refusal is recorded and nothing is charged. Safe.
   managedPaymentsSchedules: "schedules under the seller-of-record arrangement",
+  // UNCONFIRMED, MUST be checked before selling in more than one currency (not before switch-on: USD only today): a
+  // customer billed in another currency (the price's currency_options) would have a day's invoice in that currency and
+  // amount, never the Personal price as the site knows it, so the day check would refuse every move down. Safe (refused),
+  // but no move down for such customers.
+  otherCurrency: "a customer billed through currency_options",
 } as const;
 
 /** The approved mockup's words for the move down (render.mjs: the confirmation step, the warning, the Billing card's scheduled line and its undo). */
@@ -314,6 +323,11 @@ export async function downConfirm(deps: Deps, kit: Kit, ws: string, userId: stri
     const day = await checkDay(deps, rec);
     if (day === null) return lost();
     if (day === "differs") return releaseAnd(id, "down_refused", "refused", kit.changedSince);
+    // A definite refusal of the preview (no Invoices permission): never a live schedule left behind (rework 2 m-B 1).
+    if (day !== "match") {
+      await refused(deps, "plan_change_day", `status_${day.refused}`, ws);
+      return releaseAnd(id, "down_failed", "stripe_refused", stripeUnavailable);
+    }
     await finish("down_scheduled", "scheduled", { dayChecked: 1 });
     return scheduledAnswer();
   };
