@@ -67,6 +67,7 @@ import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
 import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
 import { claimBusy, readChange, recordOf, windowOf, type ChangeRecord } from "../plan-change-rules.ts";
+import { DOWN_OPEN_STATES, downBusy, downOf, type DownRecord } from "../plan-change-down-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
@@ -363,6 +364,14 @@ export const PLAN_CHANGE_SAID = {
   // UNAPPROVED wording (merge gate B2: the change's invoice may still be paid; a credit is still owed)
   invoiceOpen: "The change's invoice is still open at Stripe and could still be paid, so nothing was cleared. Void it in Stripe first, then run this again.",
   creditOwed: "A credit for an overcharge is still owed on this change, so nothing was cleared. Credit it in Stripe (or wait for the next sweep to), then run this again.",
+  // UNAPPROVED wording (Plan 14 step 3: a scheduled move to Mythicshot Personal in show, and the refusal while Stripe
+  // still holds a schedule on the subscription)
+  showDown: (ws: string, r: DownRecord): string[] => [
+    `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Essentials, ${r.plan_was} to Mythicshot Personal on ${new Date(r.ends).toISOString().slice(0, 10)}.`,
+    `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.to}, schedule ${r.schedule ?? "none"}.`,
+    `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
+  ],
+  scheduleHeld: "Stripe still holds a schedule on this subscription, so nothing was cleared. Release it in Stripe first (the move then does not happen), then run this again.",
 } as const;
 
 export const PLAN_SAID = {
@@ -1868,6 +1877,9 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
     out(SAID.older);
     return 1;
   }
+  // Plan 14 step 3: a move to Personal scheduled at Stripe.
+  const down = downOf(read.text);
+  if (down !== null) return downChangeCommand(parsed, deps, out, opts, read.text!, down);
   const rec = recordOf(read.text);
   if (rec === null) {
     out(PLAN_CHANGE_SAID.none);
@@ -1949,6 +1961,57 @@ async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" |
   try {
     await deps.db.batch([
       { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, read.text] },
+      auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli" } }, { onlyAfterOneChange: true }),
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    out(PLAN_CHANGE_SAID.lost);
+    return 1;
+  }
+  out(PLAN_CHANGE_SAID.cleared(parsed.workspaceId, rec.state));
+  return 0;
+}
+
+/**
+ * plan-change show|clear for a move to Personal (Plan 14 step 3): show prints the record; clear removes it, refusing
+ * while a confirmation or an undo is being sent, and, for a move that may be scheduled, while Stripe's subscription still
+ * names a schedule (one call): clearing then would leave a move the site no longer shows or can undo.
+ */
+async function downChangeCommand(parsed: { action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions, text: string, rec: DownRecord): Promise<number> {
+  if (parsed.action === "show") {
+    for (const line of PLAN_CHANGE_SAID.showDown(parsed.workspaceId, rec)) out(line);
+    return 0;
+  }
+  const now = (opts.now ?? Date.now)();
+  if (downBusy(rec, now)) {
+    out(PLAN_CHANGE_SAID.busy);
+    return 1;
+  }
+  if (DOWN_OPEN_STATES.includes(rec.state)) {
+    const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(deps.config.billing!.apiKey);
+    let a;
+    try {
+      a = await stripe.call("GET", `/v1/subscriptions/${rec.sub}`);
+    } catch {
+      out(PLAN_CHANGE_SAID.noStripe);
+      return 1;
+    }
+    if (a.status !== 404) {
+      if (a.status !== 200 || a.body === null || typeof a.body !== "object") {
+        out(PLAN_CHANGE_SAID.noStripe);
+        return 1;
+      }
+      const sch = (a.body as Record<string, unknown>).schedule;
+      if (sch !== null && sch !== undefined) {
+        out(PLAN_CHANGE_SAID.scheduleHeld);
+        return 1;
+      }
+    }
+  }
+  const at = { ...deps, now: () => now };
+  try {
+    await deps.db.batch([
+      { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, text] },
       auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli" } }, { onlyAfterOneChange: true }),
     ]);
   } catch (err) {

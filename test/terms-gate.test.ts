@@ -254,6 +254,7 @@ const GATE: Record<string, Entry> = {
   "POST /api/v1/billing/portal": held("POST", "/api/v1/billing/portal"),
   "POST /api/v1/billing/plan-change/preview": held("POST", "/api/v1/billing/plan-change/preview", { plan: "yearly" }),
   "POST /api/v1/billing/plan-change": held("POST", "/api/v1/billing/plan-change", { token: "0".repeat(32) }),
+  "POST /api/v1/billing/plan-change/undo": held("POST", "/api/v1/billing/plan-change/undo", {}),
   "POST /api/v1/billing/webhook": none("POST", "/api/v1/billing/webhook", { id: "evt_x" }),
   "GET /billing/subscribe": page("/billing/subscribe"),
   "GET /dash/billing-subscribe.js": page("/dash/billing-subscribe.js"),
@@ -445,7 +446,8 @@ describe("before the account agrees to the site's terms", () => {
     // 91: one workspace on the Admin page (src/admin-edit.ts): its read, its rename, its account's username, and with billing its plan and trial end.
     // 93: the audit record's read and its CSV file (src/audit-view.ts).
     // 95: changing plan's preview and confirmation (src/plan-change.ts, Plan 14), with billing.
-    expect(heldKeys.length).toBe(95);
+    // 96: the undo of a move to Personal scheduled at Stripe (Plan 14 step 3).
+    expect(heldKeys.length).toBe(96);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

@@ -517,6 +517,8 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .pc-lines .total { border-top: 2px solid var(--border-strong); }
 .pc-lines .total dt { color: var(--text); font-weight: 700; }
 .pc-lines .total dd { font-size: 18px; font-weight: 800; }
+/* The Billing card's scheduled move and its undo (Plan 14 step 3, the approved mockup's .pc-sched). */
+.pc-sched { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); font-size: 14px; }
 .pc-note { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--caution-border); border-radius: var(--radius-md); background: var(--caution-tint); color: var(--caution-text); font-size: 14px; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
 /* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */

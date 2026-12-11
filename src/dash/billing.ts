@@ -44,6 +44,7 @@
 // marked UNAPPROVED wording.
 import { PERSONAL_PLAN_NAME, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "../billing-rules.ts";
 import { PLAN_CHANGE_MORE_WORDS, PLAN_CHANGE_WORDS, TARGET_NAMES } from "../plan-change-rules.ts";
+import { DOWN_WORDS } from "../plan-change-down.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -292,6 +293,8 @@ function changeBoxWords(offer: Offer) {
     paidTitle: PLAN_CHANGE_MORE_WORDS.paidTitle,
     stuck: PLAN_CHANGE_MORE_WORDS.stuck,
     noAnswer: PLAN_CHANGE_MORE_WORDS.noAnswer,
+    // Plan 14 step 3: the Billing card's scheduled move and its undo (the mockup's #bc-sched), word for word.
+    down: { changesTo: DOWN_WORDS.changesTo, on: DOWN_WORDS.on, stop: DOWN_WORDS.stop, undo: DOWN_WORDS.undo, kept: DOWN_WORDS.kept },
     names: { personal: w.personal, monthly: TARGET_NAMES.monthly, yearly: TARGET_NAMES.yearly },
     notes: { personal: `${offer.personal}${w.personalNote}`, monthly: `${offer.monthly}${w.essentialsNote}`, yearly: offer.yearly === undefined ? null : `${offer.yearly}${free}${w.essentialsNote}` },
   };
@@ -314,8 +317,58 @@ const PLAN_CHANGE_PART = `
   // Set once a change was made on this page: the card is never offered it again before the page is loaded anew.
   var changeDone = false;
   function changeMoves(s) {
-    if (changeDone || CHANGE === null || !Array.isArray(s.change_plan) || s.plan !== W.personalName) return [];
-    return s.change_plan.filter(function (p) { return (p === "monthly" || p === "yearly") && typeof CHANGE.notes[p] === "string"; });
+    if (changeDone || CHANGE === null || !Array.isArray(s.change_plan)) return [];
+    // A Personal subscriber moves up (step 2); an Essentials subscriber moves down to Personal, scheduled (step 3).
+    var up = s.plan === W.personalName;
+    if (!up && s.plan !== CHANGE.essentials) return [];
+    return s.change_plan.filter(function (p) { return (up ? p === "monthly" || p === "yearly" : p === "personal") && typeof CHANGE.notes[p] === "string"; });
+  }
+  // The plan the box marks as current: Personal, or Essentials by its period.
+  function currentOf(s) {
+    return s.plan === W.personalName ? "personal" : s.interval === "year" ? "yearly" : "monthly";
+  }
+  // The Billing card's scheduled move (step 3, the mockup's #bc-sched): "Changes to Mythicshot Personal on <date>." and
+  // "Keep my current plan", which releases it (POST /api/v1/billing/plan-change/undo) and draws the card again.
+  function schedLine(s, line) {
+    var sc = s.scheduled_change;
+    if (CHANGE === null || sc === null || typeof sc !== "object" || typeof sc.plan !== "string" || typeof sc.at !== "number") return null;
+    var p = el("p", "pc-sched");
+    p.id = "bc-sched";
+    var t = el("span", "", CHANGE.down.changesTo + sc.plan + CHANGE.down.on + dateOf(sc.at) + CHANGE.down.stop);
+    t.id = "bc-sched-text";
+    var u = button("btn sm quiet", CHANGE.down.undo, "bc-undo");
+    u.addEventListener("click", function () {
+      u.disabled = true;
+      Dash.api("POST", "/api/v1/billing/plan-change/undo", {}).then(function (res) {
+        if (Dash.staleSession(res)) { Dash.reload(); return; }
+        var d = res.data;
+        if (res.status === 200 && d !== null && typeof d === "object" && d.outcome === "kept") { redraw(CHANGE.down.kept); return; }
+        // Nothing scheduled any more (undone in another tab, or ended at Stripe): the card drawn again from the state.
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_not_scheduled") { redraw(null); return; }
+        u.disabled = false;
+        line.textContent = Dash.failure(res);
+        line.hidden = false;
+      }, function () {
+        u.disabled = false;
+        line.textContent = Dash.failure(null);
+        line.hidden = false;
+      });
+    });
+    p.appendChild(t);
+    p.appendChild(document.createTextNode(" "));
+    p.appendChild(u);
+    return p;
+  }
+  // The card drawn again from the state now, with the words given in its message line (focused, so the focus never falls to the page's body).
+  function redraw(said) {
+    Dash.api("GET", "/api/v1/billing").then(function (res) {
+      var s = res.data;
+      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") return;
+      var l = card(s);
+      var focus = said === null ? $("bc-sched-text") : l;
+      if (said !== null && l) { l.textContent = said; l.hidden = false; }
+      if (focus) { focus.tabIndex = -1; focus.focus(); }
+    }, function () {});
   }
   function two() {
     var d = el("div", "two");
@@ -357,9 +410,9 @@ const PLAN_CHANGE_PART = `
     if (b.el.parentNode !== null) b.el.parentNode.removeChild(b.el);
     if (b.opener !== null && b.opener.isConnected && typeof b.opener.focus === "function") b.opener.focus();
   }
-  function changeButton(moves, line) {
+  function changeButton(moves, line, current) {
     var b = button("btn", CHANGE.w.change, "bc-change");
-    b.addEventListener("click", function () { openBox(moves, line, b); });
+    b.addEventListener("click", function () { openBox(moves, line, b, current); });
     return b;
   }
   // After Stripe changed the price: the plan moves when its notice comes; the card is drawn again then.
@@ -413,9 +466,8 @@ const PLAN_CHANGE_PART = `
       }
     }, function () {});
   }
-  function openBox(moves, line, opener) {
+  function openBox(moves, line, opener, current) {
     closeBox();
-    var current = "personal";
     var chosen = null;
     var token = null;
     var busy = false;
@@ -567,8 +619,10 @@ const PLAN_CHANGE_PART = `
         div.appendChild(el("dd", "", l[1]));
         dl.appendChild(div);
       });
-      warn.textContent = changed ? CHANGE.amountChanged : "";
-      warn.hidden = !changed;
+      // The amount changed since the last preview, or (a move down) the workspace holds more than Personal's allowance.
+      var note = changed ? CHANGE.amountChanged : typeof d.warn === "string" ? d.warn : "";
+      warn.textContent = note;
+      warn.hidden = note === "";
       foot.textContent = d.foot;
       go.textContent = d.go;
       go.disabled = false;
@@ -617,6 +671,8 @@ const PLAN_CHANGE_PART = `
         var outcome = res.status === 200 && d !== null && typeof d === "object" ? d.outcome : null;
         if (Dash.staleSession(res)) { Dash.reload(); return; }
         if ((outcome === "changed" || outcome === "processing") && (d.plan === "monthly" || d.plan === "yearly")) { closeBox(); waitForPlan(d.plan, line, outcome === "processing" ? CHANGE.processing : null); return; }
+        // A move down scheduled (step 3): the card drawn again with its date and "Keep my current plan".
+        if (outcome === "scheduled") { closeBox(); redraw(null); return; }
         // Money taken without the change (P1, D2): its own step, never "Nothing was charged".
         if (outcome === "paid_unapplied") { pane(paid, ph); return; }
         if (outcome === "bank" && typeof d.url === "string") { toBank(d.url); return; }
@@ -863,8 +919,11 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(row(W.soldBy, W.link));
       c.appendChild(el("p", "hint", W.subscribedText));
       // Plan 14: Change plan, only for the moves the server offers this workspace now and the box can state.
-      var moves = changeMoves(s);
-      if (moves.length > 0) acts.appendChild(changeButton(moves, line));
+      // A move down scheduled: its line and undo, and no other move until it is undone (step 3).
+      var sched = schedLine(s, line);
+      if (sched !== null) c.appendChild(sched);
+      var moves = sched !== null ? [] : changeMoves(s);
+      if (moves.length > 0) acts.appendChild(changeButton(moves, line, currentOf(s)));
       if (s.manage === true) acts.appendChild(manageButton(line));
     } else if (s.state === "granted") {
       // A plan given for free: nothing to pay, never who gave it; Subscribe only from 14 days before its end.
@@ -874,6 +933,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(row(FREE.price, FREE.priceFree));
       c.appendChild(row(FREE.freeUntil, until === null ? FREE.noEnd : dateOf(lastFree(until))));
       c.appendChild(el("p", "hint", until === null ? FREE.noEndText : FREE.untilBefore + dateOf(lastFree(until)) + FREE.untilAfter));
+      // A move down scheduled before the plan was given still acts at Stripe on its day: its line and undo stay.
+      var gsched = schedLine(s, line);
+      if (gsched !== null) c.appendChild(gsched);
       if (freeSoon(s) !== null) acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "ending") {
       title.textContent = ${planTitle};

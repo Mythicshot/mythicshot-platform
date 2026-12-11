@@ -110,6 +110,24 @@ describe("plan-change", () => {
     }
   });
 
+  it("Plan 14 step 3: show prints a scheduled move to Personal; clear refuses while Stripe still holds a schedule on the subscription, and goes once released", async () => {
+    const down = { v: 1, kind: "down", token: "b".repeat(32), state: "down_scheduled", plan_was: "yearly", sub: "sub_A", customer: "cus_A", from: "price_FAKE_YEARLY", to: "price_FAKE_PERSONAL", ends: NOW + 30 * 86_400_000, amount: 3600, cur: "usd", at: NOW - 3_600_000, first: NOW - 3_000_000, claimed: NOW - 3_000_000, schedule: "sub_sched_1Aaaaaaaaaaaaaaa" };
+    const s = await site("unknown");
+    try {
+      await s.db.run("UPDATE workspace SET plan_change = ? WHERE id = ?", [JSON.stringify(down), s.ws]);
+      s.stripe.subscriptions.get("sub_A")!.schedule = down.schedule;
+      const shown = await run(s, ["plan-change", "show", s.ws]);
+      expect(shown.lines).toEqual(PLAN_CHANGE_SAID.showDown(s.ws, down as never));
+      expect(shown.lines[0]).toContain("to Mythicshot Personal on ");
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 1, lines: [PLAN_CHANGE_SAID.scheduleHeld] });
+      s.stripe.subscriptions.get("sub_A")!.schedule = null;
+      expect(await run(s, ["plan-change", "clear", s.ws])).toEqual({ code: 0, lines: [PLAN_CHANGE_SAID.cleared(s.ws, "down_scheduled")] });
+      expect(await s.db.first("SELECT plan_change FROM workspace WHERE id = ?", [s.ws])).toEqual({ plan_change: null });
+    } finally {
+      s.db.close();
+    }
+  });
+
   it("takes exactly a workspace id", async () => {
     const s = await site("unknown", { stuck: 1 });
     try {

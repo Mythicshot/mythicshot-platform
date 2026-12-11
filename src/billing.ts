@@ -84,6 +84,7 @@ import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
 import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { DOWN_OPEN_STATES, downOf, downOutcomeRow, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
 
@@ -389,6 +390,8 @@ export type Subscription = {
   pending: boolean;
   /** Its latest invoice's id (latest_invoice, the id or the expanded object), or null. */
   latestInvoice: string | null;
+  /** The subscription schedule it is attached to (schedule, the id or the expanded object), or null (Plan 14 step 3). */
+  schedule: string | null;
 };
 
 /**
@@ -441,7 +444,14 @@ export function subscriptionOf(b: Obj, id: string): Subscription | null {
     currency: isObj(first?.price) && typeof first.price.currency === "string" && /^[a-z]{3}$/.test(first.price.currency) ? first.price.currency : null,
     pending: b.pending_update !== null && b.pending_update !== undefined,
     latestInvoice: invoiceIdOf(b.latest_invoice),
+    schedule: scheduleIdOf(b.schedule),
   };
+}
+
+/** A subscription schedule's id, given as the id or as the expanded object; null otherwise. */
+function scheduleIdOf(v: unknown): string | null {
+  const id = isObj(v) ? v.id : v;
+  return typeof id === "string" && /^sub_sched_[A-Za-z0-9_]{1,250}$/.test(id) ? id : null;
 }
 
 /** An invoice's id, given as the id or as the expanded object; null otherwise. */
@@ -461,7 +471,7 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false, latestInvoice: null };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false, latestInvoice: null, schedule: null };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
@@ -692,8 +702,8 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
 /** What a plan change's clean-up needs of a subscription, read now (one call): its price and pending update; a subscription Stripe no longer has is no price and no pending update; null for no definite answer. */
 async function subscriptionFacts(deps: Deps, id: string): Promise<SubFacts> {
   const read = await readSubscription(deps, id);
-  if (read === "missing") return { price: null, pending: false };
-  return read === null ? null : { price: read.price, pending: read.pending, latestInvoice: read.latestInvoice };
+  if (read === "missing") return { price: null, pending: false, status: "canceled", schedule: null };
+  return read === null ? null : { price: read.price, pending: read.pending, latestInvoice: read.latestInvoice, status: read.status, schedule: read.schedule, cancelling: read.cancelAt !== null || read.cancelAtPeriodEnd === 1 };
 }
 
 /**
@@ -1262,7 +1272,7 @@ function isAuditIdTaken(err: unknown): boolean {
 }
 
 /** The steps of a delete at Stripe an `action_started` row names (0.1.119). */
-type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void" | "plan_change_void";
+type StartedAction = "subscription_cancel" | "checkout_expire" | "invoices_void" | "plan_change_void" | "schedule_release";
 
 /**
  * The "about to do this" row (0.1.119, Alex's yes of 9 Dec 2026): written before a delete asks Stripe to change
@@ -1338,6 +1348,27 @@ async function voidPlanChangeInvoice(deps: Deps, workspaceId: string, adminId: s
   if (v.r !== "void") return "ok";
   const written = await recordTwice(deps, [auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: 1, plan_change: 1, ...by } })]);
   return written === "ok" || written === "exists" ? "ok" : "failed";
+}
+
+/**
+ * A delete with a move to Personal scheduled (Plan 14 step 3): the schedule is released at Stripe before the
+ * subscription is cancelled, after its started row (schedule_release), so nothing of it is left to act on the day. The
+ * record is then decided (down_gone) with its outcome row. Counted: the read (1), who acts (1), the started row (2), the
+ * release (2), the record (2).
+ */
+async function releaseScheduleForDeletion(deps: Deps, workspaceId: string, adminId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+  if (!room(1)) return "more";
+  const read = await readChange(deps, workspaceId);
+  if (read === "before") return "ok";
+  const rec = downOf(read.text);
+  if (rec === null || rec.schedule === undefined || !DOWN_OPEN_STATES.includes(rec.state)) return "ok";
+  if (!room(7)) return "more";
+  const by = await cancelledBy(deps, adminId);
+  if (!(await startedRow(deps, adminId, workspaceId, "schedule_release", by))) return "failed";
+  const r = await releaseSchedule(deps, rec.schedule, `plan_change_release_${workspaceId}_${rec.token}`);
+  if (r === null) return "failed";
+  await writeDown(deps, workspaceId, read.text, { ...rec, state: "down_gone" }, [downOutcomeRow(deps, workspaceId, adminId, rec, "released_for_deletion")]).catch(() => "lost");
+  return "ok";
 }
 
 /** True when a removal of the workspace or of the account is recorded, or the account is not active (0.1.62). One call. */
@@ -1428,8 +1459,17 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     refreshSoon(deps);
     // Plan 14: the plans the Billing card's "Change plan" may move to now, from the prices kept (never waiting on
     // Stripe); the key only when there is one, so every other answer is the one of before, key for key.
-    const moves = movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!));
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), checkout });
+    // Plan 14 step 3: a move to Personal scheduled at Stripe is shown with its date and its undo, and no other move is
+    // offered while it stands (a move up would run into the schedule). Read only for an Essentials subscription; a
+    // database from before the column answers as before.
+    let scheduled: { plan: string; at: number } | null = null;
+    // Shown under a free plan given meanwhile too: the schedule still acts at Stripe on its day, so its undo stays in reach.
+    if (row.subscription !== null && (row.plan === "yearly" || row.plan === "monthly")) {
+      const change = await readChange(deps, auth.workspaceId);
+      scheduled = change === "before" ? null : scheduledOf(change.text);
+    }
+    const moves = scheduled !== null ? [] : movesOffered(row, standing, cachedPrices(deps.config.billing!) ?? lastKnownPrices(deps.config.billing!));
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), ...(moves.length > 0 ? { change_plan: moves } : {}), ...(scheduled !== null ? { scheduled_change: scheduled } : {}), checkout });
   });
 
   /**
@@ -1980,6 +2020,9 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
   if (!billingConfigured(deps.config)) return "ok";
   const row = await billingRowOf(deps, workspaceId);
   if (row === null) return "ok";
+  // A move to Personal scheduled at Stripe is released first (Plan 14 step 3).
+  const released = await releaseScheduleForDeletion(deps, workspaceId, adminId, room);
+  if (released !== "ok") return released;
   // 0.1.62: every subscription on record that is not definitely over (`canceled`,
   // `incomplete_expired`) is cancelled first, `unpaid` included, which could still be paid.
   if (row.subscription !== null && !isFinal(row.status)) {

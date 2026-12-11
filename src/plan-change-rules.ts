@@ -2,8 +2,9 @@
 // (src/billing.ts) need, in a module that imports neither, so neither imports the other.
 //
 // - Which moves are offered: PLAN_CHANGE_MOVES, from the plan stored to the plans it may become now. This build
-//   offers Mythicshot Personal to Mythicshot Essentials, yearly or monthly, and nothing else; the later steps of the
-//   plan (Essentials to Personal, monthly and yearly) add their moves here and their screens beside these.
+//   offers Mythicshot Personal to Mythicshot Essentials, yearly or monthly (step 2), and Mythicshot Essentials, yearly
+//   or monthly, to Mythicshot Personal at the end of the paid period (step 3, src/plan-change-down.ts); monthly and
+//   yearly (step 4) add theirs here later.
 // - The change in hand (workspace.plan_change, migration 0051): one JSON record per workspace, what the subscriber
 //   was shown and where its confirmation stands. Every write of it is a compare-and-set on the exact text read.
 // - What is left at Stripe after a change that was not paid: settleAfterNotice voids it (see src/plan-change.ts for
@@ -15,6 +16,10 @@ import { auditStatement } from "./audit.ts";
 import { plansOnSale, type BillingRow, type Plan, type PriceList, type Standing } from "./billing-rules.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { SWEEP_ACTOR } from "./removal-rules.ts";
+import { DOWN_DECIDED_STATES, DOWN_OPEN_STATES, downOf, settleDown } from "./plan-change-down-rules.ts";
+
+/** The most calls a move down's settling makes: the subscription read, the schedule read, a release (2), the write. */
+export const DOWN_SETTLE_CALLS = 1 + 1 + 2 + 1;
 
 /** A plan a change may lead to in this build. */
 export type Target = "monthly" | "yearly";
@@ -105,20 +110,25 @@ export const PLAN_CHANGE_MORE_WORDS = {
   creditPart: (card: string, price: string | null) => `Your plan changes at once: 5 GB from today. Credit on your account pays part of your next payment; after that, your ${card} is charged ${price === null ? "each month" : `${price} a month`}.`,
 } as const;
 
+/** A move the box may offer: a Target (step 2, at once) or "personal" (step 3, scheduled for the end of the paid period). */
+export type Move = Target | "personal";
+
 /**
- * The moves this build offers, by the plan stored: Mythicshot Personal to Mythicshot Essentials, yearly or monthly.
- * Plan 14's later steps (3: Essentials to Personal, scheduled; 4: monthly and yearly) add their entries here.
+ * The moves this build offers, by the plan stored: Mythicshot Personal to Mythicshot Essentials, yearly or monthly
+ * (step 2), and Mythicshot Essentials, yearly or monthly, to Mythicshot Personal (step 3). Plan 14's step 4 (monthly
+ * and yearly) adds its entries here.
  */
-export const PLAN_CHANGE_MOVES: Readonly<Partial<Record<Plan, readonly Target[]>>> = { personal: ["yearly", "monthly"] };
+export const PLAN_CHANGE_MOVES: Readonly<Partial<Record<Plan, readonly Move[]>>> = { personal: ["yearly", "monthly"], yearly: ["personal"], monthly: ["personal"] };
 
 /**
  * The moves a workspace may make now, in the box's order, or none: only for a live subscription that is active (not
  * past due, not cancelling, not a stale status read-only for writes), with a customer and a subscription on record,
  * whose stored plan has moves, with the plan's own price and the target's both on sale (stated, so the box can say
  * them). Every other workspace (a trial, running or over, an ended subscription, an exempt one, one with a plan the
- * admin gave and no subscription, a subscriber to Essentials) has none.
+ * admin gave and no subscription) has none. A move down already scheduled is told by the column, not here: the state
+ * answer offers no move while one stands (src/billing.ts).
  */
-export function movesOffered(row: BillingRow, standing: Standing, prices: PriceList): Target[] {
+export function movesOffered(row: BillingRow, standing: Standing, prices: PriceList): Move[] {
   if (standing.kind !== "subscribed" || standing.pastDue || standing.stale || standing.endsAt !== null) return [];
   if (row.status !== "active" || row.subscription === null || row.customer === null) return [];
   const from = row.plan as Plan | null;
@@ -502,7 +512,7 @@ export function creditFields(result: "credited" | "over_cap" | "failed" | "none"
 }
 
 /** What a clean-up needs to know of a subscription: its price and whether Stripe holds a pending update; null for no definite answer. */
-export type SubFacts = { price: string | null; pending: boolean; latestInvoice?: string | null } | null;
+export type SubFacts = { price: string | null; pending: boolean; latestInvoice?: string | null; status?: string | null; schedule?: string | null; cancelling?: boolean } | null;
 
 /**
  * What a change's invoice shows of its payment (GET /v1/invoices/<id>, one call): what was paid, when it is the change's
@@ -665,6 +675,15 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
     if (room !== undefined && !room(1)) return "skipped";
     const read = await readChange(deps, workspaceId);
     if (read === "before" || read.text === null) return "none";
+    // A move down (Plan 14 step 3): settled from the subscription's facts; the sweep also reads its schedule.
+    const down = downOf(read.text);
+    if (down !== null) {
+      if (!DOWN_OPEN_STATES.includes(down.state)) return "none";
+      if (room !== undefined && !room(DOWN_SETTLE_CALLS)) return "skipped";
+      const facts = await readSub(down.sub, deps);
+      const r = await settleDown(deps, workspaceId, read.text, down, facts === null ? null : { price: facts.price, status: facts.status ?? null, schedule: facts.schedule ?? null, cancelling: facts.cancelling === true }, by, by === "sweep");
+      return r;
+    }
     const rec = recordOf(read.text);
     if (!needsCleanUp(rec, deps.now()) || claimBusy(rec, deps.now())) return "none";
     const done = await cleanUp(deps, workspaceId, read.text, rec, readSub, by, room);
@@ -680,8 +699,8 @@ export async function settleAfterNotice(deps: Deps, workspaceId: string, readSub
  * the one looked at longest ago first (`checked`: M6), and the one that clears a decided change after DECIDED_KEEP_MS (P3).
  * Fixed text.
  */
-export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied"].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
-export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${DECIDED_STATES.map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.at') < ?`;
+export const OPEN_CHANGES_SQL = `SELECT id FROM workspace WHERE plan_change IS NOT NULL AND (json_extract(plan_change, '$.state') IN (${[...OPEN_STATES, "paid_unapplied", ...DOWN_OPEN_STATES].map((s) => `'${s}'`).join(", ")}) OR json_extract(plan_change, '$.creditDue') IS NOT NULL OR (json_extract(plan_change, '$.state') IN ('failed', 'expired') AND json_extract(plan_change, '$.first') > ?)) ORDER BY coalesce(json_extract(plan_change, '$.checked'), json_extract(plan_change, '$.claimed'), json_extract(plan_change, '$.at')), id LIMIT ?`;
+export const CLEAR_DECIDED_SQL = `UPDATE workspace SET plan_change = NULL WHERE plan_change IS NOT NULL AND json_extract(plan_change, '$.state') IN (${[...DECIDED_STATES, ...DOWN_DECIDED_STATES].map((s) => `'${s}'`).join(", ")}) AND json_extract(plan_change, '$.creditDue') IS NULL AND json_extract(plan_change, '$.overDue') IS NULL AND json_extract(plan_change, '$.at') < ?`;
 
 /** The line when a change's invoice was found paid without Stripe changing the price. Fixed text: never an id or an amount. */
 // Approved wording (Alex, 10 Dec 2026)

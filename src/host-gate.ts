@@ -157,6 +157,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // Changing plan (src/plan-change.ts, Plan 14): the Billing card's two requests take a session alone, as billing's own.
   "POST /api/v1/billing/plan-change/preview": "app",
   "POST /api/v1/billing/plan-change": "app",
+  // Plan 14 step 3: the Billing card's "Keep my current plan".
+  "POST /api/v1/billing/plan-change/undo": "app",
 
   // Connecting the desktop app (src/connect.ts). The app has no credential yet and talks to
   // whichever address it was set up with (an install from before this had only the tours
