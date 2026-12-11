@@ -126,7 +126,7 @@ describe("C: money review, round 3", () => {
     expect((await billingProblems(s.deps)).recent.map((r) => r.event)).toContain("plan_change_outcome");
   });
 
-  it("M2: an invoice tagged as a renewal but not one (its period does not start at the subscription's period end) is voided; a real renewal is left", async () => {
+  it("M2 (as corrected in round 4, F1): an invoice tagged as a renewal is never voided, whatever its period; the change is not called settled", async () => {
     const s = await site();
     await personal(s);
     yearly(s);
@@ -140,7 +140,7 @@ describe("C: money review, round 3", () => {
     s.stripe.lapsePending(A.subscription);
     await updated(s);
     expect(s.stripe.invoices.get("in_1Renewaaaaaaaaaaaaaaaaa")!.status).toBe("open");
-    expect([...s.stripe.invoices.values()].filter((i) => i.id.startsWith("in_1Change")).map((i) => i.status)).toEqual(["void"]);
+    expect([...s.stripe.invoices.values()].filter((i) => i.id.startsWith("in_1Change")).map((i) => i.status)).toEqual(["open"]);
   });
 
   it("M3: a change that cannot be settled for a day is escalated once, and the subscriber is told the truth", async () => {

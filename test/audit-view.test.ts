@@ -713,6 +713,8 @@ describe("rework round 1: the edits' rows and refusals", () => {
       ...each(["plan_change_requested", "plan_change_outcome"], "account", null, "account", null, false, null),
       ["plan_change_outcome", "none", null, "provider", null, false, null],
       ["plan_change_outcome", "server", "billing_sweep", "server", null, false, null],
+      // The operator's plan-change clear: an admin action, under the server's id, by cli.
+      ["plan_change_cleared", "server", "cli", "server", null, true, null],
       // A notice from the payment provider.
       ...each(["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"], "none", null, "provider", null, false, null),
     ];

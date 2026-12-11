@@ -859,15 +859,28 @@ The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
 A Mythicshot Personal subscriber can move up to Mythicshot Essentials from the Account page (see [Changing plan](../README.md#changing-plan) in the README). For that the restricted key `STRIPE_API_KEY` also needs, set in Stripe's dashboard under Developers, API keys, on the restricted key, before the update:
 
-- Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding, deleting a draft of, or stopping the collection of the invoice of a change that was not paid; write includes read).
+- Invoices: write (Stripe's own preview of the change, reading the change's invoice, and voiding, deleting a draft of, or stopping the collection of the invoice of a change that was not paid; write includes read). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `plan_change_preview` and `permission`; nothing is changed.
+- Subscriptions: write (already needed for a delete's cancel): the change itself.
 - PaymentMethods: read (the card the change is charged to). Without it every preview answers `502 stripe_unavailable` and the audit record says `billing_answer_refused` with `payment_method`; nothing is changed.
-- Customers: read is used only when the subscription has no payment method of its own and Stripe charges the customer's default; without it such a subscriber's preview answers 502 the same way (`customer_payment_method`).
+- Customers: read (when the subscription has no payment method of its own, Stripe charges the customer's default, read with it); without it such a subscriber's preview answers 502 the same way (`customer_payment_method`).
 - PaymentIntents: read (what an unpaid change's payment waits for: the bank's approval, a refused card, a payment in flight). Without it an unpaid change is voided at once and the subscriber is told it did not go through.
-- Customer balance transactions: write (a yearly change Stripe charged at once for more than confirmed has the difference, up to $1, added to the customer's credit). Without it the difference is recorded as a billing problem and the operator is mailed.
+- Customer balance transactions: write (a change Stripe charged at once for more than confirmed has the difference, up to 100 minor units of the currency, added to the customer's credit). Without it the difference is recorded as a billing problem and the operator is mailed.
 
 An existing listener (the endpoint registered in Stripe under Developers, Webhooks) must also be given two more events: `customer.subscription.pending_update_expired` and `customer.subscription.pending_update_applied`. Without them an abandoned bank approval is still voided, but only at the next preview, another notice or the daily billing sweep, up to a day later.
 
 **How to tell it worked:** on a test site with a test key, a Personal subscriber's Change plan shows the figures and the card.
+
+### A plan change needs a person
+
+The monitor's billing-prices check mails "A plan change needs a person" with the workspace's id, and the Admin page counts it in `billing_problems`. On this route there is no server command: print what the site holds with `npx wrangler d1 execute demo-platform --remote --config wrangler.deploy.jsonc --command "SELECT plan_change FROM workspace WHERE id = '<workspace id>'"`, then look at that subscription in Stripe. Where the steps below say `plan-change clear`, run `npx wrangler d1 execute demo-platform --remote --config wrangler.deploy.jsonc --command "UPDATE workspace SET plan_change = NULL WHERE id = '<workspace id>'"` once Stripe holds no pending update for it (this writes no audit row: note it yourself).
+
+- Paid without the change (`paid_unapplied`): the subscriber paid for Essentials and is still on Personal. Either give them the plan they paid for: in Stripe, change the subscription's price to the Essentials price WITHOUT proration (Stripe's "Don't prorate" / `proration_behavior=none`); the site then marks the change done by itself at Stripe's notice. Or refund the payment in Stripe (a credit note for the whole of it on that invoice clears the record by itself), then run `plan-change clear <workspace id>`.
+- Stuck (`stuck`): the site could not tell for a day what Stripe holds. Look at the subscription's open invoices in Stripe and void by hand any left by the change (billing reason "Subscription update"; never a renewal), then run `plan-change clear <workspace id>`. Clear refuses while Stripe still holds a pending update: wait for it to end (about a day).
+- An overcharge not credited: credit the difference to the customer's balance in Stripe by hand.
+
+> [!warning] Proration charges twice
+> Changing the price in Stripe WITH proration charges the subscriber again for a year they already paid for: always choose no proration when you apply a plan the subscriber paid for.
+
 
 ### Give a price its lookup key
 

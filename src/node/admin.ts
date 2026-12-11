@@ -66,6 +66,7 @@ import type { Config, Deps, FileStore } from "../ports.ts";
 import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
 import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
+import { claimBusy, readChange, recordOf, type ChangeRecord } from "../plan-change-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
@@ -75,6 +76,7 @@ import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, typ
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
+import { isNotNullViolation } from "../ports.ts";
 import { OPERATOR_ACTOR, LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
 import { JOB_WORDS } from "../monitor-mail.ts";
 import { runTick, type JobRunner } from "../tick.ts";
@@ -291,6 +293,10 @@ const usage = (name: string): string[] => [
   "      Give a workspace a plan for free, or take it back, as the Admin page does. Recorded in the audit record.",
   "  plan list",
   "      List the workspaces with a free plan, with the plan and its end date.",
+  "  plan-change show <workspace id>",
+  "      On a site with billing: print the workspace's plan change in hand (Mythicshot Personal to Essentials): its state, the amounts and the Stripe ids. Changes nothing.",
+  "  plan-change clear <workspace id>",
+  "      Remove it, so the subscriber can ask for a new preview: after money taken without the change was put right in Stripe, or a change stuck at Stripe was looked at. Refuses while Stripe still holds the change. Recorded in the audit record.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -336,6 +342,23 @@ const SAID = {
 export const FILES_COPY_STARTED_NOT_RECORDED = "The copy was written to the audit record, but the row saying it began could not be written: the site's database could not be written at the start.";
 
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
+/** What plan-change says (Plan 14, rework round 4 F2). Ids, states and amounts only; never a secret or an address. */
+export const PLAN_CHANGE_SAID = {
+  // UNAPPROVED wording (every line of plan-change)
+  none: "This workspace has no plan change on record.",
+  show: (ws: string, r: ChangeRecord): string[] => [
+    `Plan change of ${ws}: ${r.state}${r.stuck === 1 ? " (stuck: the operator was told)" : ""}, from Mythicshot Personal to ${r.target === "yearly" ? "Mythicshot Essentials, yearly" : "Mythicshot Essentials, monthly"}.`,
+    `Shown as due today: ${r.due} ${r.cur} (minor units). Charged: ${r.charged === undefined ? "not known" : `${r.charged} ${r.cur}`}. Credited back: ${r.credited === undefined ? (r.creditDue === undefined ? "none" : `${r.creditDue} ${r.cur} still to credit`) : `${r.credited} ${r.cur}`}.`,
+    `Stripe: subscription ${r.sub}, customer ${r.customer}, price ${r.from} to ${r.price}, invoice ${r.invoice ?? "none"}.`,
+    `Previewed ${new Date(r.at).toISOString()}; first confirmed ${r.first === undefined ? "never" : new Date(r.first).toISOString()}.`,
+  ],
+  held: "Stripe still holds this plan change (a pending update), so nothing was cleared. Wait until it ends (about a day), then run this again.",
+  busy: "This plan change is being sent to Stripe right now, so nothing was cleared. Run this again in a few minutes.",
+  noStripe: "Stripe could not be read, so nothing was cleared. Try again later.",
+  cleared: (ws: string, state: string) => `The plan change of ${ws} was cleared (it was ${state}). The subscriber can ask for a new preview. Recorded in the audit record.`,
+  lost: "The plan change changed while this ran, so nothing was cleared. Run this again.",
+} as const;
+
 export const PLAN_SAID = {
   noBilling: "This site has no billing, so every workspace already has everything.",
   noChange: "Nothing would change. Pick another plan or date.",
@@ -457,6 +480,7 @@ type Parsed =
   | { kind: "jobs-stop" }
   | { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null }
   | { kind: "plan-list" }
+  | { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -517,6 +541,11 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   if (argv[0] === "tick") return argv.length === 1 ? { kind: "tick" } : null;
   if (argv[0] === "jobs-stop") return argv.length === 1 ? { kind: "jobs-stop" } : null;
   if (argv[0] === "plan") return parsePlan(argv.slice(1));
+  // plan-change show|clear <workspace id>, exactly.
+  if (argv[0] === "plan-change") {
+    if (argv.length === 3 && (argv[1] === "show" || argv[1] === "clear") && /^ws_[0-9a-f]{24}$/.test(argv[2])) return { kind: "plan-change", action: argv[1], workspaceId: argv[2] };
+    return null;
+  }
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "terms-list" };
@@ -884,6 +913,7 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
     }
 
     if (parsed.kind === "plan" || parsed.kind === "plan-list") return await planCommand(parsed, deps, out, opts);
+    if (parsed.kind === "plan-change") return await planChangeCommand(parsed, deps, out, opts);
 
     if (parsed.kind === "audit-admin") {
       // Every admin action, oldest first, a thousand rows a read; each line made safe for a terminal,
@@ -1814,6 +1844,71 @@ async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "e
     return 0;
   }
   out(parsed.plan === "none" ? PLAN_SAID.takenBack(parsed.workspaceId) : PLAN_SAID.given(parsed.workspaceId, grantedPlanNameOf(parsed.plan), until));
+  return 0;
+}
+
+/**
+ * plan-change show|clear (Plan 14, rework round 4 F2): show prints the record; clear removes it, after reading the
+ * change's subscription at Stripe (one call) when it may still hold the change, refusing while it holds a pending update
+ * or a confirmation is being sent; one plan_change_cleared row under the operator's fixed id, by "cli", with the state.
+ */
+async function planChangeCommand(parsed: { kind: "plan-change"; action: "show" | "clear"; workspaceId: string }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  if (!billingConfigured(deps.config)) {
+    out(PLAN_SAID.noBilling);
+    return 0;
+  }
+  const read = await readChange(deps, parsed.workspaceId);
+  if (read === "before") {
+    out(SAID.older);
+    return 1;
+  }
+  const rec = recordOf(read.text);
+  if (rec === null) {
+    out(PLAN_CHANGE_SAID.none);
+    return 0;
+  }
+  if (parsed.action === "show") {
+    for (const line of PLAN_CHANGE_SAID.show(parsed.workspaceId, rec)) out(line);
+    return 0;
+  }
+  const now = (opts.now ?? Date.now)();
+  if (claimBusy(rec, now)) {
+    out(PLAN_CHANGE_SAID.busy);
+    return 1;
+  }
+  // A state in which Stripe may still hold the change: its subscription read first.
+  if (rec.state === "confirming" || rec.state === "unknown" || rec.state === "bank" || rec.state === "processing" || rec.state === "void_due") {
+    const billing = deps.config.billing!;
+    const stripe = (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey);
+    let a;
+    try {
+      a = await stripe.call("GET", `/v1/subscriptions/${rec.sub}`);
+    } catch {
+      out(PLAN_CHANGE_SAID.noStripe);
+      return 1;
+    }
+    if (a.status !== 200 || a.body === null || typeof a.body !== "object") {
+      out(PLAN_CHANGE_SAID.noStripe);
+      return 1;
+    }
+    const pending = (a.body as Record<string, unknown>).pending_update;
+    if (pending !== null && pending !== undefined) {
+      out(PLAN_CHANGE_SAID.held);
+      return 1;
+    }
+  }
+  const at = { ...deps, now: () => now };
+  try {
+    await deps.db.batch([
+      { sql: "UPDATE workspace SET plan_change = NULL WHERE id = ? AND plan_change IS ?", params: [parsed.workspaceId, read.text] },
+      auditStatement(at, { event: "plan_change_cleared", userId: OPERATOR_ACTOR, workspaceId: parsed.workspaceId, detail: { state: rec.state, by: "cli" } }, { onlyAfterOneChange: true }),
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    out(PLAN_CHANGE_SAID.lost);
+    return 1;
+  }
+  out(PLAN_CHANGE_SAID.cleared(parsed.workspaceId, rec.state));
   return 0;
 }
 

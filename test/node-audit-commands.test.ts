@@ -48,6 +48,7 @@ const AUDITED_COMMANDS: Readonly<Record<string, string>> = {
   "jobs-stop": "jobs_stopped",
   "files-copy": "files_copied (not with --dry-run, which changes nothing)",
   plan: "plan_granted",
+  "plan-change": "plan_change_cleared for clear (show only prints, as a read)",
   "billing-sweep": "the rows of what it does: billing_warning_sent, billing_removal_started and the rest of the sweep's (src/billing-sweep.ts)",
   "storage-sweep": "the rows of what it does: storage_mail_sent (src/storage-alert.ts)",
   "audit-trim": "audit_trimmed, whenever it deleted a row (src/audit-trim.ts)",

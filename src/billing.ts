@@ -82,6 +82,7 @@ import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
+import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
 import { OPEN_CHANGES_SQL, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, isBeforePlanChange, movesOffered, settleAfterNotice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
@@ -386,6 +387,8 @@ export type Subscription = {
   currency: string | null;
   /** Whether Stripe holds a pending update of it (pending_update, Plan 14): a change waiting for its payment. */
   pending: boolean;
+  /** Its latest invoice's id (latest_invoice, the id or the expanded object), or null. */
+  latestInvoice: string | null;
 };
 
 /**
@@ -437,7 +440,14 @@ export function subscriptionOf(b: Obj, id: string): Subscription | null {
     amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) && (first.price.unit_amount as number) >= 0 ? (first.price.unit_amount as number) : null,
     currency: isObj(first?.price) && typeof first.price.currency === "string" && /^[a-z]{3}$/.test(first.price.currency) ? first.price.currency : null,
     pending: b.pending_update !== null && b.pending_update !== undefined,
+    latestInvoice: invoiceIdOf(b.latest_invoice),
   };
+}
+
+/** An invoice's id, given as the id or as the expanded object; null otherwise. */
+function invoiceIdOf(v: unknown): string | null {
+  const id = isObj(v) ? v.id : v;
+  return typeof id === "string" && INVOICE_ID.test(id) ? id : null;
 }
 
 /** The billing period Stripe gives a price object (recurring.interval, one period at a time), or null. */
@@ -451,7 +461,7 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null, product: null, amount: null, currency: null, pending: false, latestInvoice: null };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
@@ -683,8 +693,19 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
 async function subscriptionFacts(deps: Deps, id: string): Promise<SubFacts> {
   const read = await readSubscription(deps, id);
   if (read === "missing") return { price: null, pending: false };
-  return read === null ? null : { price: read.price, pending: read.pending };
+  return read === null ? null : { price: read.price, pending: read.pending, latestInvoice: read.latestInvoice };
 }
+
+/**
+ * A notice's room for settling a plan change (F8): the read-back's own worst (NOTICE_BASE_CALLS) is left out of the
+ * budget, and a clean-up that does not fit is left for the sweep.
+ */
+const NOTICE_BASE_CALLS = 10;
+const NOTICE_ROOM = (cost: number): boolean => cost + NOTICE_BASE_CALLS <= SUBREQUEST_BUDGET;
+
+/** The line when the sweep could not read the open plan changes. Fixed text. */
+// UNAPPROVED wording
+export const PLAN_CHANGES_UNREAD = "billing: the billing sweep could not read the open plan changes from the database; they are looked at again at the next sweep.";
 
 /** How many open plan changes one sweep settles at most. */
 export const PLAN_CHANGES_PER_RUN = 10;
@@ -705,10 +726,12 @@ export async function settlePlanChanges(deps: Deps, room: (cost: number) => bool
     ids = await deps.db.all<{ id: string }>(OPEN_CHANGES_SQL, [PLAN_CHANGES_PER_RUN]);
   } catch (err) {
     if (isBeforePlanChange(err)) return "done";
-    throw err;
+    // Any other database error is said and passed over (F8): the sweep goes on to the price comparison.
+    console.error(PLAN_CHANGES_UNREAD);
+    return "done";
   }
   for (const { id } of ids) {
-    const r = await settleAfterNotice(deps, id, (sub) => subscriptionFacts(deps, sub), "sweep", room);
+    const r = await settleAfterNotice(deps, id, (sub, d) => subscriptionFacts(d, sub), "sweep", room);
     if (r === "skipped") return "stopped";
   }
   return "done";
@@ -1706,7 +1729,7 @@ async function readBackOwn(deps: Deps, eventId: string, row: BillingRow, audit: 
   const stored = await storeSubscription(deps, eventId, row, sub, null, audit);
   // Plan 14: a plan change in hand is settled with what Stripe now says (the bank approved it, or its pending update
   // lapsed and its invoice is voided). Never throws and never changes this answer.
-  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, (id) => subscriptionFacts(deps, id), null);
+  if (stored === "stored" || stored === "unchanged") await settleAfterNotice(deps, row.id, (id, d) => subscriptionFacts(d, id), null, NOTICE_ROOM);
   return answerFor(deps, eventId, row, stored);
 }
 

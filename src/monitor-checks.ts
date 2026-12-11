@@ -703,11 +703,15 @@ export const billingPricesCheck: Check = {
     // on the same urgent check, one fixed line with the workspace (D3).
     const both = await priceAndPlanProblems(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
     const found = both.prices;
+    // Both lists in the text and the key (G2): a price difference never hides a plan change that needs a person.
+    const planText = both.plan.length > 0 ? BILLING_PRICE_LINES.planChange(both.plan.length, both.plan[0]!) : null;
+    const planKey = both.plan.map((w) => `plan_change:${w}`);
     if (found.length === 0) {
-      if (both.plan.length > 0) return { result: "failed", text: BILLING_PRICE_LINES.planChange(both.plan.length, both.plan[0]!), key: `plan_change:${both.plan.join(",")}` };
+      if (planText !== null) return { result: "failed", text: planText, key: planKey.join(",") };
       return { result: "ok", text: BILLING_PRICE_LINES.ok };
     }
-    return { result: "failed", text: BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0])), key: found.map((f) => f.workspace).join(",") };
+    const priceText = BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0]));
+    return { result: "failed", text: planText === null ? priceText : `${priceText} ${planText}`, key: [...found.map((f) => f.workspace), ...planKey].join(",") };
   },
 };
 

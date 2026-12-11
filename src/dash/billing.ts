@@ -398,6 +398,21 @@ const PLAN_CHANGE_PART = `
     }
     setTimeout(look, 1000);
   }
+  // The card drawn again from the state now; "Your plan is now …" when it says the plan is Essentials (G1).
+  function refreshCard(line) {
+    Dash.api("GET", "/api/v1/billing").then(function (res) {
+      var s = res.data;
+      if (res.status !== 200 || s === null || typeof s !== "object" || typeof s.state !== "string") return;
+      var l = card(s);
+      var plan = s.interval === "year" ? "yearly" : s.interval === "month" ? "monthly" : null;
+      if (l && s.plan === CHANGE.essentials && plan !== null) {
+        l.textContent = CHANGE.w.nowIs + CHANGE.names[plan] + CHANGE.w.stop;
+        l.hidden = false;
+        l.tabIndex = -1;
+        l.focus();
+      }
+    }, function () {});
+  }
   function openBox(moves, line, opener) {
     closeBox();
     var current = "personal";
@@ -573,13 +588,18 @@ const PLAN_CHANGE_PART = `
         if (res.status === 200 && screenOk(d)) { show(d, changed); return; }
         if (res.status === 409 && d !== null && typeof d === "object" && d.error === "payment_pending" && typeof d.url === "string") { toBank(d.url); return; }
         if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_paid_unapplied") { pane(paid, ph); return; }
-        // A preview that failed leaves no figures to pay against (D8): the step's button stays off.
+        // Not offered (any more): the card drawn again from the state, which says "Your plan is now …" when the change
+        // went through after all (G1).
+        if (res.status === 409 && d !== null && typeof d === "object" && d.error === "plan_change_not_offered") { closeBox(); refreshCard(line); return; }
+        // A preview that failed leaves no figures to pay against (D8): back to the plans, never a step with no way out (G1).
         token = null;
+        pane(pick, h);
         fail(res);
       }, function () {
         busy = false;
         next.disabled = false;
         token = null;
+        pane(pick, h);
         fail(null);
       });
     }
@@ -607,7 +627,7 @@ const PLAN_CHANGE_PART = `
         // The request refused, or the payment service not answering: this preview is spent; back to the plans (P9).
         if (error === "stripe_unavailable") { token = null; pane(pick, h); fail(res); return; }
         // Stripe's answer lost (D5): the token kept, the button on again, to send the same confirmation (never made twice).
-        if (error === "plan_change_no_answer" || error === "plan_change_busy") { go.disabled = false; backButton.disabled = false; said.textContent = CHANGE.noAnswer; said.hidden = false; return; }
+        if (error === "plan_change_no_answer") { go.disabled = false; backButton.disabled = false; said.textContent = CHANGE.noAnswer; said.hidden = false; return; }
         go.disabled = false;
         backButton.disabled = false;
         fail(res);

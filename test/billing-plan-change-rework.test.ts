@@ -92,7 +92,7 @@ describe("B1: nothing payable is ever left at Stripe without a record", () => {
     expect(s.stripe.changesMade).toBe(0);
   });
 
-  it("an open invoice of the subscription made after the claim is voided even when Stripe does not tag it as a change; one made before is left", async () => {
+  it("an open invoice of the subscription not tagged as a change is never voided (rework round 4, F1): the change waits; one made before is left", async () => {
     const s = await site();
     await personal(s);
     yearly(s);
@@ -107,7 +107,8 @@ describe("B1: nothing payable is ever left at Stripe without a record", () => {
     await updated(s);
     expect(s.stripe.invoices.get("in_1Olderaaaaaaaaaaaaaaaaa")!.status).toBe("open");
     expect(changeInvoices(s)).toEqual([]);
-    expect([...s.stripe.invoices.values()].filter((i) => i.billing_reason === "subscription_create").map((i) => i.status)).toEqual(["void"]);
+    expect([...s.stripe.invoices.values()].filter((i) => i.billing_reason === "subscription_create").map((i) => i.status)).toEqual(["open"]);
+    expect((await record(s, s.a.workspaceId))!.state).toBe("unknown");
   });
 });
 

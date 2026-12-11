@@ -77,6 +77,7 @@ import {
 } from "./plan-change-rules.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
+import { SUBREQUEST_BUDGET } from "./budget.ts";
 import type { StripeForm } from "./stripe.ts";
 
 /**
@@ -122,6 +123,12 @@ export const PLAN_CHANGE_PATHS = {
 /** How long a preview may be confirmed, and a lost answer sent again: older ones are asked again. */
 export const PREVIEW_LIFE_MS = 15 * 60 * 1000;
 export { CLAIM_STALE_MS };
+/**
+ * The most calls a clean-up may take inside a preview and still leave it its own (G4): the budget less a preview's worst
+ * before it (13: the session, the count, the row with a heal, the delete check, the record) and after it (8: the
+ * subscription and the customer's card, the prices, Stripe's preview, the write, a refused row).
+ */
+const PREVIEW_AFTER_CLEANUP = SUBREQUEST_BUDGET - 13 - 8;
 /** The most bytes a body is read to. */
 const BODY_MAX = 256;
 /** The preview's anchor, as the sandbox takes it (CONFIRMED 2026-12-10): an object; no proration date beside it. */
@@ -198,9 +205,16 @@ export function cardWords(card: { brand: string; last4: string }): string {
 // The mockup has "two" and "third"; every other number word and ordinal below is not in it:
 // Approved wording (Alex, 10 Dec 2026) (number words and ordinals other than "two" and "third")
 const NUMBER_WORDS = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-const ORDINALS = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth"];
+const ORDINALS = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"];
 const numberWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
-const ordinal = (n: number) => ORDINALS[n] ?? `${n}th`;
+/** An ordinal as the sentence writes it: a word up to twelfth, then digits with their own suffix (13th, 21st, 22nd, 23rd, 111th), as the approved note says. */
+export function ordinalWords(n: number): string {
+  if (ORDINALS[n] !== undefined && n > 0) return ORDINALS[n]!;
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th";
+  return `${n}${suffix}`;
+}
+const ordinal = ordinalWords;
 
 /** `anchor` moved on by whole months of Stripe's calendar from its own day: a day past the month's end is its last day. */
 export function monthsAfter(anchor: number, months: number): number {
@@ -242,7 +256,9 @@ function changeableOf(b: Obj, id: string): Changeable | null {
   if (sub === null || !isObj(b.items) || !Array.isArray(b.items.data) || b.items.data.length !== 1 || !isObj(b.items.data[0])) return null;
   const item = b.items.data[0].id;
   if (typeof item !== "string" || !/^si_[A-Za-z0-9_]{1,250}$/.test(item)) return null;
-  return { sub, item, pending: sub.pending, card: cardOf(b.default_payment_method) };
+  // An old card source with no payment method (default_source, card_ or src_) is no card the change can use (G6).
+  const legacy = (b.default_payment_method === null || b.default_payment_method === undefined) && b.default_source !== null && b.default_source !== undefined;
+  return { sub, item, pending: sub.pending, card: legacy ? "not_card" : cardOf(b.default_payment_method) };
 }
 
 /**
@@ -388,6 +404,8 @@ async function askPreview(deps: Deps, workspaceId: string, customer: string, rec
   } catch {
     return null;
   }
+  // A key that may not preview invoices (403: no Invoices permission) is recorded, so the admin can tell why (G5).
+  if (a.status === 403) await refused(deps, "plan_change_preview", "permission", workspaceId);
   if (a.status !== 200) return null;
   const p = previewOf(a.body, rec.price, rec.from);
   if (p === null) await refused(deps, "plan_change_preview", "lines", workspaceId);
@@ -427,7 +445,9 @@ export function screenOf(target: Target, p: Preview, card: Pick<Card, "brand" | 
     foot = !p.exact ? U.chargedThenMonthlyNoAmount(cardName, dayWords(p.end)) : p.tax !== 0 ? U.chargedThenMonthlyPlusTax(cardName, price, dayWords(p.end)) : U.chargedThenMonthly(cardName, price, dayWords(p.end));
   } else if (!p.exact || p.tax !== 0 || p.startingBalance !== 0) {
     // Credit left under a month does not pay "the coming months" (D9).
-    if (p.creditLeft < p.plus) foot = U.creditPart(cardName, !p.exact ? null : p.tax !== 0 ? `${price} plus tax` : price);
+    // No credit left at all: the next payment is a whole one (G3), as the charged-now sentences say it.
+    if (p.creditLeft === 0) foot = !p.exact ? U.chargedThenMonthlyNoAmount(cardName, dayWords(p.end)) : p.tax !== 0 ? U.chargedThenMonthlyPlusTax(cardName, price, dayWords(p.end)) : U.chargedThenMonthly(cardName, price, dayWords(p.end));
+    else if (p.creditLeft < p.plus) foot = U.creditPart(cardName, !p.exact ? null : p.tax !== 0 ? `${price} plus tax` : price);
     else foot = !p.exact ? U.creditFallbackNoAmount(cardName) : p.tax !== 0 ? U.creditFallbackPlusTax(cardName, price) : U.creditFallback(cardName, price);
   } else {
     // The credit left after today's month pays whole months, then part of one: what is charged then, and on which day.
@@ -550,7 +570,7 @@ export { TARGET_NAMES };
 /** What a clean-up needs of a subscription, read now (one call): its price and pending update, or null for no definite answer. */
 async function factsOf(deps: Deps, id: string, workspaceId: string): Promise<SubFacts> {
   const c = await readChangeable(deps, id, workspaceId, false);
-  return c === null ? null : { price: c.sub.price, pending: c.pending };
+  return c === null ? null : { price: c.sub.price, pending: c.pending, latestInvoice: c.sub.latestInvoice };
 }
 
 export function planChangeRoutes(app: Hono, deps: Deps): void {
@@ -583,8 +603,8 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     // Whatever an earlier change may have left at Stripe is settled first, against that change's own subscription (S4),
     // with a claim of its own and a fresh read (S1); the record is never replaced before that is definite. Money taken
     // without the change is answered first, and kept (D1); a change stuck at Stripe is said as such (M3).
-    if (needsCleanUp(held)) {
-      const done = await cleanUp(deps, ws, text!, held, (id) => factsOf(deps, id, ws), auth.session.userId);
+    if (needsCleanUp(held, deps.now())) {
+      const done = await cleanUp(deps, ws, text!, held, (id, d) => factsOf(d, id, ws), auth.session.userId);
       const after = recordOf(done.text);
       if (after?.state === "paid_unapplied") return paidUnapplied();
       if (done.result !== "clean") {
@@ -592,6 +612,8 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
         return after?.stuck === 1 ? stuck() : stripeUnavailable();
       }
       text = done.text;
+      // A heavy clean-up leaves this request too little of its budget for the preview (G4): done; the next press goes on.
+      if (done.calls > PREVIEW_AFTER_CLEANUP) return busy();
     }
     if (row.subscription === null || row.customer === null || row.plan !== "personal") return notOffered();
     const now = await readChangeable(deps, row.subscription, ws);
@@ -613,8 +635,10 @@ export function planChangeRoutes(app: Hono, deps: Deps): void {
     const pin = { sub: row.subscription, item: now.item, price: prices.prices[plan]!.id, from: now.sub.price!, customer: row.customer, ...(plan === "monthly" ? { pd: Math.floor(deps.now() / 1000) } : {}) };
     const p = await askPreview(deps, ws, row.customer, pin);
     if (p === null) return stripeUnavailable();
-    // Stripe's own time (the window of what the change may leave, M4) and the period end then (a real renewal starts there, M2).
-    const timing = { st: p.created ?? Math.floor(deps.now() / 1000), ...(now.sub.periodEnd === null ? {} : { pe: Math.floor(now.sub.periodEnd / 1000) }) };
+    // Stripe's own time (the window of what the change may leave, M4), unless it is more than 5 minutes from ours (F5),
+    // and the period end then.
+    const ours = Math.floor(deps.now() / 1000);
+    const timing = { st: p.created !== null && Math.abs(p.created - ours) <= 300 ? p.created : ours, ...(now.sub.periodEnd === null ? {} : { pe: Math.floor(now.sub.periodEnd / 1000) }) };
     const rec: ChangeRecord = { v: 1, token, state: "previewed", target: plan, ...pin, ...timing, due: p.due, cur: p.cur, fig: figuresOf(p, now.card), at: deps.now() };
     if ((await writeChange(deps, ws, text, rec)) === "lost") return busy();
     return json(200, {
