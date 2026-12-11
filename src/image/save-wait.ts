@@ -26,7 +26,7 @@ export type AttemptSteps = {
 export function attemptSave(steps: AttemptSteps): { cancel(): void; done: Promise<"saved" | "blocked" | "cancelled"> } {
   let cancelled = false;
   let endWait: (() => void) | null = null;
-  const done = (async (): Promise<"saved" | "blocked" | "cancelled"> => {
+  const run = async (): Promise<"saved" | "blocked" | "cancelled"> => {
     if (steps.pending()) {
       steps.waiting(true);
       steps.say(TOUCH_WORDS.finishing);
@@ -47,14 +47,31 @@ export function attemptSave(steps: AttemptSteps): { cancel(): void; done: Promis
       steps.waiting(false);
     }
     if (cancelled) return "cancelled";
+    const ready = steps.ready();
     steps.close();
-    if (!steps.ready()) {
+    if (!ready) {
       steps.blocked();
       return "blocked";
     }
     steps.go();
     return "saved";
-  })();
+  };
+  // Anything that throws on the way ends the attempt refused (the dialog closed, the line said), never hanging.
+  const done = run().catch((): "blocked" | "cancelled" => {
+    if (cancelled) return "cancelled";
+    const quiet = (f: () => void) => {
+      try {
+        f();
+      } catch {
+        // Each step on its own: a later one still runs.
+      }
+    };
+    quiet(() => steps.say(""));
+    quiet(() => steps.waiting(false));
+    quiet(() => steps.close());
+    quiet(() => steps.blocked());
+    return "blocked";
+  });
   return {
     cancel() {
       cancelled = true;

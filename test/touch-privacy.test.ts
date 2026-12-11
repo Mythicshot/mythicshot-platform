@@ -482,3 +482,112 @@ describe("Replace text's new text and its area's fill (round 2, minors 4 and 6)"
     expect(texts([r({ area: { x: -80, y: 20, w: 40, h: 12 } } as Partial<Item>)], [])).toBe(1);
   });
 });
+
+describe("the reviewers' further cases (round 3, minor 10)", () => {
+  /** As in the M1 tests: a word to read at 115, a secret word (colour and length) at 20. */
+  function words(colour: [number, number, number, number], secret: string): Pic {
+    const p = blank(300, 120, [255, 255, 255, 255]);
+    const m = new Mask4(300, 120);
+    glyphs(m, "TILE", 115 * 4, 56 * 4, 64, 6);
+    m.paintOn(p, [26, 32, 44, 255]);
+    const s = new Mask4(300, 120);
+    glyphs(s, secret, 20 * 4, 56 * 4, 64, 8);
+    s.paintOn(p, colour);
+    return p;
+  }
+  const A = () => words([200, 20, 20, 255], "HELLO");
+  const B = () => words([20, 20, 200, 255], "HI");
+  const placedText = (id: number, area: Rect): Item => ({ id, kind: "retext", area, mode: "lines", text: "Hey", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: area.x + 2, right: area.x + 40, baseline: area.y + area.h - 4, cap: 14, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: area.x + 2, y: area.y + area.h - 4 }, ink: { x: area.x + 2, y: area.y + 2, w: 30, h: 14 }, style }) as Item;
+
+  async function bothRead(items: Item[], box: Rect, crop?: Rect) {
+    const out = [];
+    for (const pic of [A(), B()]) {
+      const ed = editor(pic);
+      ed.set(items, crop ?? { x: 0, y: 0, w: 300, h: 120 });
+      out.push(await ed.read(box));
+    }
+    return out;
+  }
+  async function bothFlat(items: Item[][], crops?: Rect[]) {
+    const out = [];
+    for (const pic of [A(), B()]) {
+      const ed = editor(pic);
+      items.forEach((it, i) => ed.set(it, crops?.[i] ?? ed.crop));
+      out.push((await ed.flatten()).px);
+    }
+    return out;
+  }
+
+  it("a reading 1 or 2 pixels under an erase reads the text, the same whatever was erased (minor 7)", async () => {
+    for (const x of [111, 110]) {
+      const [a, b] = await bothRead([erasing(1, 18, 36, 92, 24)], { x, y: 36, w: 70, h: 24 });
+      expect(a, String(x)).toEqual(b);
+      expect((a as { found?: boolean }).found, String(x)).toBe(true);
+    }
+  });
+
+  it("readings inside an Obfuscate area and among several erases", async () => {
+    const obf: Item = { id: 7, kind: "obfuscate", x: 100, y: 20, w: 120, h: 60, mode: "blur", style };
+    for (const items of [[erasing(1, 18, 36, 92, 24), obf], [erasing(1, 18, 36, 92, 24), erasing(2, 185, 36, 40, 24), erasing(3, 115, 64, 60, 10)]]) {
+      const [a, b] = await bothRead(items, { x: 113, y: 36, w: 66, h: 24 });
+      expect(a).toEqual(b);
+    }
+  });
+
+  it("the other way round: a secret under a placed Replace text, then an erase or a reading beside it", async () => {
+    const t = placedText(1, { x: 18, y: 36, w: 92, h: 24 });
+    const [a, b] = await bothFlat([[t], [t, erasing(2, 112, 36, 30, 24)]]);
+    expect(same(a, b)).toBe(true);
+    const [c, d] = await bothRead([t], { x: 113, y: 36, w: 66, h: 24 });
+    expect(c).toEqual(d);
+  });
+
+  it("secrets outside the crop with an Obfuscate crossing its edge; a smaller crop turning a job from the picture's own to the crop's", async () => {
+    const outside = [{ x: 0, y: 0, w: 300, h: 10 }, { x: 0, y: 110, w: 300, h: 10 }, { x: 0, y: 10, w: 10, h: 100 }, { x: 290, y: 10, w: 10, h: 100 }];
+    const crop = { x: 10, y: 10, w: 280, h: 100 };
+    const obf: Item = { id: 7, kind: "obfuscate", x: -5, y: 20, w: 40, h: 40, mode: "pixelate", style };
+    const [a, b] = await pair(outside, (ed) => ed.set([obf, erasing(1, 30, 30, 30, 10)], crop), 2, [300, 120]);
+    expect(same(a, b)).toBe(true);
+    // An erase well inside the first crop (the picture's own job), at the edge of a smaller one.
+    const small = { x: 40, y: 20, w: 200, h: 80 };
+    const inner = [{ x: 0, y: 0, w: 300, h: 20 }, { x: 0, y: 100, w: 300, h: 20 }, { x: 0, y: 20, w: 40, h: 80 }, { x: 240, y: 20, w: 60, h: 80 }];
+    const [c, d] = await pair(inner, (ed) => {
+      ed.set([erasing(1, 40, 30, 30, 10)], crop);
+      ed.set([erasing(1, 10, 20, 30, 10)], small);
+    }, 2, [300, 120]);
+    expect(same(c, d)).toBe(true);
+  });
+
+  it("a crop undone and redone twice: the same bytes whatever was in the box, and as never cropped once undone", async () => {
+    const box = { x: 100, y: 46, w: 40, h: 12 };
+    const crop = { x: 20, y: 10, w: 140, h: 100 };
+    const whole = { x: 0, y: 0, w: 180, h: 120 };
+    const e0 = erasing(1, box.x, box.y, box.w, box.h);
+    const steps = (ed: ReturnType<typeof editor>) => {
+      for (let i = 0; i < 2; i++) {
+        ed.set([moved(e0, -crop.x, -crop.y)], crop);
+        ed.set([e0], whole);
+      }
+    };
+    const [a, b] = await pair([box], steps);
+    expect(same(a, b)).toBe(true);
+    const never = editor(screenshot());
+    never.set([e0]);
+    const again = editor(screenshot());
+    steps(again);
+    expect(same((await never.flatten()).px, (await again.flatten()).px)).toBe(true);
+  });
+
+  it("a chain of three Obfuscate areas of mixed kinds, an erase reaching the first", async () => {
+    const box = { x: 20, y: 46, w: 30, h: 12 };
+    const chain: Item[] = [
+      { id: 1, kind: "obfuscate", x: 40, y: 30, w: 40, h: 40, mode: "pixelate", style },
+      { id: 2, kind: "obfuscate", x: 70, y: 40, w: 40, h: 40, mode: "blur", style },
+      { id: 3, kind: "obfuscate", x: 100, y: 50, w: 40, h: 40, mode: "pixelate", style },
+    ];
+    for (const items of [[...chain, erasing(9, box.x, box.y, box.w, box.h)], [erasing(9, box.x, box.y, box.w, box.h), ...chain]]) {
+      const [a, b] = await pair([box], (ed) => ed.set(items));
+      expect(same(a, b)).toBe(true);
+    }
+  });
+});

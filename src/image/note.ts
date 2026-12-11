@@ -6,7 +6,7 @@
 // Tested in test/image-note.test.ts.
 import { touchesUp, type Item } from "../draw/model.ts";
 
-/** The note's text. Approved wording (Ember for Alex, 11 Dec 2026). */
+/** The note's text. Approved wording (Alex, 11 Dec 2026). */
 export const TOUCH_NOTE = "Touched up in Mythicshot: erased or replaced content";
 
 /** The note a picture with these items carries, or null when it has no touch-up. */

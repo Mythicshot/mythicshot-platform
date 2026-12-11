@@ -23,6 +23,12 @@ export const sizeShown = (px: number): number => px / fontPx(1);
 /** The CSS pixels of a size typed or dragged in the size control (sizeShown's inverse). */
 export const sizeFromShown = (v: number): number => fontPx(v);
 
+/** Whether two values of a control are the same as shown (one decimal): a value left as it was changes nothing. */
+export const sameShown = (a: number, b: number): boolean => Math.round(a * 10) === Math.round(b * 10);
+
+/** Replace text's size range in the control's unit, one decimal, rounded inward so it never maps outside RETEXT_SIZE_RANGE. */
+export const shownRange = () => ({ min: Math.ceil(sizeShown(RETEXT_SIZE_RANGE.min) * 10) / 10, max: Math.floor(sizeShown(RETEXT_SIZE_RANGE.max) * 10) / 10 });
+
 /** The engine's size in half pixels for a cap height (SPEC.md 8.16): cap height over the typeface's ratio, rounded half up. */
 const halfSize = (cap: number, face: Typeface) => Math.floor((cap * 4000 + CAP_RATIO[face]) / (2 * CAP_RATIO[face]));
 

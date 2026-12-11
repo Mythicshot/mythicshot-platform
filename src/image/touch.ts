@@ -242,16 +242,32 @@ export const SLIVER = 2;
  * drawn over its area later; the person saw them, and accepted them, before anything was erased there.
  */
 export function textJob(box: Box, items: readonly Item[], v: View, typeface: Typeface): TextJob | { refused: "invalid" | "small" | "large" | "covered" } {
-  const r = textRegion(box, v.W, v.H);
+  let r = textRegion(box, v.W, v.H);
   if (r.reason !== "ok") return { refused: r.reason };
   const patches = [...planFills(items, v).holes.values()];
+  // A box over a patch, more than a sliver: refused. A sliver along a side: the box made smaller by it, so
+  // the engine never reads the neutral strip inside its box (the patch stays neutral in its ring).
+  let read: Rect = r.box;
   for (const h of patches) {
-    const c = common(h, r.box);
-    if (c !== null && c.w > SLIVER && c.h > SLIVER) return { refused: "covered" };
+    const c = common(h, read);
+    if (c === null) continue;
+    if (c.w > SLIVER && c.h > SLIVER) return { refused: "covered" };
+    const cut: Rect[] = [];
+    if (c.w <= SLIVER && c.x === read.x) cut.push({ ...read, x: read.x + c.w, w: read.w - c.w });
+    if (c.w <= SLIVER && c.x + c.w === read.x + read.w) cut.push({ ...read, w: read.w - c.w });
+    if (c.h <= SLIVER && c.y === read.y) cut.push({ ...read, y: read.y + c.h, h: read.h - c.h });
+    if (c.h <= SLIVER && c.y + c.h === read.y + read.h) cut.push({ ...read, h: read.h - c.h });
+    // A strip inside the box, along no side of it: nothing honest to read either.
+    if (cut.length === 0) return { refused: "covered" };
+    read = cut.sort((a, b) => b.w * b.h - a.w * a.h)[0];
+  }
+  if (read !== r.box) {
+    r = textRegion(read, v.W, v.H);
+    if (r.reason !== "ok") return { refused: r.reason };
   }
   const hides = hidesOver(hidesOf(items, v), r.ring).map(plain);
   const holes = patches.filter((h) => meets(h, r.ring) || hides.some((d) => meets(d, h)));
-  return { box: { x: box.x, y: box.y, w: box.w, h: box.h }, region: r.ring, hides, holes, block: blockOf(v), typeface, origin: { x: v.crop.x, y: v.crop.y } };
+  return { box: { x: read.x, y: read.y, w: read.w, h: read.h }, region: r.ring, hides, holes, block: blockOf(v), typeface, origin: { x: v.crop.x, y: v.crop.y } };
 }
 
 /**
@@ -451,11 +467,15 @@ export class Fills<I> {
     return false;
   }
 
-  /** The parts to put into the picture shown, in the list's order; `skip`, items being dragged. */
-  puts(skip: ReadonlySet<number> = new Set()): Put<I>[] {
+  /**
+   * The parts to put into the picture shown, in the list's order; `skip`, items being dragged; `current`,
+   * when given, the jobs of the plan now (during a drag the queue keeps its last plan: a patch of a job no
+   * longer in the plan is not put, so its place shows neutral, never old pixels).
+   */
+  puts(skip: ReadonlySet<number> = new Set(), current: ReadonlySet<string> | null = null): Put<I>[] {
     const out: Put<I>[] = [];
     for (const [id, p] of this.parts) {
-      if (skip.has(id)) continue;
+      if (skip.has(id) || (current !== null && !current.has(p.key))) continue;
       const e = this.cache.get(p.key);
       if (e === undefined || e.state !== "ready" || e.image === null || e.patch === null) continue;
       // Where the job's coordinates lie on the picture shown now (a patch kept from before a crop is the same patch).
@@ -603,8 +623,8 @@ export class Fills<I> {
 }
 
 /**
- * When the page plans its fills (round 2): never while anything is being dragged (a drag commits nothing
- * until it is let go, and nothing is sent meanwhile), and failed fills tried again once per committed change
+ * When the page plans its fills (round 2): nothing new is planned while anything is dragged (a drag commits
+ * nothing until it is let go, and nothing is sent meanwhile), and failed fills tried again once per committed change
  * (a new state of the items: a step recorded, Undo, Redo), never on a mere redraw.
  */
 export class FillPolicy {
@@ -618,7 +638,11 @@ export class FillPolicy {
   }
 }
 
-/** The touch-ups that show on the picture now (not wholly cropped away): what Save cautions about and notes in the file. */
+/**
+ * The touch-ups that show on the picture now (not wholly cropped away): what Save cautions about and notes in
+ * the file. The one exception to "nothing outside the crop": a Replace text whose old area was cropped away
+ * but whose new text is on the picture keeps the guesses the person accepted, and counts.
+ */
 export function shownTouches(items: readonly Item[], p: Plan, W: number, H: number): Item[] {
   return items.filter((it) => {
     if (it.kind !== "erase" && it.kind !== "retext") return false;

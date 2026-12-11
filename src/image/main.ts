@@ -32,6 +32,7 @@ import {
   hasText,
   hidesSomething,
   itemAt,
+  pickAt,
   MIN_CROP,
   norm,
   HANDLE_SCREEN,
@@ -56,7 +57,7 @@ import {
   type Style,
   type Typeface,
 } from "../draw/model.ts";
-import { RETEXT_SIZE_RANGE, layoutRetext, retextFrom, retextState, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
+import { layoutRetext, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
 import { FillPolicy, Fills, holesOf, isTouch, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
 import { attemptSave } from "./save-wait.ts";
 import { serveTouch, type WorkerScope } from "./touch-worker.ts";
@@ -309,7 +310,7 @@ let plan: Plan = planFills([], { crop: { x: 0, y: 0, w: 1, h: 1 }, W: 1, H: 1, p
 function replan(): void {
   if (base === null) return;
   plan = planFills(items, view());
-  // Nothing is sent while anything is dragged; a failed fill is tried again once per committed change.
+  // Nothing new is planned while anything is dragged; a failed fill is tried again once per committed change.
   const t = policy.tick(drag !== null, version);
   if (t.plan) fills.plan(plan, { retry: t.retry });
 }
@@ -329,7 +330,7 @@ const retextSized = () => {
 const shownValue = (prop: "width" | "size") => (prop === "size" && retextSized() ? sizeShown(curStyle().size) : curStyle()[prop]);
 
 /** The size control's range in its own unit: Replace text's 6 to 400 pixels, converted; else the annotation sizes. */
-const sizeRange = () => (retextSized() ? { min: Math.round(sizeShown(RETEXT_SIZE_RANGE.min) * 10) / 10, max: Math.round(sizeShown(RETEXT_SIZE_RANGE.max) * 10) / 10 } : SIZE_RANGE);
+const sizeRange = () => (retextSized() ? shownRange() : SIZE_RANGE);
 
 /** The touch-ups whose fill failed (their new text is not drawn over the unerased old one). */
 const failedTouches = () => new Set(items.filter((it) => isTouch(it) && fills.state(it.id) === "failed").map((it) => it.id));
@@ -366,7 +367,7 @@ function draw(): void {
   const live = drag === null || drag.mode === "press" || drag.mode === "crop" || drag.mode === "read" ? null : drag.mode === "draw" ? drag.it.id : sel;
   replan();
   const dragged = touchDragged();
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged])), holesOf(plan), plan.firstPass, failedTouches());
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged]), new Set(plan.jobs.keys())), holesOf(plan), plan.firstPass, failedTouches());
   renderChrome();
   refresh();
 }
@@ -901,13 +902,15 @@ function commitText(): void {
         draw();
         return say(TOUCH_WORDS.nothingTyped);
       }
+      // Placed over a fill that failed: nothing was erased, and it says so, never "Text replaced". Read before
+      // the step and the drawing, which try the fill again (a retry that works then says its own line).
+      const failedFill = fills.state(it.id) === "failed";
       items[at] = layoutRetext({ ...it, text: v }, measureInk);
       record(t.before);
       sel = it.id;
       draw();
       pic().focus({ preventScroll: true });
-      // Placed over a fill that failed: nothing was erased, and it says so, never "Text replaced".
-      return say(fills.state(it.id) === "failed" ? TOUCH_WORDS.fillFailed : TOUCH_WORDS.placed);
+      return say(failedFill ? TOUCH_WORDS.fillFailed : TOUCH_WORDS.placed);
     }
     // Edited again: a new text is one undo step; nothing typed, or the same, keeps it as it was.
     if (v === "") {
@@ -981,7 +984,7 @@ function startMove(it: Item, p: Point): void {
 }
 
 function onDown(e: PointerEvent): void {
-  if (e.button !== 0 || busy || base === null) return;
+  if (e.button !== 0 || busy || attempt !== null || base === null) return;
   // A second pointer while one drags is ignored.
   if (pointer !== null) return;
   if (text !== null) {
@@ -1000,7 +1003,9 @@ function onDown(e: PointerEvent): void {
       drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
       return;
     }
-    if (hit !== null) startMove(hit, p);
+    // The item already selected is dragged wherever it is hit (never a touch-up under it).
+    const take = pickAt(items, sel, p, HIT_SCREEN / z, env.widthOf);
+    if (take !== null) startMove(take, p);
     else sel = null;
     return draw();
   }
@@ -1266,7 +1271,8 @@ function initDragValue(el: HTMLInputElement): void {
     if (el.readOnly) return;
     const v = parseFloat(el.value);
     el.readOnly = true;
-    if (keep && Number.isFinite(v)) set(v);
+    // A value left as shown (one decimal) changes nothing: no step, not unsaved, a guessed size stays guessed.
+    if (keep && Number.isFinite(v) && !sameShown(v, shownValue(prop))) set(v);
     else refresh();
   };
   let dragging = false;
@@ -1560,6 +1566,8 @@ let attempt: { cancel(): void } | null = null;
 /** The dialog's buttons while it waits for the fills: Cancel alone works. */
 function dialogWaits(on: boolean): void {
   for (const b of all<HTMLButtonElement>("#ie-dialog [data-save]")) b.disabled = on && b.dataset.save !== "cancel";
+  // The focus is never left on a button turned off: Cancel, the one that works.
+  if (on) document.querySelector<HTMLElement>("#ie-dialog [data-save=cancel]")?.focus();
 }
 
 /** Ends a save attempt waiting for the fills: nothing is saved after it, the buttons come back for the next time. */
@@ -1573,8 +1581,15 @@ function cancelAttempt(): void {
 /** Starts Save or Download from the dialog, waiting first, if it must, for the touch-ups' fills (one attempt, one wait). */
 function startAttempt(how: string, chosen: Choice): void {
   if (attempt !== null || drag !== null) return;
-  if (text !== null) commitText();
-  replan();
+  try {
+    if (text !== null) commitText();
+    replan();
+  } catch {
+    // Never a dead Save: refused, and said.
+    closeSave();
+    say(TOUCH_WORDS.saveBlocked);
+    return toast(TOUCH_WORDS.saveBlocked);
+  }
   const a = attemptSave({
     pending: () => {
       replan();
@@ -1599,8 +1614,10 @@ function startAttempt(how: string, chosen: Choice): void {
     },
   });
   attempt = a;
-  void a.done.then(() => {
+  // Whatever the attempt ends in (attemptSave answers a throw as refused), it never stays under way.
+  void a.done.finally(() => {
     if (attempt === a) attempt = null;
+    if (attempt === null) dialogWaits(false);
   });
 }
 
@@ -1874,7 +1891,8 @@ function wire(): void {
       return;
     }
     // While a save runs, only the view changes (zoom, the panel): nothing that edits.
-    if (busy && b.dataset.act !== "fit" && b.dataset.act !== "actual" && b.dataset.act !== "closePanel" && b.id !== "ie-props") return;
+    // While a save runs, or waits for the touch-ups, only the view changes (zoom, the panel): nothing that edits.
+    if ((busy || attempt !== null) && b.dataset.act !== "fit" && b.dataset.act !== "actual" && b.dataset.act !== "closePanel" && b.id !== "ie-props") return;
     if (b.classList.contains("ie-sw")) {
       const fill = b.classList.contains("ie-c-fillc");
       if (pickerOpenFor(b)) return closePicker(true);
@@ -1923,7 +1941,8 @@ function wire(): void {
   $("ie-dialog").addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
     // Tab stays inside the dialog: the Format row (the checked radio, the slider while shown), then the buttons in their row.
-    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null);
+    // Buttons turned off while the dialog waits for the touch-ups are not in the order.
+    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null && !(el instanceof HTMLButtonElement && el.disabled));
     const i = f.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();

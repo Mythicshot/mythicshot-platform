@@ -5,8 +5,8 @@
 // the old text's left edge, centre or right edge), and the tools that make them. Pure: no canvas.
 import { describe, expect, it } from "vitest";
 import { KINDS, kindOf, type Painter } from "../src/draw/kinds.ts";
-import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
-import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
+import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, pickAt, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
+import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
 import { fontPx } from "../src/draw/text.ts";
 import { TOUCH_WORDS, readingLine, refusalLine } from "../src/image/words.ts";
 import { TOOLS, dragTo, pressOutcome, startDrag, startStyles, toolOf } from "../src/draw/tools.ts";
@@ -217,10 +217,10 @@ describe("a touch-up under a box annotation (round 2, minor 1)", () => {
       expect(itemAt([e, { ...over, style: { ...style, fill: "#ffffffff" } } as Item], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
       expect(itemAt([over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
     }
+    // A highlight and an area to hide paint their inside: they are not open (round 3).
     for (const kind of ["highlight", "obfuscate"] as const) {
       const over = { id: 1, kind, x: 0, y: 0, w: 100, h: 80, mode: "blur", style } as Item;
-      expect(itemAt([e, over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(9);
-      expect(itemAt([e, over], { x: 99, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
+      expect(itemAt([e, over], { x: 50, y: 40 }, 2, () => 0)?.id, kind).toBe(1);
     }
     // Annotations among themselves: unchanged (an ellipse over an arrow still takes its whole box).
     const arrow: Item = { id: 2, kind: "arrow", x1: 10, y1: 40, x2: 90, y2: 40, style };
@@ -233,5 +233,44 @@ describe("Replace text's size in the size control (round 2, minor 8)", () => {
     for (const v of [10, 12, 20, 96]) expect(sizeFromShown(v)).toBeCloseTo(fontPx(v), 10);
     for (const px of [6, 18, 400]) expect(sizeFromShown(sizeShown(px))).toBeCloseTo(px, 10);
     expect(RETEXT_SIZE_RANGE).toEqual({ min: 6, max: 400 });
+  });
+});
+
+describe("the drawn outline, and the selected item (round 3, minor 1)", () => {
+  const e: Item = { id: 9, kind: "erase", x: 0, y: 0, w: 100, h: 80, mode: "lines", style };
+  it("an unfilled ellipse or circle over a touch-up counts near the outline it draws, not its box's edge", () => {
+    const ellipse: Item = { id: 1, kind: "ellipse", x: 0, y: 0, w: 100, h: 80, style };
+    // The box's corner is far from the ellipse: the touch-up under it is hit.
+    expect(itemAt([e, ellipse], { x: 2, y: 2 }, 2, () => 0)?.id).toBe(9);
+    expect(itemAt([e, ellipse], { x: 50, y: 1 }, 2, () => 0)?.id).toBe(1);
+    expect(itemAt([e, ellipse], { x: 1, y: 40 }, 2, () => 0)?.id).toBe(1);
+    // A circle draws the circle inscribed in its box (here radius 40 about 50, 40).
+    const circle: Item = { id: 2, kind: "circle", x: 0, y: 0, w: 100, h: 80, style };
+    expect(itemAt([e, circle], { x: 2, y: 40 }, 2, () => 0)?.id).toBe(9);
+    expect(itemAt([e, circle], { x: 11, y: 40 }, 2, () => 0)?.id).toBe(2);
+    expect(itemAt([e, circle], { x: 50, y: 40 }, 2, () => 0)?.id).toBe(9);
+  });
+
+  it("with Select, the item already selected is grabbed where it is hit, never a touch-up under it", () => {
+    const rect: Item = { id: 3, kind: "ellipse", x: 0, y: 0, w: 100, h: 80, style };
+    expect(pickAt([e, rect], 3, { x: 50, y: 40 }, 2, () => 0)?.id).toBe(3);
+    expect(pickAt([e, rect], null, { x: 50, y: 40 }, 2, () => 0)?.id).toBe(9);
+    expect(pickAt([e, rect], 3, { x: 500, y: 400 }, 2, () => 0)).toBeNull();
+  });
+});
+
+describe("the size control's shown values (round 3, minor 2)", () => {
+  it("a value left as shown changes nothing; the shown range never maps outside 6 to 400 pixels", () => {
+    expect(sameShown(sizeShown(18), Number(sizeShown(18).toFixed(1)))).toBe(true);
+    expect(sameShown(20.2, 20.3)).toBe(false);
+    const r = shownRange();
+    expect(sizeFromShown(r.min)).toBeGreaterThanOrEqual(6);
+    expect(sizeFromShown(r.max)).toBeLessThanOrEqual(400);
+    expect(sizeFromShown(r.min - 0.1)).toBeLessThan(6);
+    expect(sizeFromShown(r.max + 0.1)).toBeGreaterThan(400);
+  });
+
+  it("a reading over a touch-up has its own line", () => {
+    expect(readingLine("covered")).toBe("That box is over a touch-up. Drag beside it, or double-click a replaced text to change it.");
   });
 });

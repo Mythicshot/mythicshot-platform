@@ -102,3 +102,29 @@ describe("waiting for the fills before a save", () => {
     expect(w.log).not.toContain("save");
   });
 });
+
+describe("an attempt that throws (round 3, minor 5)", () => {
+  for (const where of ["pending", "ready"] as const) {
+    it(`a throw in ${where}() leaves no attempt hanging: closed and refused with the save-blocked line`, async () => {
+      const log: string[] = [];
+      const a = attemptSave({
+        pending: () => {
+          if (where === "pending") throw new Error("x");
+          return false;
+        },
+        ready: () => {
+          throw new Error("y");
+        },
+        idle: () => Promise.resolve(),
+        later: () => () => {},
+        say: (l) => log.push(`say ${l}`),
+        waiting: (on) => log.push(`buttons ${on ? "off" : "on"}`),
+        close: () => log.push("close"),
+        go: () => log.push("save"),
+        blocked: () => log.push("blocked"),
+      });
+      expect(await a.done).toBe("blocked");
+      expect(log).toEqual(["say ", "buttons on", "close", "blocked"]);
+    });
+  }
+});

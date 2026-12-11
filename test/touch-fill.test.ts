@@ -378,6 +378,46 @@ describe("a Replace text reading next to earlier touch-ups (round 2, M1)", () =>
   });
 });
 
+describe("slivers of a reading's box under a touch-up (round 3, minors 7 and 10)", () => {
+  const p = table(300, 200);
+  // An erase whose patch is 38..102 by 38..56.
+  const e = erased(1, 40, 40, 60, 14);
+  it("1 or 2 pixels under the patch from any side: read, the box made smaller by the overlap; 3: refused", () => {
+    const sides = (o: number) => [
+      { x: 102 - o, y: 40, w: 60, h: 14 }, // its left edge under the patch's right side
+      { x: 38 + o - 40, y: 40, w: 40, h: 14 }, // its right edge under the patch's left side
+      { x: 40, y: 56 - o, w: 60, h: 20 }, // its top under the patch's bottom
+      { x: 40, y: 38 + o - 20, w: 60, h: 20 }, // its bottom under the patch's top
+    ];
+    for (const o of [1, 2]) {
+      for (const box of sides(o)) {
+        const j = textJob(box, [e], view(p), "interface") as TextJob;
+        expect("refused" in j, JSON.stringify([o, box])).toBe(false);
+        // The box read never holds the neutral strip.
+        const b = j.box as Rect;
+        expect(b.x >= 102 || b.x + b.w <= 38 || b.y >= 56 || b.y + b.h <= 38, JSON.stringify([o, b])).toBe(true);
+      }
+    }
+    for (const box of sides(3)) expect(textJob(box, [e], view(p), "interface"), JSON.stringify(box)).toEqual({ refused: "covered" });
+  });
+
+  it("a small erase inside a large reading box is covered", () => {
+    expect(textJob({ x: 10, y: 10, w: 200, h: 100 }, [erased(1, 90, 50, 10, 6)], view(p), "interface")).toEqual({ refused: "covered" });
+  });
+});
+
+describe("patches shown during a drag (round 3, minor 8)", () => {
+  it("a patch whose job is not in the current plan is not put (it shows neutral)", () => {
+    const p = table(200, 150);
+    const { fills, reply } = harness(p);
+    const plan = planFills([erased(1, 10, 10, 20, 10)], view(p));
+    fills.plan(plan);
+    reply();
+    expect(fills.puts(new Set(), new Set(plan.jobs.keys()))).toHaveLength(1);
+    expect(fills.puts(new Set(), new Set(planFills([erased(1, 40, 10, 20, 10)], view(p)).jobs.keys()))).toHaveLength(0);
+  });
+});
+
 describe("one rule for what is hidden before the touch-ups (round 2, m2)", () => {
   it("every hidden area that meets a touch-up's work area, and every one overlapping those; the same list the jobs read", () => {
     const hides = [

@@ -109,8 +109,9 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
     hide(ctx, it as Item & { kind: "obfuscate" }, W, H, scale);
   }
   // The touch-ups' patches, then Replace text's new text: over its patch, or over the neutral one while it is
-  // being filled (the person's own text, nothing of the picture), or alone where its area was cropped away;
-  // never over a fill that failed.
+  // being filled (the person's own text, nothing of the picture), or alone where its area was cropped away
+  // (it keeps the guesses the person accepted: the one exception to "nothing outside the crop"); never over
+  // a fill that failed.
   for (const p of puts) ctx.putImageData(p.image as ImageData, p.x, p.y, p.dx, p.dy, p.dw, p.dh);
   for (const it of items) if (kindOf(it).layer === "touch" && !failed.has(it.id)) kindOf(it).draw(painter(ctx), it, env.widthOf, null);
   for (const it of items) {

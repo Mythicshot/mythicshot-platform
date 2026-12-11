@@ -135,24 +135,26 @@ export const TOUCH_WORDS = {
   cancelled: "Cancelled. Nothing changed.",
   // Approved wording (Alex, mockup of 3 Dec 2026): Replace text, no text in the box (and every other refusal of the reading).
   noText: "No text found in that box. Drag closer around the words.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): the engine refuses a box over its size limit, so nothing was erased.
+  // Approved wording (Alex, 11 Dec 2026): the engine refuses a box over its size limit, so nothing was erased.
   tooLarge: "That area is too large to erase at once. Drag a smaller box.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): an erase box that does not touch the picture (dragged in the margin beside it).
+  // Approved wording (Alex, 11 Dec 2026): an erase box that does not touch the picture (dragged in the margin beside it).
   outside: "Nothing was erased: the box is outside the picture.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): the browser's worker failed to make a fill (or could not start), so nothing was erased.
+  // Approved wording (Alex, 11 Dec 2026): the browser's worker failed to make a fill (or could not start), so nothing was erased.
   fillFailed: "Nothing was erased: the browser could not fill the gap. Delete it or move it to try again.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Download with a fill that failed, or did not finish.
+  // Approved wording (Alex, 11 Dec 2026): Save or Download with a fill that failed, or did not finish.
   saveBlocked: "A touch-up could not be filled, so nothing was saved. Delete it or move it, then save again.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): a box refused only because it would be filled together with a touch-up next to it.
+  // Approved wording (Alex, 11 Dec 2026): a box refused only because it would be filled together with a touch-up next to it.
   joint: "That area and the touch-up next to it are too large to fill together. Use a smaller box, or one further away.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): a Replace text box over the size limit.
+  // Approved wording (Alex, 11 Dec 2026): a Replace text box over the size limit.
   retextLarge: "That box is too large. Drag closer around the words.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): the worker could not read the old text (nothing was made).
+  // Approved wording (Alex, 11 Dec 2026): the worker could not read the old text (nothing was made).
   readFailed: "The text could not be read. Drag the box again.",
-  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Download waiting for the touch-ups' fills (Cancel stops it).
+  // Approved wording (Alex, 11 Dec 2026): Save or Download waiting for the touch-ups' fills (Cancel stops it).
   finishing: "Finishing the touch-ups before saving…",
-  // Approved wording (Ember for Alex, 11 Dec 2026): Save or Ctrl+S while something is being dragged.
+  // Approved wording (Alex, 11 Dec 2026): Save or Ctrl+S while something is being dragged.
   finishFirst: "Finish what you are doing, then save.",
+  // Approved wording (Alex, 11 Dec 2026): a Replace text box over an earlier touch-up.
+  covered: "That box is over a touch-up. Drag beside it, or double-click a replaced text to change it.",
 } as const;
 
 /** NEW: why the new picture was not made in the browser. */
@@ -195,6 +197,7 @@ export function readingLine(reason: string | null): string {
   if (reason === null) return TOUCH_WORDS.readFailed;
   if (reason === "small") return TOUCH_WORDS.bigger;
   if (reason === "large") return TOUCH_WORDS.retextLarge;
+  if (reason === "covered") return TOUCH_WORDS.covered;
   return TOUCH_WORDS.noText;
 }
 
