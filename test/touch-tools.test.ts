@@ -9,7 +9,10 @@ import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, pickAt, mo
 import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, readingFor, typedRetext, withTypeface, retextFont, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
 import { fontPx } from "../src/draw/text.ts";
 import { TOUCH_WORDS, readingLine, refusalLine } from "../src/image/words.ts";
-import { TOOLS, dragTo, pressOutcome, startDrag, startStyles, toolOf } from "../src/draw/tools.ts";
+import { dragTo, pressOutcome, startDrag, startStyles, toolOf, toolsFor } from "../src/draw/tools.ts";
+
+/** Every tool, Replace text included: its definition is kept for when it is offered again. */
+const TOOLS = toolsFor(true);
 import { analyseText, type TextAnalysis } from "../src/touch/text.ts";
 import { textCases } from "./touch-pictures.ts";
 
@@ -52,7 +55,7 @@ describe("the Touch up tools", () => {
     // A drag with Erase always makes one, over an item too; a click on an item selects it, as every drawing tool.
     expect([pressOutcome("erase", true, hit), pressOutcome("erase", false, hit), pressOutcome("erase", false, null)]).toEqual(["draw", "select", "none"]);
     // Both keep a style of their own (no shadow: a touch-up is part of the picture).
-    const styles = startStyles();
+    const styles = startStyles(TOOLS);
     expect([styles.erase.shadow, styles.retext.shadow]).toEqual([false, false]);
     for (const t of TOOLS) if (t.kind !== null) expect(KINDS[t.kind], t.id).toBeDefined();
   });

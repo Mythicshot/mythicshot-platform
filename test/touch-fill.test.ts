@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultStyle, type Item } from "../src/draw/model.ts";
 import { blocksOver, hideArea } from "../src/draw/pixels.ts";
-import { Fills, FillPolicy, KEPT_BYTES, NEUTRAL, PADDED_MAX_PIXELS, answer, eraseArea, firstPassOf, holesOf, planFills, sourceOf, textJob, textRegion, transferOf, type FillAnswer, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
+import { Fills, FillPolicy, KEPT_BYTES, NEUTRAL, PADDED_MAX_PIXELS, answer, answerOffered, eraseArea, offeredItems, firstPassOf, holesOf, planFills, sourceOf, textJob, textRegion, transferOf, type FillAnswer, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
 import { serveTouch } from "../src/image/touch-worker.ts";
 import { ERASE_MAX_WORK_PIXELS } from "../src/touch/constants.ts";
 import { erase, eraseWithStats, readable, type Box } from "../src/touch/erase.ts";
@@ -117,7 +117,7 @@ describe("the editor's reading of a box agrees with the engine", () => {
         expect(region.reason, c.name).toBe(whole.reason);
         continue;
       }
-      const a = answer({ id: 1, job: "text", region: region.ring, data: readOf(c.picture)(region.ring).buffer as ArrayBuffer, box: c.box, typeface: c.typeface });
+      const a = answerOffered({ id: 1, job: "text", region: region.ring, data: readOf(c.picture)(region.ring).buffer as ArrayBuffer, box: c.box, typeface: c.typeface });
       expect(a.ok && a.job === "text" ? a.analysis : null, c.name).toEqual(whole);
       n++;
     }
@@ -253,7 +253,8 @@ function harness(p: Pic) {
     image: (data, w, h) => ({ data, w, h }),
     changed: (keys) => changed.push(keys),
   });
-  const reply = (i = sent.length - 1) => fills.answer(answer(sent[i]));
+  // Readings included: the queue's own rules are kept for when Replace text is offered again.
+  const reply = (i = sent.length - 1) => fills.answer(answerOffered(sent[i]));
   return { sent, changed, fills, reply };
 }
 
@@ -616,5 +617,28 @@ describe("the worker", () => {
     scope.onmessage!({ data: { id: 6, job: "erase", region: area.work, data: new ArrayBuffer(3), box: { x: 10, y: 10, w: 20, h: 10 }, mode: "lines" } });
     scope.onmessage!({ data: null });
     expect(posted.slice(1).map(([m]) => m)).toEqual([{ id: 6, ok: false }, { id: -1, ok: false }]);
+  });
+});
+
+describe("Replace text not offered in this release (14 Dec 2026)", () => {
+  const p = table(100, 60);
+  const region = { x: 0, y: 0, w: 100, h: 60 };
+  const textReq = (): FillRequest => ({ id: 3, job: "text", region, data: readOf(p)(region).buffer as ArrayBuffer, box: { x: 10, y: 10, w: 40, h: 20 }, typeface: "interface" });
+
+  it("the worker refuses a reading (the engine's text code is never run); an erase is answered as before", () => {
+    expect(() => answer(textReq())).toThrow();
+    const posted: unknown[] = [];
+    const scope: { onmessage: ((e: { data: unknown }) => void) | null; postMessage(m: unknown, t: unknown): void } = { onmessage: null, postMessage: (m) => posted.push(m) };
+    serveTouch(scope);
+    scope.onmessage!({ data: textReq() });
+    expect(posted).toEqual([{ id: 3, ok: false }]);
+    expect(answerOffered(textReq()).ok).toBe(true);
+  });
+
+  it("a Replace text object, from an undo step or anywhere else, is left out of what is filled and drawn", () => {
+    const r = { id: 2, kind: "retext", area: { x: 10, y: 10, w: 20, h: 10 }, mode: "lines", text: "x", font: "interface", bold: false, keep: "left", sizeSet: false, boldSet: false, est: { left: 10, right: 30, baseline: 20, cap: 7, strokeQ: 8000 }, dx: 0, dy: 0, at: { x: 10, y: 20 }, ink: { x: 10, y: 10, w: 4, h: 4 }, style } as Item;
+    const e = erased(1, 40, 10, 20, 10);
+    expect(offeredItems([e, r])).toEqual([e]);
+    expect(offeredItems([e, r], true)).toEqual([e, r]);
   });
 });

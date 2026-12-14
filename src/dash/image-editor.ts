@@ -19,7 +19,7 @@
 // Every word of the document is in IMAGE_WORDS or the script's words (src/image/words.ts), each
 // marked with where it comes from: the mockup, an existing page, or new (for the owner's yes).
 import { SUBSCRIBE_PATH } from "../billing-rules.ts";
-import { RAIL, type ToolId } from "../draw/tools.ts";
+import { REPLACE_TEXT_OFFERED, railFor, type ToolId } from "../draw/tools.ts";
 import { normaliseHost, originOf, type Hosts } from "../hosts.ts";
 import { ANNOTATION_FONT_PATH, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../image/assets.ts";
 import { icon } from "../image/icons.ts";
@@ -155,9 +155,9 @@ function railButton(id: ToolId, key: string, live: boolean): string {
   return `<button type="button" class="ie-ib ie-tb${live ? "" : " ie-later"}${id === "select" ? " ie-on" : ""}" data-tool="${id}" aria-label="${w(label)}" title="${w(tip)}" ${state}>${icon(id)}${keyMark}</button>`;
 }
 
-function rail(): string {
+function rail(replaceText: boolean): string {
   const heading = { draw: TEXT.groupDraw, shapes: TEXT.groupShapes, more: TEXT.groupMore, touch: TEXT.groupTouch } as const;
-  return RAIL.map((g) => {
+  return railFor(replaceText).map((g) => {
     let rows = "";
     for (let i = 0; i < g.tools.length; i += 2) rows += `<div class="ie-rrow">${g.tools.slice(i, i + 2).map((t) => railButton(t.id, t.key, t.makes !== null)).join("")}</div>`;
     return (g.group !== null ? `<div class="ie-gh">${w(heading[g.group])}</div>` : "") + rows;
@@ -177,7 +177,7 @@ const fontSelect = (tip: boolean) => `<select class="ie-font" aria-label="${w(W.
 const keepSelect = (tip: boolean) => `<select class="ie-keep" aria-label="${w(W.keep)}"${tip ? ` title="${w(W.keepTip)}"` : ""}>${options([["left", W.keepLeft], ["centre", W.keepCentre], ["right", W.keepRight]])}</select>`;
 
 /** The page's body: fixed text only, and the two size limits of this site. The script fills the image's name and every line through textContent. */
-function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): string {
+function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }, replaceText: boolean): string {
   return `  <p class="message ie-message" id="ie-message" role="status" aria-live="polite" hidden></p>
   <p class="hint lock ie-locked" id="ie-locked" hidden><span>${w(W.locked)}</span> <a href="${w(SUBSCRIBE_PATH)}">${w(W.plans)}</a></p>
   <div class="ie-narrow" role="note">${w(W.narrow)}</div>
@@ -205,7 +205,7 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
             ${ib("shadow", W.shadow, { cls: "ie-c-shadow", pressed: true })}
             ${hideSelect("ie-hidewrap")}
             <span class="ie-tu ie-fillwrap" hidden><span class="ie-sep"></span>${fillAsSelect(true)}</span>
-            <span class="ie-tu ie-textwrap" hidden><span class="ie-sep"></span>${fontSelect(true)}<button type="button" class="ie-tog ie-c-bold" aria-pressed="false" aria-label="${w(W.bold)}" title="${w(W.bold)}">${w(W.boldMark)}</button>${keepSelect(true)}</span>
+            ${replaceText ? `<span class="ie-tu ie-textwrap" hidden><span class="ie-sep"></span>${fontSelect(true)}<button type="button" class="ie-tog ie-c-bold" aria-pressed="false" aria-label="${w(W.bold)}" title="${w(W.bold)}">${w(W.boldMark)}</button>${keepSelect(true)}</span>` : ""}
             <span class="ie-sep ie-selonly"></span>
             ${ib("edittext", W.editText, { act: "edittext", id: "ie-edit-text" })}${ib("front", W.front, { act: "front", cls: "ie-selonly" })}${ib("del", W.deleteTip, { act: "delete", cls: "ie-selonly", keys: "Delete" })}
           </span>
@@ -213,7 +213,7 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
         <button type="button" class="ie-tog ie-props" id="ie-props" aria-pressed="false" aria-controls="ie-panel">${w(W.properties)}</button>
       </div>
       <div class="ie-main">
-        <nav class="ie-rail" id="ie-rail" aria-label="${w(W.tools)}">${rail()}</nav>
+        <nav class="ie-rail" id="ie-rail" aria-label="${w(W.tools)}">${rail(replaceText)}</nav>
         <div class="ie-canvas" id="ie-canvas">
           <div class="ie-stage">
             <div class="ie-picwrap" id="ie-picwrap">
@@ -237,9 +237,9 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
           <div class="ie-prow"><label><input type="checkbox" class="ie-c-shadow"> ${w(W.shadow)}</label></div>
           <div class="ie-prow ie-hidewrap"><span class="ie-lbl">${w(W.hideAs)}</span>${hideSelect("")}</div>
           <div class="ie-prow ie-fillwrap" hidden><span class="ie-lbl">${w(W.fillAs)}</span>${fillAsSelect(false)}</div>
-          <div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.typeface)}</span>${fontSelect(false)}</div>
+          ${replaceText ? `<div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.typeface)}</span>${fontSelect(false)}</div>
           <div class="ie-prow ie-textwrap" hidden><label><input type="checkbox" class="ie-c-bold"> ${w(W.bold)}</label></div>
-          <div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.keep)}</span>${keepSelect(false)}</div>
+          <div class="ie-prow ie-textwrap" hidden><span class="ie-lbl">${w(W.keep)}</span>${keepSelect(false)}</div>` : ""}
           <h3>${w(W.pictureHeading)}</h3>
           <p class="ie-muted" id="ie-panel-size"></p>
           <span class="ie-lbl" title="${w(W.effectsTip)}">${w(W.resize)}</span>
@@ -292,9 +292,12 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
   <div class="ie-toast" id="ie-toast" role="status" aria-live="polite"></div>`;
 }
 
-/** The image editor's document for a site with these limits: the same for every item and for everyone on it. */
-export function imageEditorHtml(limits: { maxBytes: number; restrictedMaxBytes: number }): string {
-  return dashHtml({ title: W.images, active: "images", main: imageMain(limits), script: IMAGE_SCRIPT_PATH, style: IMAGE_STYLE_PATH, mainClass: "ie-page" });
+/**
+ * The image editor's document for a site with these limits: the same for every item and for everyone on it.
+ * Replace text's button and controls only when it is offered (REPLACE_TEXT_OFFERED, src/draw/tools.ts).
+ */
+export function imageEditorHtml(limits: { maxBytes: number; restrictedMaxBytes: number }, opts: { replaceText?: boolean } = {}): string {
+  return dashHtml({ title: W.images, active: "images", main: imageMain(limits, opts.replaceText ?? REPLACE_TEXT_OFFERED), script: IMAGE_SCRIPT_PATH, style: IMAGE_STYLE_PATH, mainClass: "ie-page" });
 }
 
 /**

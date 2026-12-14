@@ -31,7 +31,10 @@ import {
   squareFrom,
   type Item,
 } from "../src/draw/model.ts";
-import { TOOLS, dragTo, drawnEnough, hasStyle, pressOutcome, startDrag, startStyles, toolOf, type ToolId } from "../src/draw/tools.ts";
+import { dragTo, drawnEnough, hasStyle, pressOutcome, startDrag, startStyles, toolOf, toolsFor, type ToolId } from "../src/draw/tools.ts";
+
+/** Every tool, Replace text included (offered or not in this release: its definition is kept). */
+const TOOLS = toolsFor(true);
 import type { WidthOf } from "../src/draw/text.ts";
 
 const widthOf: WidthOf = (line, size) => line.length * size * 0.5;
@@ -78,7 +81,7 @@ describe("every tool of the desktop but Picture, each in one place", () => {
       retext: ["read", "retext"],
     });
     // The mockup shapes: a white outline over red at alpha 110, no shadow; every other tool the desktop's red, no fill, 3 px, 20, shadow on.
-    const styles = startStyles();
+    const styles = startStyles(TOOLS);
     for (const id of ["circle", "group", "cone", "slice"]) expect(styles[id], id).toEqual({ stroke: WHITE, fill: SEE_THROUGH_RED, width: 3, size: 20, shadow: false });
     expect(SEE_THROUGH_RED).toBe("#e5484d6e");
     for (const id of ["freehand", "arrow", "line", "rect", "ellipse", "text", "bubble", "step", "highlight", "obfuscate"]) expect(styles[id], id).toEqual(style);

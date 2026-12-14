@@ -10,7 +10,7 @@ import { History } from "../src/draw/history.ts";
 import { cropBy, defaultStyle, moved, movedWithin, resized, settled, type Crop, type Item } from "../src/draw/model.ts";
 import { TOUCH_NEUTRAL, blocksOver, hideArea } from "../src/draw/pixels.ts";
 import { ShadowCache, renderPicture, type RenderEnv } from "../src/draw/render.ts";
-import { Fills, answer, holesOf, planFills, textJob, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
+import { Fills, answerOffered, holesOf, planFills, textJob, type FillRequest, type Rect, type TextJob, type View } from "../src/image/touch.ts";
 import { Mask4, blank, glyphs, noise, rect, type Pic } from "./touch-pictures.ts";
 import { blockSize } from "../src/editor/picture.ts";
 
@@ -63,7 +63,8 @@ function pixelCtx(W: number, H: number) {
 
 /** An editor's picture state on one loaded picture: its items and crop, its fills (the real engine, answered at once), flattened as Save flattens. */
 function editor(original: Pic, opts: { paddedMax?: number } = {}) {
-  const run = (r: FillRequest) => answer(r, opts.paddedMax);
+  // Readings included (Replace text's privacy rules are kept for when it is offered again).
+  const run = (r: FillRequest) => answerOffered(r, opts.paddedMax);
   let crop: Crop = { x: 0, y: 0, w: original.width, h: original.height };
   let items: Item[] = [];
   const queue: FillRequest[] = [];

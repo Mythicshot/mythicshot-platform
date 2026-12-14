@@ -43,11 +43,22 @@ const t = (id: ToolId, key: string, makes: Makes | null, kind: Kind | null = nul
 /** The touch-up tools' style: no shadow (a touch-up is part of the picture); Replace text's colour and size are guessed per object. */
 const touchStyle = (): Style => ({ ...defaultStyle(), shadow: false });
 
+/** Whether Replace text is offered: the one switch, in src/draw/features.ts. */
+export { REPLACE_TEXT_OFFERED } from "./features.ts";
+import { REPLACE_TEXT_OFFERED } from "./features.ts";
+
+type Rail = readonly { group: "draw" | "shapes" | "more" | "touch" | null; tools: readonly Tool[] }[];
+
 /**
  * The rail: groups in the desktop's order (the first has no heading), two buttons a row; then the touch-up
- * tools (Plan 21, decisions 1 to 3): a group of their own last, Erase (X) and Replace text (I) in one row.
+ * tools (Plan 21, decisions 1 to 3): a group of their own last, Erase (X), and Replace text (I) beside it
+ * when it is offered.
  */
-export const RAIL: readonly { group: "draw" | "shapes" | "more" | "touch" | null; tools: readonly Tool[] }[] = [
+export function railFor(replaceText: boolean): Rail {
+  return ALL_RAIL.map((g) => (g.group === "touch" && !replaceText ? { ...g, tools: g.tools.filter((x) => x.id !== "retext") } : g));
+}
+
+const ALL_RAIL: Rail = [
   { group: null, tools: [t("select", "V", "select")] },
   { group: "draw", tools: [t("freehand", "W", "pen", "freehand"), t("arrow", "A", "line", "arrow"), t("line", "L", "line", "line")] },
   {
@@ -66,18 +77,31 @@ export const RAIL: readonly { group: "draw" | "shapes" | "more" | "touch" | null
   { group: "touch", tools: [t("erase", "X", "box", "erase", touchStyle), t("retext", "I", "read", "retext", touchStyle)] },
 ];
 
-export const TOOLS: readonly Tool[] = RAIL.flatMap((g) => g.tools);
+/** The rail of this release. */
+export const RAIL: Rail = railFor(REPLACE_TEXT_OFFERED);
 
-export const toolOf = (id: ToolId): Tool => TOOLS.find((x) => x.id === id)!;
+/** The tools of a rail, in its order. */
+export const toolsFor = (replaceText: boolean): readonly Tool[] => railFor(replaceText).flatMap((g) => g.tools);
 
-/** Whether a tool works in this slice. */
-export const isLive = (id: ToolId) => toolOf(id).makes !== null;
+/** The tools offered in this release. */
+export const TOOLS: readonly Tool[] = toolsFor(REPLACE_TEXT_OFFERED);
 
-/** The working tool a key letter chooses (case ignored), or null. Dimmed tools take no key. */
-export function toolForKey(key: string): ToolId | null {
+const ALL_TOOLS: readonly Tool[] = ALL_RAIL.flatMap((g) => g.tools);
+
+/** A tool's definition, offered or not. */
+export const toolOf = (id: ToolId): Tool => ALL_TOOLS.find((x) => x.id === id)!;
+
+/** Whether a tool is offered and works in this slice. */
+export const isLive = (id: ToolId) => TOOLS.some((x) => x.id === id) && toolOf(id).makes !== null;
+
+/** Whether a tool is in the rail of this release at all (one not offered takes no click, key or word). */
+export const offered = (id: ToolId) => TOOLS.some((x) => x.id === id);
+
+/** The working tool a key letter chooses (case ignored) among `tools`, or null. Dimmed tools take no key. */
+export function toolForKey(key: string, tools: readonly Tool[] = TOOLS): ToolId | null {
   if (key.length !== 1) return null;
   const k = key.toUpperCase();
-  const found = TOOLS.find((x) => x.key === k && x.makes !== null);
+  const found = tools.find((x) => x.key === k && x.makes !== null);
   return found === undefined ? null : found.id;
 }
 
@@ -88,8 +112,8 @@ export const hasStyle = (id: ToolId) => {
 };
 
 /** Each styled tool's starting style, remembered per tool from then on. */
-export function startStyles(): Record<string, Style> {
-  return Object.fromEntries(TOOLS.filter((x) => hasStyle(x.id)).map((x) => [x.id, x.style()]));
+export function startStyles(tools: readonly Tool[] = TOOLS): Record<string, Style> {
+  return Object.fromEntries(tools.filter((x) => hasStyle(x.id)).map((x) => [x.id, x.style()]));
 }
 
 /** Whether a tool draws its item by a drag. */

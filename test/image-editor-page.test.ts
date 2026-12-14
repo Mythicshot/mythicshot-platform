@@ -12,7 +12,10 @@ import { IMAGE_WORDS, imageEditorCsp, imageEditorHtml } from "../src/dash/image-
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, TOUCH_WORDS, notYet } from "../src/image/words.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
 import { readSource, sourceNow, stillSource } from "../src/source-now.ts";
-import { TOOLS } from "../src/draw/tools.ts";
+import { toolsFor } from "../src/draw/tools.ts";
+
+/** Every tool, Replace text included: the page as it is with Replace text offered (kept for when it is again). */
+const TOOLS = toolsFor(true);
 import { IMAGES_JS } from "../src/dash/media.ts";
 import { DEFAULT_MEDIA_LIMITS, PART_BYTES, PREVIEW_RULE } from "../src/media.ts";
 import { RESTRICTED_SERVED_PARTS } from "../src/limits.ts";
@@ -141,8 +144,34 @@ describe("the image editor page: its policy", () => {
   });
 });
 
-describe("the image editor page: its words and its markup", () => {
+describe("the image editor page in this release: Replace text not offered (14 Dec 2026)", () => {
   const html = imageEditorHtml({ maxBytes: 10_485_760, restrictedMaxBytes: 70_000_000 });
+  const doc = new FakeDocument(html);
+
+  it("has no Replace text button, control or word: the Touch up group holds Erase alone, with its own control", () => {
+    const tools = doc.root.all().filter((e) => e.tagName === "button" && e.hasAttribute("data-tool")).map((b) => b.getAttribute("data-tool"));
+    expect(tools).not.toContain("retext");
+    expect(tools.slice(-1)).toEqual(["erase"]);
+    expect(html).not.toMatch(/ie-font|ie-keep|ie-c-bold|ie-textwrap|data-tool="retext"/);
+    const texts = textNodes(doc.body).map((t) => t.trim());
+    // (Its bold toggle's "B" is left out by the markup check above: Obfuscate's key letter is a "B" too.)
+    for (const word of ["Replace text", "Typeface", "Interface", "Serif", "Monospace", "Bold", "Keep in place", "Keep left edge", "Keep centre", "Keep right edge"]) expect(texts.some((t) => t.includes(word)), word).toBe(false);
+    expect(html).not.toContain("Replace text");
+    expect(html).not.toContain("Typeface");
+    // Erase's own control stays.
+    expect(doc.root.all().filter((e) => (e.className ?? "").split(" ").includes("ie-fillas"))).toHaveLength(2);
+  });
+
+  it("its script refuses a reading in the worker (the engine's text code is in it, never reached)", async () => {
+    const { deps } = await makeDeps({ hosts: HOSTS });
+    const js = (await send(deps, "GET", IMAGE_SCRIPT_PATH, { origin: APP })).text;
+    expect(js).toMatch(/\.job==="text"\?[\w$]+\(\):/);
+    expect(js).toContain('"not offered"');
+  });
+});
+
+describe("the image editor page with Replace text offered: its words and its markup", () => {
+  const html = imageEditorHtml({ maxBytes: 10_485_760, restrictedMaxBytes: 70_000_000 }, { replaceText: true });
   const doc = new FakeDocument(html);
 
   it("is a dashboard page of the usual shape, its words those of the mockup and the pages it borrows from, nothing else", () => {

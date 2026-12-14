@@ -58,14 +58,14 @@ import {
   type Typeface,
 } from "../draw/model.ts";
 import { layoutRetext, retextFrom, retextState, sameShown, typedRetext, shownRange, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
-import { FillPolicy, Fills, holesOf, isTouch, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
+import { FillPolicy, Fills, holesOf, isTouch, offeredItems, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
 import { attemptSave } from "./save-wait.ts";
 import { serveTouch, type WorkerScope } from "./touch-worker.ts";
 import { noteFor, withNote } from "./note.ts";
 import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } from "../draw/render.ts";
 import { canvasFont } from "../draw/text.ts";
 import { PICTURE_BUDGET } from "../draw/pixels.ts";
-import { drawnEnough, dragTo, isLive, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
+import { REPLACE_TEXT_OFFERED, drawnEnough, dragTo, isLive, offered, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
 import { firstFitting, type Encoding } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
@@ -309,7 +309,7 @@ let plan: Plan = planFills([], { crop: { x: 0, y: 0, w: 1, h: 1 }, W: 1, H: 1, p
  */
 function replan(): void {
   if (base === null) return;
-  plan = planFills(items, view());
+  plan = planFills(offeredItems(items), view());
   // Nothing new is planned while anything is dragged; a failed fill is tried again once per committed change.
   const t = policy.tick(drag !== null, version);
   if (t.plan) fills.plan(plan, { retry: t.retry });
@@ -367,7 +367,7 @@ function draw(): void {
   const live = drag === null || drag.mode === "press" || drag.mode === "crop" || drag.mode === "read" ? null : drag.mode === "draw" ? drag.it.id : sel;
   replan();
   const dragged = touchDragged();
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged]), new Set(plan.jobs.keys())), holesOf(plan), plan.firstPass, failedTouches());
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, offeredItems(items), env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged]), new Set(plan.jobs.keys())), holesOf(plan), plan.firstPass, failedTouches());
   renderChrome();
   refresh();
 }
@@ -584,7 +584,8 @@ function record(before: Snap = snap()): void {
 }
 
 function restore(s: Snap): void {
-  items = s.items;
+  // An undo or redo step carrying a Replace text while it is not offered: that object is left out.
+  items = offeredItems(s.items);
   version = s.v;
   sel = s.items.some((i) => i.id === s.sel) ? s.sel : null;
   pendingCrop = null;
@@ -639,6 +640,8 @@ function redo(): void {
 
 function setTool(t: ToolId): void {
   if (busy) return;
+  // A tool not offered in this release (Replace text) takes no click and says nothing.
+  if (!offered(t)) return;
   if (!isLive(t)) return say(notYet(TOOL_LABEL[t]));
   if (text !== null) commitText();
   pendingCrop = null;
@@ -1183,7 +1186,7 @@ function onUp(e?: PointerEvent): void {
       if (refused.size > 0) {
         const before = history.drop();
         if (before !== null) {
-          items = before.items;
+          items = offeredItems(before.items);
           version = before.v;
         }
         draw();
@@ -1204,7 +1207,8 @@ function onUp(e?: PointerEvent): void {
  * the status line says so. A reading that comes back after anything else began is dropped.
  */
 async function startRead(box: Box): Promise<void> {
-  if (base === null) return;
+  // Replace text not offered (REPLACE_TEXT_OFFERED): nothing is ever read.
+  if (!REPLACE_TEXT_OFFERED || base === null) return;
   const job = textJob(box, items, view(), "interface");
   if ("refused" in job) return say(readingLine(job.refused));
   const token = ++readToken;
@@ -1247,7 +1251,7 @@ function cancelDrag(): void {
     // Taken back as if it never started: the redo list stays as it was.
     const before = history.drop();
     if (before !== null) {
-      items = before.items;
+      items = offeredItems(before.items);
       version = before.v;
     }
   }
@@ -1521,7 +1525,7 @@ function openSave(): void {
   const hid = hidesSomething(items);
   // Touch-ups wholly cropped away are not in the picture saved: no caution and no note for them.
   replan();
-  const touched = shownTouches(items, plan, W, H).length > 0;
+  const touched = shownTouches(offeredItems(items), plan, W, H).length > 0;
   $("ie-dialog-caution").hidden = !(hid || touched);
   $("ie-dialog-caution-text").textContent = hid && touched ? TEXT.cautionBoth : touched ? TEXT.cautionTouched : TEXT.cautionHid;
   $("ie-dialog-note").hidden = !touched;
@@ -1546,7 +1550,7 @@ function closeSave(): void {
  */
 function asSaved(from: ImageBitmap): HTMLCanvasElement {
   replan();
-  return flatten(from, W, H, items, env, crop, fills.puts(), holesOf(plan), plan.firstPass).canvas as HTMLCanvasElement;
+  return flatten(from, W, H, offeredItems(items), env, crop, fills.puts(), holesOf(plan), plan.firstPass).canvas as HTMLCanvasElement;
 }
 
 /** The touch-ups that must be filled for the picture as it will be saved (those not wholly cropped away). */
@@ -1647,7 +1651,7 @@ async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
   try {
     // Every touch-up filled first; else nothing is made or sent.
     if (!touchUpsReady()) return finish(TOUCH_WORDS.saveBlocked);
-    const note = noteFor(shownTouches(items, plan, W, H));
+    const note = noteFor(shownTouches(offeredItems(items), plan, W, H));
     const sent = asSaved(base);
     const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality), note);
     if (encoded === "failed") return finish(MAKE_FAILED.failed);
@@ -1794,7 +1798,7 @@ async function download(chosen: Choice): Promise<void> {
     const sent = asSaved(base);
     const e = downloadEncoding(chosen.format, chosen.quality);
     const mime = mimeOf(e);
-    const b = await noted(await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality), noteFor(shownTouches(items, plan, W, H)));
+    const b = await noted(await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality), noteFor(shownTouches(offeredItems(items), plan, W, H)));
     if (b !== null && b.type === mime && b.size > 0 && handOver(b, downloadName(title, mime), browserDownload)) line = TEXT.downloaded;
   } catch (err) {
     // Said below: the browser could not make the file (or a touch-up is not filled), and nothing was changed.

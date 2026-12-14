@@ -19,6 +19,7 @@
 //   engine's clipping and its grain's seed are the same.
 // - An empty patch (invalid, outside, large) is refused before anything is sent: nothing was erased.
 import { kindOf } from "../draw/kinds.ts";
+import { REPLACE_TEXT_OFFERED } from "../draw/features.ts";
 import { norm, type Box, type Crop, type FillMode, type HideAs, type Item, type Typeface } from "../draw/model.ts";
 import { TOUCH_NEUTRAL, blocksOver, hideArea, pixelArea } from "../draw/pixels.ts";
 import { BAND, ERASE_MAX_WORK_PIXELS, PAD, TEXT_MAX_BOX_PIXELS, TEXT_MIN_SIDE, TEXT_RING } from "../touch/constants.ts";
@@ -346,12 +347,30 @@ const shifted = (b: Box, dx: number, dy: number): Box => ({ x: b.x - dx, y: b.y 
  */
 export function answer(req: FillRequest, paddedMax = PADDED_MAX_PIXELS): FillAnswer {
   if (req === null || typeof req !== "object" || !(req.data instanceof ArrayBuffer)) throw new Error("bad request");
-  if (req.job === "text") {
-    const { pic, dx, dy } = picture(req.region, req.data, false);
-    const a = analyseText(pic, shifted(req.box, dx, dy), req.typeface);
-    const ink = a.found ? { left: a.ink.left + dx, right: a.ink.right + dx, top: a.ink.top + dy, baseline: a.ink.baseline + dy, bottom: a.ink.bottom + dy } : a.ink;
-    return { id: req.id, ok: true, job: "text", analysis: { ...a, ink } };
-  }
+  // Replace text not offered (REPLACE_TEXT_OFFERED, src/draw/features.ts): a reading is refused and the
+  // engine's text code is never run.
+  if (req.job === "text") return REPLACE_TEXT_OFFERED ? answerText(req) : notOffered();
+  return answerErase(req, paddedMax);
+}
+
+const notOffered = (): never => {
+  throw new Error("not offered");
+};
+
+/** As answer, a reading answered whatever the switch: Replace text's own rules, kept and tested for when it is offered again. */
+export function answerOffered(req: FillRequest, paddedMax = PADDED_MAX_PIXELS): FillAnswer {
+  if (req === null || typeof req !== "object" || !(req.data instanceof ArrayBuffer)) throw new Error("bad request");
+  return req.job === "text" ? answerText(req) : answerErase(req, paddedMax);
+}
+
+function answerText(req: FillRequest & { job: "text" }): FillAnswer {
+  const { pic, dx, dy } = picture(req.region, req.data, false);
+  const a = analyseText(pic, shifted(req.box, dx, dy), req.typeface);
+  const ink = a.found ? { left: a.ink.left + dx, right: a.ink.right + dx, top: a.ink.top + dy, baseline: a.ink.baseline + dy, bottom: a.ink.bottom + dy } : a.ink;
+  return { id: req.id, ok: true, job: "text", analysis: { ...a, ink } };
+}
+
+function answerErase(req: FillRequest, paddedMax: number): FillAnswer {
   if (req.job !== "erase") throw new Error("bad job");
   const { pic, dx, dy } = picture(req.region, req.data, (req.region.x + req.region.w) * (req.region.y + req.region.h) <= paddedMax);
   const { patch, stats } = eraseWithStats(pic, shifted(req.box, dx, dy), req.mode);
@@ -359,6 +378,12 @@ export function answer(req: FillRequest, paddedMax = PADDED_MAX_PIXELS): FillAns
   const moved = patch.w > 0 ? { x: patch.x + dx, y: patch.y + dy } : { x: 0, y: 0 };
   return { id: req.id, ok: true, job: "erase", patch: { ...moved, w: patch.w, h: patch.h, data: bytes as ArrayBuffer, reason: patch.reason }, busy: stats.noisy };
 }
+
+/**
+ * The items the editor takes: with Replace text not offered (REPLACE_TEXT_OFFERED), any Replace text object
+ * it is handed (an undo or redo step, anything restored) is left out, never filled, drawn or saved.
+ */
+export const offeredItems = (items: readonly Item[], replaceText = REPLACE_TEXT_OFFERED): Item[] => items.filter((it) => replaceText || it.kind !== "retext");
 
 /** The bytes an answer hands over to the page rather than copying. */
 export const transferOf = (a: FillAnswer): ArrayBuffer[] => (a.ok && a.job === "erase" ? [a.patch.data] : []);
