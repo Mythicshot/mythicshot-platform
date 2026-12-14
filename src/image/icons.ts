@@ -63,6 +63,9 @@ const ICONS: Record<string, string> = {
   highlight: '<rect x="0" y="62" width="100" height="33" rx="5" fill="rgba(255,220,0,.67)" stroke="none"/><path d="M35 58L60 5L85 18L60 66Z"/>',
   obfuscate: checker(),
   crop: '<path d="M25 0V75H100M0 25H75V100"/>',
+  // The touch-up tools (Plan 21), as the approved mockup drew them: an eraser resting on a line, and a dashed box with a T and a text cursor.
+  erase: `<polygon points="6,58 46,18 86,58 54,90 38,90"/><polygon points="6,58 24,40 64,80 54,90 38,90" ${F}/><path d="M60 92H98"/>`,
+  retext: `<rect x="4" y="16" width="92" height="68" ${T} stroke-dasharray="14 9"/><path d="M26 34H62M44 34V68"/><path d="M76 28V74M68 28H84M68 74H84" stroke-width="6.25"/>`,
   undo: arc(false),
   redo: arc(true),
   save: SAVE,

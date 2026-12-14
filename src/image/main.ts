@@ -7,6 +7,13 @@
 //
 // Data reaches the page through textContent and element properties only: no markup is ever made from
 // data (the item's name included), and no style attribute is written, only style properties.
+//
+// The touch-up tools (Plan 21): Erase and Replace text are objects like Obfuscate's, filled by the engine
+// (src/touch/) from the original picture only, in a Web Worker that is this same script started again
+// from its own address (src/image/touch-worker.ts; the page's policy already allows it as a script).
+// src/image/touch.ts plans the fills and keeps their queue; the renderer puts their patches into the
+// picture before every annotation; Save waits for every fill, and writes a note into the file
+// (src/image/note.ts).
 import { History } from "../draw/history.ts";
 import {
   HIT_SCREEN,
@@ -25,6 +32,7 @@ import {
   hasText,
   hidesSomething,
   itemAt,
+  pickAt,
   MIN_CROP,
   norm,
   HANDLE_SCREEN,
@@ -40,15 +48,24 @@ import {
   toFront,
   type Box,
   type Crop,
+  type FillMode,
   type HideAs,
   type Item,
+  type Keep,
   type Point,
+  type RetextItem,
   type Style,
+  type Typeface,
 } from "../draw/model.ts";
+import { layoutRetext, retextFrom, retextState, sameShown, typedRetext, shownRange, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
+import { FillPolicy, Fills, holesOf, isTouch, offeredItems, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
+import { attemptSave } from "./save-wait.ts";
+import { serveTouch, type WorkerScope } from "./touch-worker.ts";
+import { noteFor, withNote } from "./note.ts";
 import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } from "../draw/render.ts";
 import { canvasFont } from "../draw/text.ts";
 import { PICTURE_BUDGET } from "../draw/pixels.ts";
-import { drawnEnough, dragTo, isLive, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
+import { REPLACE_TEXT_OFFERED, drawnEnough, dragTo, isLive, offered, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
 import { firstFitting, type Encoding } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
@@ -57,7 +74,7 @@ import { keep, recall } from "./remember.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, QUALITY, downloadEncoding, formatEncodings, formatOf, imageType, maxBytesFor, mimeOf, previewSize, qualityOf, type Format, type ItemView } from "./save-rules.ts";
 import { downloadName, handOver, type DownloadEnv } from "./download.ts";
 import { readSource, sourceNow, stillSource } from "../source-now.ts";
-import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
+import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, TOUCH_WORDS, notYet, readingLine, refusalLine } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 declare const Dash: {
@@ -82,6 +99,8 @@ type Drag =
   | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point; end: Point; full: boolean }
   | { mode: "press"; start: Point; hit: Item | null }
   | { mode: "crop"; start: Point; frame: Box; hit: Item | null }
+  /** Replace text's frame, read when it is let go. */
+  | { mode: "read"; start: Point; frame: Box; hit: Item | null }
   | { mode: "move" | "handle"; h: number; start: Point; orig: Item; moved: boolean };
 
 let id = "";
@@ -99,14 +118,22 @@ let sel: number | null = null;
 let tool: ToolId = "select";
 let zoomSet: number | null = null;
 let hideMode: HideAs = "pixelate";
+/** How Erase and Replace text fill their gap, and which edge new text keeps (Plan 21, decision 7), as last chosen. */
+let fillMode: FillMode = "lines";
+let keepEdge: Keep = "left";
 /** Keeps each tool's style for the next page load. */
-const keepStyles = () => keep(store, { styles, hide: hideMode });
+const keepStyles = () => keep(store, { styles, hide: hideMode, fill: fillMode, keep: keepEdge });
 let panelOpen = false;
 let dirty = false;
 let msg: { t: string; text: string } | null = null;
 let nid = 1;
 let drag: Drag | null = null;
-let text: { id: number } | { at: Point } | null = null;
+/**
+ * The text box open: a text or bubble's (`id`), a new text's (`at`), or a Replace text's (`retext`): `before`
+ * is the state before a new one was made (it is recorded when the text is placed), null when one already
+ * placed is edited again; `orig` its text when the box opened.
+ */
+let text: { id: number } | { at: Point } | { retext: number; before: Snap | null; orig: string } | null = null;
 let busy = false;
 /** The pointer of the drag under way: a second one (another finger, a pen) is ignored. */
 let pointer: number | null = null;
@@ -136,6 +163,8 @@ const store = (() => {
 const remembered = recall(store, startStyles(), "pixelate");
 const styles: Record<string, Style> = remembered.styles;
 hideMode = remembered.hide;
+fillMode = remembered.fill;
+keepEdge = remembered.keep;
 const plainStyle = defaultStyle();
 const toolStyle = (): Style => styles[tool] ?? plainStyle;
 const shadows = new ShadowCache();
@@ -151,7 +180,9 @@ const changed = () => {
 
 // ---- Drawing ---------------------------------------------------------------------------------
 
-const measure = document.createElement("canvas").getContext("2d")!;
+/** The canvas that measures text (made when first needed: this script also runs as the worker, which has no document). */
+let measuring: CanvasRenderingContext2D | null = null;
+const measurer = () => (measuring ??= document.createElement("canvas").getContext("2d")!);
 const env: RenderEnv = {
   surface(w, h): Surface {
     const canvas = document.createElement("canvas");
@@ -162,11 +193,163 @@ const env: RenderEnv = {
     return { canvas, ctx };
   },
   widthOf(line, size) {
+    const measure = measurer();
     measure.font = canvasFont(size);
     if ("fontKerning" in measure) measure.fontKerning = "none";
     return measure.measureText(line).width;
   },
 };
+
+/** Replace text's new text measured in its own font, kerned as drawn (src/draw/retext.ts places it by its ink). */
+const measureInk: Measure = (line, font) => {
+  const m = measurer();
+  // Every text setting as Replace text draws it (src/draw/retext.ts), whatever the annotations' measuring left.
+  retextState(m, font);
+  const r = m.measureText(line);
+  return { left: r.actualBoundingBoxLeft, right: r.actualBoundingBoxRight, ascent: r.actualBoundingBoxAscent, descent: r.actualBoundingBoxDescent };
+};
+
+// ---- The touch-up fills, made in a worker ------------------------------------------------------
+
+/** This script's own address, read while it runs as the page's script: the worker is started from it. */
+const SELF = typeof document !== "undefined" && document.currentScript instanceof HTMLScriptElement ? document.currentScript.src : "";
+let worker: Worker | null = null;
+/** Which load of a picture this is: a fill made for an older one is never put into a newer one. */
+let generation = 0;
+/** Touch-ups whose fill, once made, is said in the status line: by id, the fill's key. */
+const announce = new Map<number, string>();
+/** A Replace text frame being read, shown as a frame until the reading comes back; its number. */
+let reading: Box | null = null;
+let readToken = 0;
+
+/** The worker's failure, or none could be started: the job it held is not erased, and the next starts a new one. */
+function workerLost(): void {
+  if (worker !== null) worker.terminate();
+  worker = null;
+  fills.lost();
+}
+
+function post(req: FillRequest, transfer: ArrayBuffer[]): void {
+  if (worker === null) {
+    try {
+      if (SELF === "") throw new Error("no address");
+      worker = new Worker(SELF);
+      worker.onmessage = (e: MessageEvent<FillAnswer>) => fills.answer(e.data);
+      worker.onerror = (e) => {
+        e.preventDefault();
+        workerLost();
+      };
+      worker.onmessageerror = () => workerLost();
+    } catch {
+      worker = null;
+      // After this call returns: the queue then holds the job that failed.
+      queueMicrotask(() => fills.lost());
+      return;
+    }
+  }
+  worker.postMessage(req, transfer);
+}
+
+/** The original picture's pixels in `r` (loaded picture pixels), as the canvas reads them. */
+function readOriginal(r: { x: number; y: number; w: number; h: number }): Uint8ClampedArray {
+  if (base === null) throw new Error("no picture");
+  const s = env.surface(r.w, r.h);
+  s.ctx.drawImage(base, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+  return s.ctx.getImageData(0, 0, r.w, r.h).data;
+}
+
+const fills = new Fills<ImageData>({
+  post,
+  read: readOriginal,
+  // A job the worker does not answer in time: the worker is started again (Fills fails the job).
+  later: (fn, ms) => {
+    const t = window.setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
+  restart: () => {
+    if (worker !== null) worker.terminate();
+    worker = null;
+  },
+  image: (data, w, h) => new ImageData(data as Uint8ClampedArray<ArrayBuffer>, w, h),
+  changed: (keys) => {
+    // A fill made: said once for the touch-up just made, moved or resized; a failure said always (nothing was erased).
+    let failed = false;
+    for (const it of items) {
+      const k = fills.keyOf(it.id);
+      if (k === null || !keys.includes(k)) continue;
+      const st = fills.state(it.id);
+      if (st === "failed") failed = true;
+      if (announce.get(it.id) !== k) continue;
+      announce.delete(it.id);
+      if (st === "ready") say(fills.busy(it.id) ? TOUCH_WORDS.erasedBusy : TOUCH_WORDS.erased);
+    }
+    if (failed) say(TOUCH_WORDS.fillFailed);
+    drawSoon();
+  },
+});
+
+/** The picture shown, for planning the fills. */
+const view = (): View => ({ crop, W, H, picture: { w: base?.width ?? W, h: base?.height ?? H }, generation });
+
+/** The touch-up being dragged (drawn, moved or resized): its fill waits until it is let go. */
+function touchDragged(): number | null {
+  const d = drag;
+  if (d === null) return null;
+  if (d.mode === "draw") return isTouch(d.it) ? d.it.id : null;
+  if ((d.mode === "move" || d.mode === "handle") && d.moved && isTouch(d.orig)) return d.orig.id;
+  return null;
+}
+
+/** The last plan of the fills: every touch-up's patch (shown neutral until filled), and those cropped away. */
+let plan: Plan = planFills([], { crop: { x: 0, y: 0, w: 1, h: 1 }, W: 1, H: 1, picture: { w: 1, h: 1 }, generation: 0 });
+
+/**
+ * The fills the items need now, asked of the queue (not while a touch-up is dragged: it is filled where it
+ * is let go, and its patch is shown neutral where it is).
+ */
+function replan(): void {
+  if (base === null) return;
+  plan = planFills(offeredItems(items), view());
+  // Nothing new is planned while anything is dragged; a failed fill is tried again once per committed change.
+  const t = policy.tick(drag !== null, version);
+  if (t.plan) fills.plan(plan, { retry: t.retry });
+}
+
+const policy = new FillPolicy();
+
+/** Whether the size control is Replace text's (its selected object, or its tool with nothing selected). */
+const retextSized = () => {
+  const it = selItem();
+  return it !== null ? it.kind === "retext" : tool === "retext";
+};
+
+/**
+ * A value as the toolbar shows it: Replace text's size (CSS pixels) in the annotation size's own unit and
+ * mapping (sizeShown), so a number means the same text size for Text and for Replace text.
+ */
+const shownValue = (prop: "width" | "size") => (prop === "size" && retextSized() ? sizeShown(curStyle().size) : curStyle()[prop]);
+
+/** The size control's range in its own unit: Replace text's 6 to 400 pixels, converted; else the annotation sizes. */
+const sizeRange = () => (retextSized() ? shownRange() : SIZE_RANGE);
+
+/** The touch-ups whose fill failed (their new text is not drawn over the unerased old one). */
+const failedTouches = () => new Set(items.filter((it) => isTouch(it) && fills.state(it.id) === "failed").map((it) => it.id));
+
+/** The status line for a touch-up the engine would refuse (nothing is erased). */
+const refusal = (reason: "invalid" | "outside" | "large" | "joint", it: Item | null = null) => refusalLine(reason, it !== null && it.kind === "retext");
+
+/** Says an erase's fill once it is made: at once when it was kept from before, else when the worker answers. */
+function announceFill(id: number): void {
+  const key = fills.keyOf(id);
+  if (key === null) return;
+  if (fills.state(id) === "ready") {
+    announce.delete(id);
+    say(fills.busy(id) ? TOUCH_WORDS.erasedBusy : TOUCH_WORDS.erased);
+  } else announce.set(id, key);
+}
+
+/** A selected Replace text still being typed for the first time (its changes are not steps of their own). */
+const typingNew = (it: Item | null) => it !== null && text !== null && "retext" in text && text.retext === it.id && text.before !== null;
 
 const pic = () => $<HTMLCanvasElement>("ie-pic");
 let picCtx: CanvasRenderingContext2D | null = null;
@@ -181,8 +364,10 @@ function zoom(): number {
 /** Draws the picture, its items and the selection now. */
 function draw(): void {
   frame = 0;
-  const live = drag === null || drag.mode === "press" || drag.mode === "crop" ? null : drag.mode === "draw" ? drag.it.id : sel;
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live, crop);
+  const live = drag === null || drag.mode === "press" || drag.mode === "crop" || drag.mode === "read" ? null : drag.mode === "draw" ? drag.it.id : sel;
+  replan();
+  const dragged = touchDragged();
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, offeredItems(items), env, shadows, live, crop, fills.puts(new Set(dragged === null ? [] : [dragged]), new Set(plan.jobs.keys())), holesOf(plan), plan.firstPass, failedTouches());
   renderChrome();
   refresh();
 }
@@ -220,11 +405,37 @@ function renderChrome(): void {
       svgEl("rect", { x: f.x, y: f.y, width: f.w, height: f.h, fill: "none", stroke: "#f5b841", "stroke-width": 1 }),
     );
   }
+  // Touch-ups (Plan 21): one being filled, or dragged, shows an opaque neutral veil and a dashed outline
+  // (never the look of a finished erase, and nothing of what it erases); one whose fill failed a red tint
+  // and a red outline over the neutral patch, plain on any picture.
+  const dragged = touchDragged();
+  for (const t of items) {
+    if (!isTouch(t) || plan.outside.has(t.id)) continue;
+    const st = t.id === dragged ? "pending" : fills.state(t.id);
+    if (st === "ready") continue;
+    const b = norm(t.kind === "retext" ? t.area : (t as Item & Box));
+    const r = { x: b.x * z, y: b.y * z, width: b.w * z, height: b.h * z };
+    if (st === "failed") {
+      parts.push(svgEl("rect", { ...r, fill: "#e5484d", "fill-opacity": 0.45, "data-touch": "failed" }));
+      parts.push(svgEl("rect", { ...r, fill: "none", stroke: "#e5484d", "stroke-width": 2 }));
+    } else {
+      parts.push(svgEl("rect", { ...r, fill: "#77737f", "data-touch": "pending" }));
+      parts.push(svgEl("rect", { ...r, fill: "none", stroke: "#f5b841", "stroke-width": 1.5, "stroke-dasharray": "5 4" }));
+    }
+  }
+  // Replace text's frame while it is dragged or read.
+  const rf = drag !== null && drag.mode === "read" ? norm(drag.frame) : reading;
+  if (rf !== null) parts.push(svgEl("rect", { x: rf.x * z, y: rf.y * z, width: rf.w * z, height: rf.h * z, fill: "#7352ea", "fill-opacity": 0.12, stroke: "#7352ea", "stroke-width": 1.5, "stroke-dasharray": "5 4" }));
   const bar = $("ie-cropbar");
   bar.hidden = pendingCrop === null;
   if (pendingCrop !== null) {
     bar.style.left = `${Math.max(0, pendingCrop.x * z)}px`;
     bar.style.top = `${(pendingCrop.y + pendingCrop.h) * z + 8}px`;
+  }
+  if (it !== null && it.kind === "retext" && it.text !== "") {
+    // A selected Replace text also shows the area it erased, dashed (the mockup's).
+    const a = it.area;
+    parts.push(svgEl("rect", { x: a.x * z, y: a.y * z, width: a.w * z, height: a.h * z, fill: "none", stroke: "#f5b841", "stroke-width": 1, "stroke-dasharray": "3 3" }));
   }
   if (it !== null) {
     // Every selected item shows the outline around its bounds, a line and an arrow too (the desktop's).
@@ -308,12 +519,40 @@ function refresh(): void {
     if (s.type === "checkbox") s.checked = cs.shadow;
     else setOn(s, cs.shadow);
   }
-  for (const d of all<HTMLInputElement>(".ie-dv")) if (d.readOnly) d.value = cs[d.dataset.prop as "width" | "size"].toFixed(1) + (d.dataset.suffix ?? "");
+  for (const d of all<HTMLInputElement>(".ie-dv")) if (d.readOnly) d.value = shownValue(d.dataset.prop as "width" | "size").toFixed(1) + (d.dataset.suffix ?? "");
   const obfSel = it !== null && it.kind === "obfuscate";
   for (const e of all(".ie-hidewrap")) e.hidden = !(tool === "obfuscate" || obfSel);
   for (const s of all<HTMLSelectElement>(".ie-hide")) s.value = obfSel ? it.mode : hideMode;
+  // The touch-up controls (Plan 21): the way of filling for Erase and Replace text, the text's own for Replace text.
+  const touchSel = it !== null && (it.kind === "erase" || it.kind === "retext");
+  for (const e of all(".ie-fillwrap")) e.hidden = !(touchSel || (it === null && (tool === "erase" || tool === "retext")));
+  for (const s of all<HTMLSelectElement>(".ie-fillas")) s.value = touchSel ? (it as { mode: FillMode }).mode : fillMode;
+  const rt = it !== null && it.kind === "retext" ? it : null;
+  for (const e of all(".ie-textwrap")) e.hidden = !(rt !== null || (it === null && tool === "retext"));
+  for (const s of all<HTMLSelectElement>(".ie-font")) s.value = rt?.font ?? "interface";
+  for (const s of all<HTMLSelectElement>(".ie-keep")) s.value = rt?.keep ?? keepEdge;
+  for (const b of all<HTMLInputElement>(".ie-c-bold")) {
+    if (b.type === "checkbox") b.checked = rt?.bold ?? false;
+    else setOn(b, rt?.bold ?? false);
+  }
+  // Only the controls that apply (Plan 21): an Erase has none of the style's; a Replace text its colour and
+  // size alone, its size in its own range (old text is often smaller than an annotation's).
+  const touchKind = it !== null ? (it.kind === "erase" || it.kind === "retext" ? it.kind : null) : tool === "erase" || tool === "retext" ? tool : null;
+  const shown: [string, boolean][] = [
+    [".ie-c-stroke", touchKind !== "erase"],
+    [".ie-c-fill", touchKind === null],
+    [".ie-dv[data-prop=width]", touchKind === null],
+    [".ie-dv[data-prop=size]", touchKind !== "erase"],
+    [".ie-c-shadow", touchKind === null],
+  ];
+  for (const [q, on] of shown) for (const e of all(q)) (e.closest<HTMLElement>(".ie-panel .ie-prow") ?? e).hidden = !on;
+  if (touchKind !== null) for (const e of all(".ie-c-fillc")) e.hidden = true;
+  for (const d of all<HTMLInputElement>(".ie-dv[data-prop=size]")) {
+    d.dataset.min = String(sizeRange().min);
+    d.dataset.max = String(sizeRange().max);
+  }
   for (const e of all(".ie-selonly")) e.hidden = it === null;
-  $("ie-edit-text").hidden = !hasText(it);
+  $("ie-edit-text").hidden = !hasText(it) && rt === null;
   $<HTMLButtonElement>("ie-undo").disabled = busy || !history.canUndo;
   $<HTMLButtonElement>("ie-redo").disabled = busy || !history.canRedo;
   $<HTMLButtonElement>("ie-save").disabled = busy || base === null;
@@ -345,7 +584,8 @@ function record(before: Snap = snap()): void {
 }
 
 function restore(s: Snap): void {
-  items = s.items;
+  // An undo or redo step carrying a Replace text while it is not offered: that object is left out.
+  items = offeredItems(s.items);
   version = s.v;
   sel = s.items.some((i) => i.id === s.sel) ? s.sel : null;
   pendingCrop = null;
@@ -400,6 +640,8 @@ function redo(): void {
 
 function setTool(t: ToolId): void {
   if (busy) return;
+  // A tool not offered in this release (Replace text) takes no click and says nothing.
+  if (!offered(t)) return;
   if (!isLive(t)) return say(notYet(TOOL_LABEL[t]));
   if (text !== null) commitText();
   pendingCrop = null;
@@ -408,6 +650,8 @@ function setTool(t: ToolId): void {
     if (t !== "select") sel = null;
   }
   draw();
+  // The touch-up tools say what they do in the status line when chosen (the mockup's).
+  if (t === "erase" || t === "retext") say(TOOL_HINT[t]!);
 }
 
 /** A style change to the selected item (one undo step per burst of changes), or to the tool's next items. */
@@ -418,17 +662,79 @@ function setStyle(patch: Partial<Style>): void {
   // A change that changes nothing (a value typed back as it was) is no undo step.
   if ((Object.keys(patch) as (keyof Style)[]).every((k) => patch[k] === now[k])) return refresh();
   if (it !== null) {
-    const key = `style:${it.id}`;
+    // A Replace text still being typed for the first time changes with no step of its own (its making is one).
+    if (!typingNew(it)) {
+      const key = `style:${it.id}`;
+      const now = Date.now();
+      if (!history.burst(key, now)) record();
+      else changed();
+      history.touched(key, now);
+    }
+    Object.assign(it.style, patch);
+    if (it.kind === "retext") {
+      // A size chosen by hand is kept when the typeface changes (decision 9); the new text is placed again.
+      const at = items.indexOf(it);
+      items[at] = layoutRetext({ ...it, sizeSet: it.sizeSet || patch.size !== undefined }, measureInk);
+    }
+    // The tool that makes this kind remembers the item's whole style, as the desktop's remember_style.
+    else if (styles[it.kind] !== undefined) styles[it.kind] = { ...it.style };
+  } else if (styles[tool] !== undefined) Object.assign(styles[tool], patch);
+  keepStyles();
+  draw();
+  refocusRetext();
+}
+
+/** While Replace text's box is open, the focus goes back to it after a change in the toolbar (the mockup's). */
+function refocusRetext(): void {
+  if (text !== null && "retext" in text) setTimeout(() => $<HTMLTextAreaElement>("ie-text-in").focus());
+}
+
+/** Erase and Replace text's way of filling (Plan 21): of the selected one (one undo step, refilled), and remembered for the next. */
+function setFillMode(mode: FillMode): void {
+  if (busy) return refresh();
+  const it = selItem();
+  const touched = it !== null && (it.kind === "erase" || it.kind === "retext") && it.mode !== mode ? it : null;
+  if (touched !== null) {
+    if (!typingNew(touched)) record();
+    touched.mode = mode;
+  }
+  fillMode = mode;
+  keepStyles();
+  draw();
+  // Its new fill is said when it is made.
+  if (touched !== null && touched.kind === "erase") announceFill(touched.id);
+  refocusRetext();
+}
+
+/**
+ * Replace text's typeface, weight and kept edge (Plan 21): of the selected one (one undo step per burst,
+ * none while it is first typed), its new text placed again. A new typeface guesses again the size and
+ * weight not chosen by hand (decision 9); the edge chosen is remembered for the next one (decision 7).
+ */
+function setRetext(patch: { font?: Typeface; bold?: boolean; keep?: Keep }): void {
+  if (busy) return refresh();
+  if (patch.keep !== undefined) {
+    keepEdge = patch.keep;
+    keepStyles();
+  }
+  const it = selItem();
+  if (it === null || it.kind !== "retext") return refresh();
+  // A change that changes nothing is no undo step.
+  if ((patch.font === undefined || patch.font === it.font) && (patch.bold === undefined || patch.bold === it.bold) && (patch.keep === undefined || patch.keep === it.keep)) return refresh();
+  if (!typingNew(it)) {
+    const key = `retext:${it.id}`;
     const now = Date.now();
     if (!history.burst(key, now)) record();
     else changed();
     history.touched(key, now);
-    Object.assign(it.style, patch);
-    // The tool that makes this kind remembers the item's whole style, as the desktop's remember_style.
-    if (styles[it.kind] !== undefined) styles[it.kind] = { ...it.style };
-  } else if (styles[tool] !== undefined) Object.assign(styles[tool], patch);
-  keepStyles();
+  }
+  let next: RetextItem = it;
+  if (patch.font !== undefined && patch.font !== it.font) next = withTypeface(next, patch.font, measureInk);
+  if (patch.bold !== undefined) next = { ...next, bold: patch.bold, boldSet: true };
+  if (patch.keep !== undefined) next = { ...next, keep: patch.keep };
+  items[items.indexOf(it)] = layoutRetext(next, measureInk);
   draw();
+  refocusRetext();
 }
 
 /**
@@ -460,15 +766,25 @@ function add(it: Item): void {
 }
 
 function deleteSelected(): void {
-  if (busy || selItem() === null) return;
+  if (busy) return;
+  // A text box open: a new Replace text being typed is not made at all (never half made, never undone back
+  // to); anything else typed is taken as typed first.
+  if (text !== null) {
+    if ("retext" in text && text.before !== null) return cancelText();
+    commitText();
+  }
+  if (selItem() === null) return;
   record();
+  if (sel !== null) announce.delete(sel);
   items = items.filter((i) => i.id !== sel);
   sel = null;
   draw();
 }
 
 function bringToFront(): void {
-  if (busy || sel === null) return;
+  if (busy) return;
+  if (text !== null) commitText();
+  if (sel === null) return;
   record();
   items = toFront(items, sel);
   draw();
@@ -484,6 +800,7 @@ function setPanel(open: boolean): void {
 
 function openText(it: Item | null, at?: Point): void {
   if (busy) return;
+  if (it !== null && it.kind === "retext") return openRetext(it, null);
   const z = zoom();
   // Editing a text selects it, whichever tool opened it.
   if (it !== null) sel = it.id;
@@ -501,9 +818,75 @@ function openText(it: Item | null, at?: Point): void {
   });
 }
 
+/** The text box's words for a text or a bubble, as the document has them. */
+const textBoxWords = { placeholder: "", keys: "" };
+
 function closeText(): void {
   text = null;
   $("ie-textpop").hidden = true;
+  // The box's own words back for a text or a bubble (the document's, kept when the page started).
+  $<HTMLTextAreaElement>("ie-text-in").placeholder = textBoxWords.placeholder;
+  $("ie-text-keys").textContent = textBoxWords.keys;
+}
+
+/**
+ * Replace text's box (Plan 21): just under the erased area, so the new text shows in its place as it is
+ * typed. `before` is the state before a new one was made (recorded when the text is placed); null for
+ * one already placed, edited again.
+ */
+function openRetext(it: RetextItem, before: Snap | null): void {
+  if (busy) return;
+  sel = it.id;
+  text = { retext: it.id, before, orig: it.text };
+  const z = zoom();
+  const pop = $("ie-textpop");
+  pop.style.left = `${Math.max(0, it.area.x * z)}px`;
+  pop.style.top = `${Math.max(0, (it.area.y + it.area.h + 6) * z)}px`;
+  const input = $<HTMLTextAreaElement>("ie-text-in");
+  input.value = it.text;
+  input.placeholder = TEXT.retextPlaceholder;
+  $("ie-text-keys").textContent = TEXT.retextKeys;
+  pop.hidden = false;
+  draw();
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  });
+}
+
+/**
+ * Replace text's text as typed so far, shown in place (one line: a line break is a space), with no undo step;
+ * the size and weight not set by hand follow the reading the typed text takes (typedRetext).
+ */
+function typeRetext(): void {
+  const t = text;
+  if (t === null || !("retext" in t)) return;
+  const at = items.findIndex((i) => i.id === t.retext);
+  const it = at < 0 ? null : items[at];
+  if (it === null || it.kind !== "retext") return;
+  items[at] = typedRetext(it, $<HTMLTextAreaElement>("ie-text-in").value.replace(/\r?\n/g, " "), measureInk);
+  drawSoon();
+}
+
+/** Esc in a text box: a new Replace text is not made; one edited again keeps its text; a text or bubble's box closes. */
+function cancelText(): void {
+  const t = text;
+  closeText();
+  if (t !== null && "retext" in t) {
+    const at = items.findIndex((i) => i.id === t.retext);
+    const it = at < 0 ? null : items[at];
+    if (it !== null && it.kind === "retext") {
+      if (t.before !== null) {
+        items.splice(at, 1);
+        sel = null;
+        announce.delete(it.id);
+        draw();
+        return say(TOUCH_WORDS.cancelled);
+      }
+      items[at] = typedRetext(it, t.orig, measureInk);
+    }
+  }
+  draw();
 }
 
 function commitText(): void {
@@ -512,6 +895,49 @@ function commitText(): void {
   const value = $<HTMLTextAreaElement>("ie-text-in").value;
   closeText();
   if (t === null) return;
+  if ("retext" in t) {
+    const at = items.findIndex((i) => i.id === t.retext);
+    const it = at < 0 ? null : items[at];
+    if (it === null || it.kind !== "retext") return draw();
+    const v = value.replace(/\r?\n/g, " ").replace(/\s+$/, "");
+    if (t.before !== null) {
+      // A new one: made with its text (one undo step from before it was dragged), or not made at all.
+      if (v === "") {
+        items.splice(at, 1);
+        sel = null;
+        draw();
+        return say(TOUCH_WORDS.nothingTyped);
+      }
+      // Placed over a fill that failed: nothing was erased, and it says so, never "Text replaced". Read before
+      // the step and the drawing, which try the fill again (a retry that works then says its own line).
+      const failedFill = fills.state(it.id) === "failed";
+      items[at] = typedRetext(it, v, measureInk);
+      record(t.before);
+      sel = it.id;
+      draw();
+      pic().focus({ preventScroll: true });
+      return say(failedFill ? TOUCH_WORDS.fillFailed : TOUCH_WORDS.placed);
+    }
+    // Edited again: a new text is one undo step; nothing typed, or the same, keeps it as it was.
+    if (v === "") {
+      items[at] = typedRetext(it, t.orig, measureInk);
+      draw();
+      pic().focus({ preventScroll: true });
+      return say(TOUCH_WORDS.nothingTyped);
+    }
+    if (v !== t.orig) {
+      items[at] = typedRetext(it, t.orig, measureInk);
+      record();
+      items[at] = typedRetext(it, v, measureInk);
+      draw();
+      pic().focus({ preventScroll: true });
+      return say(TOUCH_WORDS.changed);
+    }
+    items[at] = typedRetext(it, t.orig, measureInk);
+    draw();
+    pic().focus({ preventScroll: true });
+    return;
+  }
   if ("id" in t) {
     const at = items.findIndex((i) => i.id === t.id);
     const it = at < 0 ? null : items[at];
@@ -564,7 +990,7 @@ function startMove(it: Item, p: Point): void {
 }
 
 function onDown(e: PointerEvent): void {
-  if (e.button !== 0 || busy || base === null) return;
+  if (e.button !== 0 || busy || attempt !== null || base === null) return;
   // A second pointer while one drags is ignored.
   if (pointer !== null) return;
   if (text !== null) {
@@ -583,7 +1009,9 @@ function onDown(e: PointerEvent): void {
       drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
       return;
     }
-    if (hit !== null) startMove(hit, p);
+    // The item already selected is dragged wherever it is hit (never a touch-up under it).
+    const take = pickAt(items, sel, p, HIT_SCREEN / z, env.widthOf);
+    if (take !== null) startMove(take, p);
     else sel = null;
     return draw();
   }
@@ -594,7 +1022,13 @@ function onDown(e: PointerEvent): void {
     drag = { mode: "crop", start: p, frame: { x: p.x, y: p.y, w: 0, h: 0 }, hit };
     return draw();
   }
-  const it = startDrag(tool, p, W, H, toolStyle(), nid, hideMode);
+  // Replace text: a frame, read when it is let go.
+  if (toolOf(tool).makes === "read") {
+    const c = clampPoint(p, W, H);
+    drag = { mode: "read", start: c, frame: { x: c.x, y: c.y, w: 0, h: 0 }, hit };
+    return draw();
+  }
+  const it = startDrag(tool, p, W, H, toolStyle(), nid, hideMode, fillMode);
   if (it !== null) {
     nid++;
     const before = snap();
@@ -624,7 +1058,7 @@ function onMove(e: PointerEvent): void {
   }
   if (e.pointerId !== pointer) return;
   if (d.mode === "press") return;
-  if (d.mode === "crop") {
+  if (d.mode === "crop" || d.mode === "read") {
     const c = clampPoint(p, W, H);
     d.frame = { x: d.start.x, y: d.start.y, w: c.x - d.start.x, h: c.y - d.start.y };
     return drawSoon();
@@ -665,8 +1099,8 @@ function onUp(e?: PointerEvent): void {
   const d = drag;
   if (d === null) return;
   drag = null;
-  if (d.mode === "draw" || d.mode === "press" || d.mode === "crop") {
-    const end = d.mode === "draw" ? d.end : e !== undefined ? toPic(e) : d.start;
+  if (d.mode === "draw" || d.mode === "press" || d.mode === "crop" || d.mode === "read") {
+    const end = d.mode === "draw" ? d.end : d.mode === "read" ? { x: d.start.x + d.frame.w, y: d.start.y + d.frame.h } : e !== undefined ? toPic(e) : d.start;
     const far = d.mode === "draw" ? drawnEnough(d.it, d.start, end, zoom()) : dragged(d.start, end);
     const outcome = pressOutcome(tool, far, d.hit);
     if (d.mode === "crop") {
@@ -674,7 +1108,46 @@ function onUp(e?: PointerEvent): void {
       // A frame more than MIN_CROP pixels each way waits for Apply crop (Enter) or Cancel (Esc).
       if (outcome === "crop" && f.w > MIN_CROP && f.h > MIN_CROP) pendingCrop = f;
     }
-    if (d.mode === "draw") {
+    // Replace text's frame: its old text is read (in the worker), then its text box opens.
+    if (d.mode === "read" && outcome === "read") {
+      draw();
+      return void startRead(norm(d.frame));
+    }
+    if (d.mode === "read" && outcome === "none") {
+      draw();
+      return say(TOUCH_WORDS.bigger);
+    }
+    if (d.mode === "draw" && isTouch(d.it)) {
+      // An erase (Plan 21): made only when the engine will fill it, else nothing is made and the status line says why.
+      const at = items.indexOf(d.it);
+      const made = settled(d.it);
+      if (outcome !== "draw") {
+        items.splice(at, 1);
+        // A drag too short to make one (not a click on an item, which selects it) asks for a bigger box.
+        if (outcome === "none") {
+          draw();
+          return say(TOUCH_WORDS.bigger);
+        }
+      } else if (degenerate(made)) {
+        items.splice(at, 1);
+        draw();
+        return say(TOUCH_WORDS.bigger);
+      } else {
+        items[at] = made;
+        const p = planFills(items, view());
+        const refused = p.outside.has(made.id) ? "outside" : p.refused.get(made.id);
+        if (refused !== undefined) {
+          items.splice(at, 1);
+          draw();
+          return say(refusal(refused, made));
+        }
+        record(d.before);
+        sel = made.id;
+        draw();
+        announceFill(made.id);
+        return;
+      }
+    } else if (d.mode === "draw") {
       const at = items.indexOf(d.it);
       if (outcome === "draw" && !degenerate(settled(d.it))) {
         items[at] = settled(d.it);
@@ -706,8 +1179,66 @@ function onUp(e?: PointerEvent): void {
       items.splice(at, 1);
       sel = null;
     } else items[at] = done;
+    // A touch-up moved or resized (Plan 21) is filled where it is let go; one the engine would refuse there is
+    // taken back as if never dragged (nothing erased), and the status line says why.
+    if (d.moved && at < items.length && items[at] === done && isTouch(done)) {
+      const refused = planFills(items, view()).refused;
+      if (refused.size > 0) {
+        const before = history.drop();
+        if (before !== null) {
+          items = offeredItems(before.items);
+          version = before.v;
+        }
+        draw();
+        return say(refusal([...refused.values()][0], done));
+      }
+      const was = fills.keyOf(done.id);
+      draw();
+      if (done.kind === "erase" && fills.keyOf(done.id) !== was) announceFill(done.id);
+      return;
+    }
   }
   draw();
+}
+
+/**
+ * Replace text (Plan 21): reads the old text in `box` (the picture shown) in the worker. Found: the object is
+ * made with its guesses (the area erased at once) and its text box opens; not found: nothing is made, and
+ * the status line says so. A reading that comes back after anything else began is dropped.
+ */
+async function startRead(box: Box): Promise<void> {
+  // Replace text not offered (REPLACE_TEXT_OFFERED): nothing is ever read.
+  if (!REPLACE_TEXT_OFFERED || base === null) return;
+  const job = textJob(box, items, view(), "interface");
+  if ("refused" in job) return say(readingLine(job.refused));
+  const token = ++readToken;
+  const gen = generation;
+  const before = snap();
+  reading = box;
+  draw();
+  const a = await fills.readText(job);
+  // A newer reading, Undo, a drag, a tool change, a text box opened, a save or another picture meanwhile: dropped, nothing opens.
+  if (token !== readToken) return;
+  reading = null;
+  if (busy || base === null || gen !== generation || text !== null || drag !== null || version !== before.v || tool !== "retext") return draw();
+  // A failure, or any refusal, known or not (readingLine): nothing is made.
+  if (a === null || !a.found || a.reason !== "ok") {
+    draw();
+    return say(readingLine(a === null ? null : a.reason));
+  }
+  // The reading is on the picture shown (an applied crop is the picture).
+  const made = retextFrom(a, box, fillMode, keepEdge, nid++, styles.retext ?? toolStyle(), measureInk);
+  items.push(made);
+  const p = planFills(items, view());
+  const refused = p.outside.has(made.id) ? "outside" : p.refused.get(made.id);
+  if (refused !== undefined) {
+    items.pop();
+    draw();
+    return say(refusal(refused, made));
+  }
+  sel = made.id;
+  openRetext(made, before);
+  say(TOUCH_WORDS.read);
 }
 
 function cancelDrag(): void {
@@ -716,11 +1247,11 @@ function cancelDrag(): void {
   pointer = null;
   if (d === null) return;
   if (d.mode === "draw") items = items.filter((i) => i !== d.it);
-  else if (d.mode !== "press" && d.mode !== "crop" && d.moved) {
+  else if (d.mode !== "press" && d.mode !== "crop" && d.mode !== "read" && d.moved) {
     // Taken back as if it never started: the redo list stays as it was.
     const before = history.drop();
     if (before !== null) {
-      items = before.items;
+      items = offeredItems(before.items);
       version = before.v;
     }
   }
@@ -731,19 +1262,24 @@ function cancelDrag(): void {
 
 function initDragValue(el: HTMLInputElement): void {
   const prop = el.dataset.prop as "width" | "size";
-  const range = prop === "width" ? WIDTH_RANGE : SIZE_RANGE;
   const speed = Number(el.dataset.speed);
-  const set = (v: number) => setStyle({ [prop]: Math.round(clamp(v, range.min, range.max) * 10) / 10 });
+  // Every value in the control's own unit (shownValue); Replace text's size is turned back into its pixels.
+  const range = () => (prop === "width" ? WIDTH_RANGE : sizeRange());
+  const set = (v: number) => {
+    const shown = Math.round(clamp(v, range().min, range().max) * 10) / 10;
+    setStyle({ [prop]: prop === "size" && retextSized() ? sizeFromShown(shown) : shown });
+  };
   const edit = () => {
     el.readOnly = false;
-    el.value = curStyle()[prop].toFixed(1);
+    el.value = shownValue(prop).toFixed(1);
     el.select();
   };
   const done = (keep: boolean) => {
     if (el.readOnly) return;
     const v = parseFloat(el.value);
     el.readOnly = true;
-    if (keep && Number.isFinite(v)) set(v);
+    // A value left as shown (one decimal) changes nothing: no step, not unsaved, a guessed size stays guessed.
+    if (keep && Number.isFinite(v) && !sameShown(v, shownValue(prop))) set(v);
     else refresh();
   };
   let dragging = false;
@@ -754,7 +1290,7 @@ function initDragValue(el: HTMLInputElement): void {
     el.focus();
     capture(el, e.pointerId);
     const x0 = e.clientX;
-    const v0 = curStyle()[prop];
+    const v0 = shownValue(prop);
     let movedAway = false;
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
@@ -783,7 +1319,7 @@ function initDragValue(el: HTMLInputElement): void {
       const step = ({ ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
       if (step !== undefined) {
         e.preventDefault();
-        set(curStyle()[prop] + step);
+        set(shownValue(prop) + step);
       } else if (e.key === "Enter") {
         e.preventDefault();
         edit();
@@ -886,6 +1422,12 @@ async function load(again = false): Promise<boolean> {
   closeText();
   history.clear();
   msg = null;
+  // A new picture: no fill or reading of the one before is kept or shown.
+  generation++;
+  fills.clear();
+  announce.clear();
+  reading = null;
+  readToken++;
   $("ie-name").textContent = view.title ?? TEXT.untitled;
   $("ie").hidden = false;
   pageMessage("");
@@ -913,21 +1455,27 @@ function onWhiteOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
   return w.canvas as HTMLCanvasElement;
 }
 
-/** The new picture, in the first of these encodings that fits the limit; or why there is none. */
-async function encode(canvas: HTMLCanvasElement, max: number, tries: Encoding[]): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
+/** The file with the touch-up note written into it (src/image/note.ts), when there is one; its pixels as encoded. */
+async function noted(b: Blob | null, note: string | null): Promise<Blob | null> {
+  if (b === null || note === null) return b;
+  return new Blob([withNote(new Uint8Array(await b.arrayBuffer()), note) as Uint8Array<ArrayBuffer>], { type: b.type });
+}
+
+/** The new picture, in the first of these encodings that fits the limit (the note counted in); or why there is none. */
+async function encode(canvas: HTMLCanvasElement, max: number, tries: Encoding[], note: string | null): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
   const sizes: (number | null)[] = [];
   // Every JPEG tried is made from the picture on white.
   let onWhite: HTMLCanvasElement | null = null;
   for (const e of tries) {
     if (e.type === "jpg" && onWhite === null) onWhite = onWhiteOf(canvas);
-    const b = await blobOf(e.type === "jpg" && onWhite !== null ? onWhite : canvas, mimeOf(e), e.quality);
+    const b = await noted(await blobOf(e.type === "jpg" && onWhite !== null ? onWhite : canvas, mimeOf(e), e.quality), note);
     sizes.push(b === null || b.type !== mimeOf(e) ? null : b.size);
     if (firstFitting(sizes, max) === sizes.length - 1 && b !== null) return { blob: b, mime: mimeOf(e) };
   }
   return sizes.every((s) => s === null) ? "failed" : "too_large";
 }
 
-async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
+async function previewOf(full: HTMLCanvasElement, note: string | null): Promise<Blob | null> {
   const s = previewSize(W, H);
   const out = env.surface(s.width, s.height);
   // A JPEG has no transparency: on white, as the picture itself.
@@ -936,7 +1484,7 @@ async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
   out.ctx.imageSmoothingQuality = "high";
   out.ctx.drawImage(full, 0, 0, s.width, s.height);
   for (const q of PREVIEW_QUALITIES) {
-    const b = await blobOf(out.canvas as HTMLCanvasElement, "image/jpeg", q);
+    const b = await noted(await blobOf(out.canvas as HTMLCanvasElement, "image/jpeg", q), note);
     if (b !== null && b.size <= PREVIEW_MAX_BYTES) return b;
   }
   return null;
@@ -961,7 +1509,8 @@ function showChoice(c: Choice): void {
 }
 
 function openSave(): void {
-  if (busy || base === null || drag !== null) return;
+  if (busy || base === null) return;
+  if (drag !== null) return say(TOUCH_WORDS.finishFirst);
   if (text !== null) commitText();
   // A crop frame not applied is removed and said, so nothing is saved as if it were cropped (the desktop
   // has no rule for it: it saves the whole picture and keeps the frame).
@@ -972,8 +1521,15 @@ function openSave(): void {
   }
   closePicker(false);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  $("ie-dialog-caution").hidden = !hidesSomething(items);
-  $("ie-dialog-new").hidden = !hidesSomething(items);
+  // The caution names what cannot be brought back: hidden, touched up (Plan 21), or both; a touch-up adds the file's note line.
+  const hid = hidesSomething(items);
+  // Touch-ups wholly cropped away are not in the picture saved: no caution and no note for them.
+  replan();
+  const touched = shownTouches(offeredItems(items), plan, W, H).length > 0;
+  $("ie-dialog-caution").hidden = !(hid || touched);
+  $("ie-dialog-caution-text").textContent = hid && touched ? TEXT.cautionBoth : touched ? TEXT.cautionTouched : TEXT.cautionHid;
+  $("ie-dialog-note").hidden = !touched;
+  $("ie-dialog-new").hidden = !(hid || touched);
   // The Format row starts at the image's own type every time, JPEG at the start quality.
   showChoice({ format: formatOf(type), quality: QUALITY.start });
   $("ie-dialog").hidden = false;
@@ -993,11 +1549,88 @@ function closeSave(): void {
  * their pixels, so none of them can differ from the others or from the screen.
  */
 function asSaved(from: ImageBitmap): HTMLCanvasElement {
-  return flatten(from, W, H, items, env, crop).canvas as HTMLCanvasElement;
+  replan();
+  return flatten(from, W, H, offeredItems(items), env, crop, fills.puts(), holesOf(plan), plan.firstPass).canvas as HTMLCanvasElement;
+}
+
+/** The touch-ups that must be filled for the picture as it will be saved (those not wholly cropped away). */
+const touchesToFill = () => items.filter((it) => isTouch(it) && !plan.outside.has(it.id));
+
+/** Whether every touch-up is filled now (no waiting: the one wait is the save attempt's, src/image/save-wait.ts). */
+function touchUpsReady(): boolean {
+  replan();
+  return touchesToFill().every((it) => fills.state(it.id) === "ready");
+}
+
+/** Takes the wait's own line off the status line (any other line stays). */
+function clearFinishing(): void {
+  if (msg?.text === TOUCH_WORDS.finishing) msg = null;
+}
+
+/** The save or download attempt under way (waiting for the fills), which the dialog's Cancel or Esc ends. */
+let attempt: { cancel(): void } | null = null;
+
+/** The dialog's buttons while it waits for the fills: Cancel alone works. */
+function dialogWaits(on: boolean): void {
+  for (const b of all<HTMLButtonElement>("#ie-dialog [data-save]")) b.disabled = on && b.dataset.save !== "cancel";
+  // The focus is never left on a button turned off: Cancel, the one that works.
+  if (on) document.querySelector<HTMLElement>("#ie-dialog [data-save=cancel]")?.focus();
+}
+
+/** Ends a save attempt waiting for the fills: nothing is saved after it, the buttons come back for the next time. */
+function cancelAttempt(): void {
+  attempt?.cancel();
+  attempt = null;
+  dialogWaits(false);
+  clearFinishing();
+}
+
+/** Starts Save or Download from the dialog, waiting first, if it must, for the touch-ups' fills (one attempt, one wait). */
+function startAttempt(how: string, chosen: Choice): void {
+  if (attempt !== null || drag !== null) return;
+  try {
+    if (text !== null) commitText();
+    replan();
+  } catch {
+    // Never a dead Save: refused, and said.
+    closeSave();
+    say(TOUCH_WORDS.saveBlocked);
+    return toast(TOUCH_WORDS.saveBlocked);
+  }
+  const a = attemptSave({
+    pending: () => {
+      replan();
+      return fills.pending();
+    },
+    ready: touchUpsReady,
+    idle: () => fills.idle(),
+    later: (fn, ms) => {
+      const t = window.setTimeout(fn, ms);
+      return () => clearTimeout(t);
+    },
+    say: (line) => (line === "" ? (clearFinishing(), refresh()) : say(line)),
+    waiting: dialogWaits,
+    close: closeSave,
+    go: () => {
+      if (how === "replace" || how === "new") void save(how, chosen);
+      else if (how === "download") void download(chosen);
+    },
+    blocked: () => {
+      say(TOUCH_WORDS.saveBlocked);
+      toast(TOUCH_WORDS.saveBlocked);
+    },
+  });
+  attempt = a;
+  // Whatever the attempt ends in (attemptSave answers a throw as refused), it never stays under way.
+  void a.done.finally(() => {
+    if (attempt === a) attempt = null;
+    if (attempt === null) dialogWaits(false);
+  });
 }
 
 async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
-  if (busy || base === null || item === null) return;
+  // Never while a touch-up is dragged or a text is typed (its patch or text not where it will be).
+  if (busy || base === null || item === null || drag !== null || text !== null) return;
   busy = true;
   say(TEXT.saving);
   const opened = item;
@@ -1016,12 +1649,15 @@ async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
     next = null;
   };
   try {
+    // Every touch-up filled first; else nothing is made or sent.
+    if (!touchUpsReady()) return finish(TOUCH_WORDS.saveBlocked);
+    const note = noteFor(shownTouches(offeredItems(items), plan, W, H));
     const sent = asSaved(base);
-    const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality));
+    const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality), note);
     if (encoded === "failed") return finish(MAKE_FAILED.failed);
     if (encoded === "too_large") return finish(mode === "new" && opened.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
     made = encoded;
-    preview = opened.has_preview === true ? await previewOf(sent) : null;
+    preview = opened.has_preview === true ? await previewOf(sent, note) : null;
     // What the page shows once the replace is saved, made now: if the browser cannot make it, nothing is
     // sent, so the page never goes on showing (and saving from) a picture older than the image's file.
     // A JPEG is the picture on white: the page shows that too, never a transparency the saved file does not have.
@@ -1094,6 +1730,10 @@ async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
   item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
   type = made.mime === "image/png" ? "png" : "jpg";
   items = [];
+  // The fills were for the picture before: none is kept for the one just saved.
+  generation++;
+  fills.clear();
+  announce.clear();
   // The picture shown is the one just saved, the crop in it: its crop is now all of it.
   crop = { x: 0, y: 0, w: W, h: H };
   pendingCrop = null;
@@ -1146,7 +1786,7 @@ const browserDownload: DownloadEnv = {
  * while it encodes. Its result is said in the toast; the status line shows what it showed before.
  */
 async function download(chosen: Choice): Promise<void> {
-  if (busy || base === null || item === null) return;
+  if (busy || base === null || item === null || drag !== null || text !== null) return;
   busy = true;
   // The status line says "Saving…" while the file is made, then shows again what it showed before.
   const before = msg;
@@ -1154,13 +1794,15 @@ async function download(chosen: Choice): Promise<void> {
   const title = item.title;
   let line: string = MAKE_FAILED.failed;
   try {
+    if (!touchUpsReady()) throw new Error(TOUCH_WORDS.saveBlocked);
     const sent = asSaved(base);
     const e = downloadEncoding(chosen.format, chosen.quality);
     const mime = mimeOf(e);
-    const b = await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality);
+    const b = await noted(await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality), noteFor(shownTouches(offeredItems(items), plan, W, H)));
     if (b !== null && b.type === mime && b.size > 0 && handOver(b, downloadName(title, mime), browserDownload)) line = TEXT.downloaded;
-  } catch {
-    // Said below: the browser could not make the file, and nothing was changed.
+  } catch (err) {
+    // Said below: the browser could not make the file (or a touch-up is not filled), and nothing was changed.
+    if (err instanceof Error && err.message === TOUCH_WORDS.saveBlocked) line = TOUCH_WORDS.saveBlocked;
   }
   busy = false;
   msg = before;
@@ -1196,12 +1838,15 @@ function stale(): void {
 
 function wire(): void {
   const c = pic();
+  textBoxWords.placeholder = $<HTMLTextAreaElement>("ie-text-in").placeholder;
+  textBoxWords.keys = $("ie-text-keys").textContent ?? "";
   c.addEventListener("pointerdown", onDown);
   // A double-click on a text or a bubble edits it with any tool, as on the desktop.
   c.addEventListener("dblclick", (e) => {
     if (busy || base === null || drag !== null) return;
     const hit = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
-    if (hit === null || !hasText(hit)) return;
+    // A Replace text too (Plan 21): its words edited again.
+    if (hit === null || (!hasText(hit) && hit.kind !== "retext")) return;
     if (text !== null) closeText();
     sel = hit.id;
     draw();
@@ -1226,10 +1871,10 @@ function wire(): void {
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      closeText();
-      draw();
-    }
+      cancelText();
+    } else if (e.key === "Enter" && text !== null && "retext" in text) e.preventDefault(); // Replace text is one line
   });
+  input.addEventListener("input", typeRetext);
   $("ie-text-done").addEventListener("click", commitText);
   $("ie-crop-apply").addEventListener("click", applyCrop);
   $("ie-crop-cancel").addEventListener("click", cancelCrop);
@@ -1242,21 +1887,29 @@ function wire(): void {
     if (b.classList.contains("ie-later")) return say(notYet(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     if (b.dataset.save !== undefined) {
       const how = b.dataset.save;
-      // The Format row as chosen, read before the dialog closes; Cancel changes nothing.
-      const chosen = choice();
-      closeSave();
-      if (how === "replace" || how === "new") void save(how, chosen);
-      else if (how === "download") void download(chosen);
+      // Cancel changes nothing (and ends a wait for the touch-ups' fills: nothing is saved after it).
+      if (how === "cancel") {
+        cancelAttempt();
+        closeSave();
+        return refresh();
+      }
+      // The Format row as chosen, read before the dialog closes.
+      startAttempt(how, choice());
       return;
     }
     // While a save runs, only the view changes (zoom, the panel): nothing that edits.
-    if (busy && b.dataset.act !== "fit" && b.dataset.act !== "actual" && b.dataset.act !== "closePanel" && b.id !== "ie-props") return;
+    // While a save runs, or waits for the touch-ups, only the view changes (zoom, the panel): nothing that edits.
+    if ((busy || attempt !== null) && b.dataset.act !== "fit" && b.dataset.act !== "actual" && b.dataset.act !== "closePanel" && b.id !== "ie-props") return;
     if (b.classList.contains("ie-sw")) {
       const fill = b.classList.contains("ie-c-fillc");
       if (pickerOpenFor(b)) return closePicker(true);
       return openPicker(b, fill ? (curStyle().fill ?? fillOn()) : curStyle().stroke, (hex) => setStyle(fill ? { fill: hex } : { stroke: hex }));
     }
     if (b.classList.contains("ie-c-fill")) return setStyle({ fill: curStyle().fill !== null ? null : fillOn() });
+    if (b.classList.contains("ie-c-bold")) {
+      const it = selItem();
+      return setRetext({ bold: !(it !== null && it.kind === "retext" && it.bold) });
+    }
     if (b.classList.contains("ie-c-shadow")) return setStyle({ shadow: !curStyle().shadow });
     if (b.id === "ie-props") return setPanel(!panelOpen);
     const acts: Record<string, () => void> = {
@@ -1266,6 +1919,8 @@ function wire(): void {
       front: bringToFront,
       delete: deleteSelected,
       edittext: () => {
+        // A box already open is taken as typed first (a new Replace text with nothing typed is not made).
+        if (text !== null) commitText();
         const it = selItem();
         if (it !== null) openText(it);
       },
@@ -1281,6 +1936,10 @@ function wire(): void {
     if (t.type === "checkbox" && t.classList.contains("ie-c-fill")) setStyle({ fill: t.checked ? fillOn() : null });
     else if (t.type === "checkbox" && t.classList.contains("ie-c-shadow")) setStyle({ shadow: t.checked });
     else if (t.classList.contains("ie-hide")) setHideMode(t.value as HideAs);
+    else if (t.type === "checkbox" && t.classList.contains("ie-c-bold")) setRetext({ bold: t.checked });
+    else if (t.classList.contains("ie-fillas")) setFillMode(t.value === "smooth" ? "smooth" : "lines");
+    else if (t.classList.contains("ie-font")) setRetext({ font: t.value === "serif" || t.value === "mono" ? t.value : "interface" });
+    else if (t.classList.contains("ie-keep")) setRetext({ keep: t.value === "centre" || t.value === "right" ? t.value : "left" });
     else if (t.classList.contains("ie-zoom") && t.value !== "custom") setZoom(t.value === "fit" ? null : Number(t.value) / 100);
     else if (t.name === "ie-fmt") showChoice(choice());
   });
@@ -1289,7 +1948,8 @@ function wire(): void {
   $("ie-dialog").addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
     // Tab stays inside the dialog: the Format row (the checked radio, the slider while shown), then the buttons in their row.
-    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null);
+    // Buttons turned off while the dialog waits for the touch-ups are not in the order.
+    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null && !(el instanceof HTMLButtonElement && el.disabled));
     const i = f.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
@@ -1301,7 +1961,11 @@ function wire(): void {
     // No editor to act on: hidden, the narrow window's note in its place, or a save under way.
     if ($("ie").hidden || narrow.matches || busy) return;
     if (!$("ie-dialog").hidden) {
-      if (e.key === "Escape") closeSave();
+      if (e.key === "Escape") {
+        cancelAttempt();
+        closeSave();
+        refresh();
+      }
       return;
     }
     const t = e.target as HTMLElement;
@@ -1383,4 +2047,7 @@ function startPage(): void {
   void load();
 }
 
-Dash.start(() => startPage());
+// Started as the page's script, the editor; started again as a worker from its own address, the touch-up
+// engine's worker only (src/image/touch-worker.ts), which has no document and does nothing else.
+if (typeof document === "undefined") serveTouch(self as unknown as WorkerScope);
+else Dash.start(() => startPage());

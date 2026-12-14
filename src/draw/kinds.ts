@@ -12,6 +12,7 @@
 //
 // Drawing goes through Painter, the part of a canvas's 2D context the kinds use, so the kinds carry
 // no document type and are tested with a recording stand-in (test/draw-kinds.test.ts).
+import { retextFont, retextState, type TextState } from "./retext.ts";
 import { ascentOf, canvasFont, lineHeight, linesOf, measureText, wrapText, type WidthOf } from "./text.ts";
 import {
   MAX_PEN_POINTS,
@@ -33,12 +34,14 @@ import {
   type Colour,
   type BubbleItem,
   type Box,
+  type EraseItem,
   type Item,
   type Kind,
   type LineItem,
   type ObfuscateItem,
   type PenItem,
   type Point,
+  type RetextItem,
   type StepItem,
   type TextItem,
 } from "./shapes.ts";
@@ -68,8 +71,11 @@ export type Painter = {
   fillText(t: string, x: number, y: number): void;
 };
 
-/** How the renderer layers a kind: an ordinary shape (its shadow, then itself), a highlight (multiplied), or a part to hide. */
-export type Layer = "shape" | "multiply" | "hide";
+/**
+ * How the renderer layers a kind: an ordinary shape (its shadow, then itself), a highlight (multiplied), a
+ * part to hide, or a touch-up (Plan 21), which is part of the picture: put in before every other item.
+ */
+export type Layer = "shape" | "multiply" | "hide" | "touch";
 
 /** The handle a bubble's tail is: after its box's eight. */
 export const TAIL = 8;
@@ -88,6 +94,8 @@ export type KindDef<I extends Item> = {
   hit(it: I, p: Point, t: number, widthOf: WidthOf): boolean;
   handles(it: I): Point[];
   moved(it: I, dx: number, dy: number): I;
+  /** What dragging the item moves, when not the whole item (Replace text: its new text only; a crop still moves all of it). */
+  dragMoved?(it: I, dx: number, dy: number): I;
   /** The item with its handle `h` dragged to `p`. */
   dragged(it: I, h: number, p: Point): I;
   settled(it: I): I;
@@ -187,7 +195,7 @@ const endsOf = (it: LineItem): [Point, Point] => [
 ];
 
 /** What every box kind shares: its box, eight handles, moves and settles as a box. */
-function boxKind<I extends BoxItem | ObfuscateItem>(layer: Layer, draw: KindDef<I>["draw"], over: Partial<KindDef<I>> = {}): KindDef<I> {
+function boxKind<I extends BoxItem | ObfuscateItem | EraseItem>(layer: Layer, draw: KindDef<I>["draw"], over: Partial<KindDef<I>> = {}): KindDef<I> {
   return {
     layer,
     text: null,
@@ -315,6 +323,60 @@ const highlight = boxKind<BoxItem>(
 
 /** A part to hide: the renderer hides what is under it (src/draw/pixels.ts); nothing of its own is drawn. */
 const obfuscate = boxKind<ObfuscateItem>("hide", () => {});
+
+/** A box in whole picture pixels (an erase is filled pixel by pixel, so where it is never falls between pixels). */
+const whole = <B extends Box>(b: B): B => {
+  const x0 = Math.round(b.x);
+  const y0 = Math.round(b.y);
+  return { ...b, x: x0, y: y0, w: Math.round(b.x + b.w) - x0, h: Math.round(b.y + b.h) - y0 };
+};
+
+/**
+ * Erase (Plan 21): a box the renderer fills from around it (src/image/touch.ts, put in before every other
+ * item); nothing of its own is drawn. Always in whole pixels: drawn, moved (refilled where it lands) and
+ * resized with its eight handles.
+ */
+const erase = boxKind<EraseItem>("touch", () => {}, {
+  moved: (it, dx, dy) => ({ ...it, x: Math.round(it.x + dx), y: Math.round(it.y + dy) }),
+  dragged: (it, h, p) => whole({ ...it, ...resizeBox(it, h, p) }),
+  grow: (it, start, p) => whole({ ...it, x: start.x, y: start.y, w: p.x - start.x, h: p.y - start.y }),
+});
+
+const shiftBox = (b: Box, dx: number, dy: number): Box => ({ ...b, x: b.x + dx, y: b.y + dy });
+
+/**
+ * Replace text (Plan 21): its erased area is filled like an erase; it draws only its new text, in its own
+ * font, where the page laid it out (src/draw/retext.ts). Dragging moves the new text (the erased area
+ * stays, as in the approved mockup); a crop moves all of it. Selected by its new text, or its area.
+ */
+const retext: KindDef<RetextItem> = {
+  layer: "touch",
+  text: null,
+  fillStart: WHITE,
+  bounds: (it) => (it.text === "" ? it.area : it.ink),
+  hit: (it, p, t) => (it.text !== "" && inside(it.ink, p, t)) || inside(it.area, p, 0),
+  handles: () => [],
+  moved: (it, dx, dy) => ({
+    ...it,
+    area: shiftBox(it.area, dx, dy),
+    est: { ...it.est, left: it.est.left + dx, right: it.est.right + dx, baseline: it.est.baseline + dy },
+    at: { x: it.at.x + dx, y: it.at.y + dy },
+    ink: shiftBox(it.ink, dx, dy),
+  }),
+  dragMoved: (it, dx, dy) => ({ ...it, dx: it.dx + dx, dy: it.dy + dy, at: { x: it.at.x + dx, y: it.at.y + dy }, ink: shiftBox(it.ink, dx, dy) }),
+  dragged: (it) => it,
+  settled: (it) => it,
+  grow: (it) => it,
+  full: never,
+  empty: () => false,
+  drawnLength: () => Infinity,
+  draw: (g, it, _w, mono) => {
+    if (it.text === "") return;
+    retextState(g as unknown as TextState, retextFont(it));
+    g.fillStyle = mono ?? it.style.stroke;
+    g.fillText(it.text, it.at.x, it.at.y);
+  },
+};
 
 const bubble: KindDef<BubbleItem> = {
   layer: "shape",
@@ -566,6 +628,8 @@ export const KINDS: Readonly<Record<Kind, KindDef<any>>> = {
   freehand,
   text,
   step,
+  erase,
+  retext,
 };
 
 /** The definition of an item's kind, typed for that item. */

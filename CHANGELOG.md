@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.124 (2026-12-14)
+
+- Image editor on the web: a new Erase tool (X) in a "Touch up" group. Drag a box over something and it is filled from its surroundings; nothing of what was erased is kept in the saved picture, also where an Obfuscate box, another drawing or a crop overlaps it. A saved picture that was touched up carries an invisible note saying so.
+- The fill runs in the background, so the editor stays responsive; Save and Download wait for it, and are refused when a fill failed.
+- Select: pressing on the selected item moves it, also when another item lies on top of it.
+
 ## 0.1.123 (2026-12-11)
 
 - Changing plan, after a trial in Stripe's sandbox: the move down to Mythicshot Personal is now set up the way Stripe accepts it, and the Personal year is charged on the day of the move from a monthly plan as well as a yearly one.

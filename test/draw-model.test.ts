@@ -29,7 +29,7 @@ import {
 } from "../src/draw/model.ts";
 import { PICTURE_BUDGET, PixelCache, SHADOW_CACHE_PIXELS, boxBlurAlpha, hideArea, pixelArea, shadowPad, shadowRect } from "../src/draw/pixels.ts";
 import { ascentOf, fontPx, lineHeight, measureText, wrapText, type WidthOf } from "../src/draw/text.ts";
-import { RAIL, TOOLS, dragTo, isLive, pressOutcome, startDrag, stepAt, textAt, toolForKey } from "../src/draw/tools.ts";
+import { RAIL, REPLACE_TEXT_OFFERED, TOOLS, dragTo, isLive, pressOutcome, railFor, startDrag, stepAt, textAt, toolForKey, toolsFor } from "../src/draw/tools.ts";
 import { blockSize, blur, pixelate } from "../src/editor/picture.ts";
 import { hsvToRgb, normalHex, parseHex, rgbToHsv, toHex } from "../src/image/colour.ts";
 
@@ -122,18 +122,34 @@ describe("the engine's items", () => {
 });
 
 describe("the engine's tools", () => {
-  it("lists all seventeen desktop tools in its groups and order, with its default keys; all but Picture work (slice 2)", () => {
+  it("this release (Erase alone, 14 Dec 2026): Replace text is not offered: the Touch up group holds Erase alone, and I chooses nothing", () => {
+    expect(REPLACE_TEXT_OFFERED).toBe(false);
+    expect(RAIL.map((g) => [g.group, g.tools.map((t) => t.id)]).pop()).toEqual(["touch", ["erase"]]);
+    expect(TOOLS.map((t) => t.key).join("")).toBe("VWALOGCRETUSNHBKX");
+    expect(TOOLS.some((t) => t.id === "retext")).toBe(false);
+    expect([toolForKey("x"), toolForKey("i"), toolForKey("I")]).toEqual(["erase", null, null]);
+    expect(isLive("retext")).toBe(false);
+  });
+
+  it("with Replace text offered: all seventeen desktop tools in its groups and order, with its default keys, then the Touch up group (Plan 21); all but Picture work", () => {
+    const RAIL = railFor(true);
+    const TOOLS = toolsFor(true);
+    const toolForKeyOn = (k: string) => toolForKey(k, TOOLS);
     expect(RAIL.map((g) => [g.group, g.tools.map((t) => t.id)])).toEqual([
       [null, ["select"]],
       ["draw", ["freehand", "arrow", "line"]],
       ["shapes", ["circle", "group", "cone", "rect", "ellipse", "text", "slice"]],
       ["more", ["bubble", "step", "picture", "highlight", "obfuscate", "crop"]],
+      // Plan 21, decisions 1 to 3: a new group last, Erase (X) and Replace text (I) in one row.
+      ["touch", ["erase", "retext"]],
     ]);
-    expect(TOOLS.map((t) => t.key).join("")).toBe("VWALOGCRETUSNHBK");
-    expect(TOOLS.filter((t) => !isLive(t.id)).map((t) => t.id)).toEqual(["picture"]);
-    expect([..."VWALOGCRETUSNHBK"].map((k) => toolForKey(k.toLowerCase()))).toEqual(["select", "freehand", "arrow", "line", "circle", "group", "cone", "rect", "ellipse", "text", "slice", "bubble", "step", "highlight", "obfuscate", "crop"]);
+    expect(TOOLS.map((t) => t.key).join("")).toBe("VWALOGCRETUSNHBKXI");
+    // Every key is one tool's: X and I clash with none.
+    expect(new Set(TOOLS.map((t) => t.key).filter((k) => k !== "")).size).toBe(TOOLS.filter((t) => t.key !== "").length);
+    expect(TOOLS.filter((t) => t.makes === null).map((t) => t.id)).toEqual(["picture"]);
+    expect([..."VWALOGCRETUSNHBKXI"].map((k) => toolForKeyOn(k.toLowerCase()))).toEqual(["select", "freehand", "arrow", "line", "circle", "group", "cone", "rect", "ellipse", "text", "slice", "bubble", "step", "highlight", "obfuscate", "crop", "erase", "retext"]);
     // No other key is a tool (Picture has none).
-    expect(["x", "p", "Enter", ""].map(toolForKey)).toEqual([null, null, null, null]);
+    expect(["p", "q", "Enter", ""].map(toolForKeyOn)).toEqual([null, null, null, null]);
   });
 
   it("starts and grows a drag for the box and line tools, with the tool's style and the chosen way of hiding", () => {

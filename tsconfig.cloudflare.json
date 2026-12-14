@@ -39,6 +39,7 @@
     "src/image/picker.ts",
     "src/draw/render.ts",
     "test/draw-render.test.ts",
+    "test/touch-privacy.test.ts",
     "src/player/vendor/**",
     "src/docs/client/**",
     "test/node-*.test.ts",

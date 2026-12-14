@@ -7,7 +7,7 @@
 //
 // Coordinates are the picture's own pixels. The list order is the drawing order, newest on top.
 import { KINDS, kindOf, stepRadius } from "./kinds.ts";
-import { clamp, norm, type Box, type Colour, type HideAs, type Item, type Kind, type Point } from "./shapes.ts";
+import { clamp, inside, norm, type Box, type Colour, type HideAs, type Item, type Kind, type Point } from "./shapes.ts";
 import type { WidthOf } from "./text.ts";
 
 export * from "./shapes.ts";
@@ -37,10 +37,48 @@ export const bounds = (it: Item, widthOf: WidthOf): Box => kindOf(it).bounds(it,
 /** Whether `p` touches the item within `tol` picture pixels plus half its line width (the desktop's Item::hit). */
 export const hits = (it: Item, p: Point, tol: number, widthOf: WidthOf): boolean => kindOf(it).hit(it, p, tol + it.style.width / 2, widthOf);
 
-/** The topmost item under `p`, or null. */
+/** Box annotations hit anywhere in their box though nothing is drawn inside it (unfilled): over a touch-up, hit only near what they draw. */
+const OPEN = new Set(["ellipse", "circle", "group"]);
+const openBox = (it: Item) => OPEN.has(it.kind) && it.style.fill === null;
+
+/** Whether `p` is within `t` of the outline an open box annotation draws: an ellipse's, the circle inscribed in a circle's box, a group's box. */
+function nearOutline(it: Item, p: Point, t: number, widthOf: WidthOf): boolean {
+  const b = bounds(it, widthOf);
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  if (it.kind === "circle") return Math.abs(Math.hypot(p.x - cx, p.y - cy) - Math.max(0.5, Math.min(b.w, b.h) / 2)) <= t;
+  if (it.kind === "ellipse") {
+    // Between the ellipse grown by t and the one shrunk by t.
+    const inE = (rx: number, ry: number) => rx > 0 && ry > 0 && ((p.x - cx) / rx) ** 2 + ((p.y - cy) / ry) ** 2 <= 1;
+    return inE(b.w / 2 + t, b.h / 2 + t) && !inE(b.w / 2 - t, b.h / 2 - t);
+  }
+  return inside(b, p, t) && !inside({ x: b.x + t, y: b.y + t, w: b.w - 2 * t, h: b.h - 2 * t }, p, 0);
+}
+
+/**
+ * The topmost item under `p`, or null. A touch-up is part of the picture, painted under every annotation
+ * (Plan 21), so annotations are hit first, then touch-ups, each topmost first; but where a touch-up is
+ * under `p`, an open box annotation (an unfilled ellipse, circle or group) counts only near the outline it
+ * draws, as an unfilled rectangle always does, so the touch-up inside it can be clicked. A highlight and
+ * an area to hide paint their inside: they keep their whole box.
+ */
 export function itemAt(items: readonly Item[], p: Point, tol: number, widthOf: WidthOf): Item | null {
-  for (let i = items.length - 1; i >= 0; i--) if (hits(items[i], p, tol, widthOf)) return items[i];
+  const touchUnder = items.some((it) => kindOf(it).layer === "touch" && hits(it, p, tol, widthOf));
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (kindOf(it).layer === "touch" || !hits(it, p, tol, widthOf)) continue;
+    if (touchUnder && openBox(it) && !nearOutline(it, p, tol + it.style.width / 2, widthOf)) continue;
+    return it;
+  }
+  for (let i = items.length - 1; i >= 0; i--) if (kindOf(items[i]).layer === "touch" && hits(items[i], p, tol, widthOf)) return items[i];
   return null;
+}
+
+/** What a press with Select takes at `p`: the item already selected wherever it is hit (it is dragged, never a touch-up under it), else itemAt. */
+export function pickAt(items: readonly Item[], selected: number | null, p: Point, tol: number, widthOf: WidthOf): Item | null {
+  const s = items.find((i) => i.id === selected);
+  if (s !== undefined && hits(s, p, tol, widthOf)) return s;
+  return itemAt(items, p, tol, widthOf);
 }
 
 /** An item's handles, by its kind. */
@@ -83,7 +121,8 @@ export function movedWithin<T extends Item>(orig: T, dx: number, dy: number, W: 
   const ky = Math.min(KEEP_ON_PICTURE, b.h);
   const cx = clamp(dx, kx - (b.x + b.w), W - kx - b.x);
   const cy = clamp(dy, ky - (b.y + b.h), H - ky - b.y);
-  return moved(orig, cx, cy);
+  const def = kindOf(orig);
+  return (def.dragMoved ?? def.moved)(orig, cx, cy);
 }
 
 /** The next step's number: the highest step number in the picture plus one (deleting does not renumber). */
@@ -93,6 +132,9 @@ export function nextStepNumber(items: readonly Item[]): number {
 
 /** Whether any item hides part of the picture. */
 export const hidesSomething = (items: readonly Item[]) => items.some((it) => kindOf(it).layer === "hide");
+
+/** Whether any item touches up the picture (an Erase or a Replace text, Plan 21): what Save cautions about and notes in the file. */
+export const touchesUp = (items: readonly Item[]) => items.some((it) => kindOf(it).layer === "touch");
 
 /** Whether an item's text is typed in the text box (a text, a bubble). */
 export const hasText = (it: Item | null): boolean => it !== null && kindOf(it).text !== null;

@@ -32,6 +32,34 @@ export function hideArea(d: Uint8ClampedArray, w: number, h: number, mode: HideA
   else pixelate(d, w, r, block);
 }
 
+/**
+ * The colour every touch-up's patch (Plan 21) is made before any hiding is computed, and shown in until its
+ * fill is made: fixed, so nothing inside a touch-up reaches a block mean or a blur, and nothing of it shows.
+ */
+export const TOUCH_NEUTRAL: readonly [number, number, number, number] = [119, 115, 127, 255];
+
+/**
+ * The blocks of a hidden `area` (hidden with the blocks of a W x H picture: whole blocks from its top left,
+ * the last each way taking the rest, as src/editor/picture.ts makes them) that hold any pixel of `r`, as
+ * one rectangle; null when `r` is not on the area. A touch-up's patch makes these blocks neutral before
+ * the hiding (Plan 21), so a hidden block either holds nothing of a touch-up or shows nothing of what it hid.
+ */
+export function blocksOver(area: Box, r: Box, W: number, H: number): Box | null {
+  const block = blockSize(W, H);
+  const span = (a0: number, len: number, r0: number, rlen: number): [number, number] | null => {
+    const lo = Math.max(a0, r0);
+    const hi = Math.min(a0 + len, r0 + rlen);
+    if (hi <= lo) return null;
+    const n = Math.max(1, Math.floor(len / block));
+    const i0 = Math.min(n - 1, Math.floor((lo - a0) / block));
+    const i1 = Math.min(n - 1, Math.floor((hi - 1 - a0) / block));
+    return [a0 + i0 * block, i1 === n - 1 ? a0 + len : a0 + (i1 + 1) * block];
+  };
+  const x = span(area.x, area.w, r.x, r.w);
+  const y = span(area.y, area.h, r.y, r.h);
+  return x === null || y === null ? null : { x: x[0], y: y[0], w: x[1] - x[0], h: y[1] - y[0] };
+}
+
 /** The desktop's item shadow: offset 3 pixels down and right, blurred with radius 3 three times, drawn at 0.45. */
 export const SHADOW = { offset: 3, radius: 3, passes: 3, alpha: 0.45 } as const;
 

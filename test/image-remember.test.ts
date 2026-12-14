@@ -13,13 +13,14 @@ describe("remembered styles", () => {
   it("gives each tool its starting style when nothing is kept, and the kept whole style after", () => {
     const start = startStyles();
     const s = memory();
-    expect(recall(s, start, "pixelate")).toEqual({ styles: start, hide: "pixelate" });
+    expect(recall(s, start, "pixelate")).toEqual({ styles: start, hide: "pixelate", fill: "lines", keep: "left" });
     const mine = { ...start, rect: { stroke: "#00ff0080", fill: "#ffffffff", width: 7, size: 30, shadow: false } };
-    keep(s, { styles: mine, hide: "blur" });
-    expect(recall(s, start, "pixelate")).toEqual({ styles: mine, hide: "blur" });
-    // Only styles are kept: tools and their five values, and the way of hiding.
+    keep(s, { styles: mine, hide: "blur", fill: "smooth", keep: "right" });
+    expect(recall(s, start, "pixelate")).toEqual({ styles: mine, hide: "blur", fill: "smooth", keep: "right" });
+    // Only styles are kept: tools and their five values, the way of hiding, and the touch-ups' way of filling
+    // and the edge new text keeps (Plan 21, decision 7).
     const stored = JSON.parse(s.data.get(STYLES_KEY)!);
-    expect(Object.keys(stored).sort()).toEqual(["hide", "styles"]);
+    expect(Object.keys(stored).sort()).toEqual(["fill", "hide", "keep", "styles"]);
     expect(Object.keys(stored.styles.rect).sort()).toEqual(["fill", "shadow", "size", "stroke", "width"]);
   });
 
@@ -32,16 +33,18 @@ describe("remembered styles", () => {
       JSON.stringify({
         styles: { rect: good, arrow: { ...good, width: 99 }, line: { ...good, stroke: "red" }, ellipse: { ...good, fill: 3 }, text: "x", nope: good, __proto__: good },
         hide: "smudge",
+        fill: "wobbly",
+        keep: "middle",
       }),
     );
     const r = recall(s, start, "pixelate");
     expect(r.styles.rect).toEqual(good);
     for (const t of ["arrow", "line", "ellipse", "text"]) expect(r.styles[t], t).toEqual(start[t]);
     expect(Object.keys(r.styles).sort()).toEqual(Object.keys(start).sort());
-    expect(r.hide).toBe("pixelate");
+    expect([r.hide, r.fill, r.keep]).toEqual(["pixelate", "lines", "left"]);
     for (const raw of ["{", "null", "[]", "x".repeat(30_000)]) {
       s.setItem(STYLES_KEY, raw);
-      expect(recall(s, start, "blur"), raw.slice(0, 5)).toEqual({ styles: start, hide: "blur" });
+      expect(recall(s, start, "blur"), raw.slice(0, 5)).toEqual({ styles: start, hide: "blur", fill: "lines", keep: "left" });
     }
   });
 
@@ -57,7 +60,18 @@ describe("remembered styles", () => {
     };
     expect(recall(null, start, "pixelate").styles).toEqual(start);
     expect(recall(broken, start, "pixelate").styles).toEqual(start);
-    expect(() => keep(broken, { styles: start, hide: "blur" })).not.toThrow();
-    expect(() => keep(null, { styles: start, hide: "blur" })).not.toThrow();
+    expect(() => keep(broken, { styles: start, hide: "blur", fill: "lines", keep: "left" })).not.toThrow();
+    expect(() => keep(null, { styles: start, hide: "blur", fill: "lines", keep: "left" })).not.toThrow();
+  });
+
+  it("keeps the touch-ups' way of filling and the edge new text keeps, each only when it is one the editor offers", () => {
+    const start = startStyles();
+    const s = memory();
+    for (const [fill, k] of [["smooth", "centre"], ["lines", "right"]] as const) {
+      keep(s, { styles: start, hide: "pixelate", fill, keep: k });
+      expect(recall(s, start, "pixelate")).toMatchObject({ fill, keep: k });
+    }
+    s.setItem(STYLES_KEY, JSON.stringify({ styles: {}, hide: "blur", fill: 3, keep: null }));
+    expect(recall(s, start, "pixelate")).toMatchObject({ hide: "blur", fill: "lines", keep: "left" });
   });
 });
