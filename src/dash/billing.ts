@@ -1231,9 +1231,12 @@ ${UNKNOWN_PART}
     var box = $("checkout");
     if (box !== null) box.classList[on ? "add" : "remove"]("mounted");
   }
-  // The box's loading line (p5): shown from the moment a plan is chosen, in place of the failure
-  // sentence, until Stripe's form is mounted; taken away on every other outcome. Its words are set as
-  // the failure sentence's are (textContent, then shown), so it is announced politely.
+  // The box's loading line (p5): shown from the moment a plan is chosen until Stripe's form is
+  // mounted, and taken away on every other outcome. What is promised: never beside the failure
+  // sentence (subscribe-message, hidden when the line shows) and never beside a mounted form.
+  // Other parts of the page stay as they were and may show with it: the notice of a page opened
+  // again for a changed price (subscribe-changed), and a Try again button stuck() left. Its words are
+  // set as the failure sentence's are (textContent, then shown), so it is announced politely.
   function loading(on) {
     var l = $("checkout-loading");
     if (l === null) return;

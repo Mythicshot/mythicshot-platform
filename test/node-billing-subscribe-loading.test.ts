@@ -11,7 +11,7 @@
 // mount (the line goes at mount: the code has no ready signal of Stripe's to wait for).
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { CHECKOUT_LOADING, PRICES_AGAIN, SUBSCRIBE_JS, subscribeHtml } from "../src/dash/billing.ts";
+import { CHECKOUT_LOADING, PRICES_AGAIN, PRICES_CHANGED, SUBSCRIBE_JS, TRY_AGAIN, subscribeHtml } from "../src/dash/billing.ts";
 import { SUBSCRIBE_CSP } from "../src/dash/routes.ts";
 import { DASH_CSS } from "../src/dash/style.ts";
 import { OFFER_MONTHLY, OFFER_PERSONAL } from "./fake-stripe.ts";
@@ -24,7 +24,12 @@ function page(opts: { options?: string[]; stripe?: StripeHow; answer?: (plan: st
   const options = opts.options ?? [];
   const log: string[] = [];
   const box = { classes: new Set(["checkout"]), mounted: false };
-  const message = { textContent: "", hidden: true, nextSibling: null, parentNode: { insertBefore: () => {} } };
+  // The elements stuck() adds after the message line (its Try again button), as the page holds them.
+  type Added = { id: string; type: string; className: string; textContent: string; disabled: boolean; hidden: boolean; click: () => void; addEventListener: (t: string, f: Listener) => void };
+  const added: Added[] = [];
+  const message = { textContent: "", hidden: true, nextSibling: null, parentNode: { insertBefore: (el: Added) => { added.push(el); } } };
+  // The page opened again for a changed price holds its notice, shown, from the server (subscribeHtml's `changed`).
+  const changedNotice = { id: "subscribe-changed", hidden: false, textContent: PRICES_CHANGED };
   const line = { textContent: "", hidden: true };
   const radios: Record<string, { checked: boolean; listeners: Listener[]; addEventListener: (t: string, f: Listener) => void; getAttribute: (n: string) => string | null }> = {};
   // Chosen at the start as the pages choose: yearly where it is offered.
@@ -38,8 +43,12 @@ function page(opts: { options?: string[]; stripe?: StripeHow; answer?: (plan: st
   };
   const document = {
     getElementById: (id: string) =>
-      id === "checkout" ? checkoutEl : id === "checkout-loading" ? line : id === "subscribe-message" ? message : id === "subscribe-changed" ? (opts.changedPage === true ? {} : null) : id === "subscribe-again" ? null : (radios[id] ?? null),
-    createElement: () => ({ addEventListener: () => {} }),
+      id === "checkout" ? checkoutEl : id === "checkout-loading" ? line : id === "subscribe-message" ? message : id === "subscribe-changed" ? (opts.changedPage === true ? changedNotice : null) : id === "subscribe-again" ? (added.find((e) => e.id === "subscribe-again") ?? null) : (radios[id] ?? null),
+    createElement: () => {
+      const listeners: Listener[] = [];
+      const el: Added = { id: "", type: "", className: "", textContent: "", disabled: false, hidden: false, click: () => listeners.forEach((f) => f()), addEventListener: (_t: string, f: Listener) => { listeners.push(f); } };
+      return el;
+    },
   };
   const window: Record<string, unknown> = { addEventListener: () => {} };
   const how = opts.stripe ?? "mounts";
@@ -114,7 +123,7 @@ function page(opts: { options?: string[]; stripe?: StripeHow; answer?: (plan: st
     clock = until;
   };
   return {
-    line, message, box, asked, went, log, pending,
+    line, message, box, asked, went, log, pending, added, changedNotice,
     showing: () => !line.hidden,
     choose: (id: string) => {
       for (const k of Object.keys(radios)) radios[k].checked = k === id;
@@ -239,6 +248,35 @@ describe("the payment box's loading line", () => {
     p.choose("plan-monthly");
     expect([p.box.mounted, p.showing()]).toEqual([true, false]);
     expect(p.asked).toHaveLength(2);
+  });
+});
+
+describe("what the line may show beside (review m2): the parts of the page it leaves as they were", () => {
+  it("on the page opened again for a changed price, the notice stays shown beside the line and beside the mounted form, as it did beside the form before", async () => {
+    const p = page({ options: ["plan-yearly", "plan-monthly"], changedPage: true });
+    expect([p.showing(), p.changedNotice.hidden, p.changedNotice.textContent]).toEqual([true, false, PRICES_CHANGED]);
+    await p.answerNext();
+    expect([p.box.mounted, p.showing(), p.changedNotice.hidden]).toEqual([true, false, false]);
+    p.choose("plan-monthly");
+    expect([p.showing(), p.message.hidden, p.changedNotice.hidden]).toEqual([true, true, false]);
+  });
+
+  it("the Try again button stuck() leaves stays when the plan is changed afterwards, now beside the line; the sentence above it is hidden", async () => {
+    let refuse = true;
+    const p = page({ options: ["plan-yearly", "plan-monthly"], changedPage: true, answer: () => (refuse ? "changed" : "ok") });
+    await p.answerNext();
+    expect([p.showing(), p.message.hidden, p.message.textContent]).toEqual([false, false, PRICES_AGAIN]);
+    expect(p.added.map((b) => [b.id, b.textContent, b.hidden, b.disabled])).toEqual([["subscribe-again", TRY_AGAIN, false, false]]);
+    refuse = false;
+    p.choose("plan-monthly");
+    // The line in place of the sentence; the button as it was (it stayed on a change before p5 too).
+    expect([p.showing(), p.message.hidden]).toEqual([true, true]);
+    expect(p.added.map((b) => [b.id, b.hidden])).toEqual([["subscribe-again", false]]);
+    await p.wait(400);
+    await p.answerNext();
+    expect([p.box.mounted, p.showing()]).toEqual([true, false]);
+    expect(p.added).toHaveLength(1);
+    expect(p.went).toEqual([]);
   });
 });
 
