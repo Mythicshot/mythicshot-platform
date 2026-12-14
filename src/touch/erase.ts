@@ -125,30 +125,47 @@ export function span(pos: unknown, size: unknown): [number, number] | null {
   return Number.isFinite(lo) && Number.isFinite(hi) && lo < hi ? [lo, hi] : null;
 }
 
+/**
+ * The intrinsic %TypedArray%.prototype[Symbol.toStringTag] getter: it reads the array's internal
+ * kind (any realm) and answers undefined for anything that is not a typed array, so an object
+ * with a Symbol.toStringTag of its own cannot pass for one.
+ */
+const TYPED_ARRAY_KIND = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)!.get!;
+/** The intrinsic length getter, so an own "length" property on the array cannot overstate it. */
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "length")!.get!;
+
 /** Whether `d` is a byte array (a Uint8Array or a Uint8ClampedArray, from any realm). */
 function isBytes(d: unknown): d is Uint8Array | Uint8ClampedArray {
-  if (!ArrayBuffer.isView(d)) return false;
-  const tag = Object.prototype.toString.call(d);
-  return tag === "[object Uint8Array]" || tag === "[object Uint8ClampedArray]";
+  const kind = TYPED_ARRAY_KIND.call(d);
+  return kind === "Uint8Array" || kind === "Uint8ClampedArray";
 }
 
 /**
- * Whether `p` is a picture whose size and data can be read (used by text.ts too): positive integer
- * width and height, and data a byte array of at least width x height x 4 bytes (rows width x 4
- * bytes apart; bytes past the last row are ignored).
+ * The picture's width, height and data, each read once (so a getter answering differently on a
+ * second read cannot lead past the data), or null if it is not usable: positive integer width and
+ * height, and data a byte array of at least width x height x 4 bytes (rows width x 4 bytes apart;
+ * bytes past the last row are ignored). Used by text.ts too.
  */
+export function readPicture(p: unknown): { W: number; H: number; data: Uint8Array | Uint8ClampedArray } | null {
+  if (p === null || typeof p !== "object") return null;
+  const W = (p as Picture).width, H = (p as Picture).height, data = (p as Picture).data;
+  if (!(Number.isInteger(W) && Number.isInteger(H) && W >= 1 && H >= 1 && isBytes(data))) return null;
+  const length = TYPED_ARRAY_LENGTH.call(data) as number;
+  return length >= W * H * 4 ? { W, H, data } : null;
+}
+
+/** Whether `p` is a picture whose size and data can be read (see readPicture). */
 export function readable(p: unknown): p is Picture {
-  if (p === null || typeof p !== "object") return false;
-  const { width: W, height: H, data } = p as Picture;
-  return Number.isInteger(W) && Number.isInteger(H) && W >= 1 && H >= 1 && isBytes(data) && data.length >= W * H * 4;
+  return readPicture(p) !== null;
 }
 
 /** As erase(), with the map of how each patch pixel was made (HOW_x, row by row) and numbers about the work. */
 export function eraseWithStats(picture: Picture, box: Box, mode: EraseMode): { patch: Patch; how: Uint8Array; stats: EraseStats } {
   const stats = EMPTY_STATS();
   const empty = (reason: EraseReason) => ({ patch: { x: 0, y: 0, w: 0, h: 0, data: new Uint8ClampedArray(0), reason }, how: new Uint8Array(0), stats });
-  if (!readable(picture) || box === null || typeof box !== "object") return empty("invalid");
-  const SW = picture.width, SH = picture.height, src = picture.data;
+  const pic = readPicture(picture);
+  if (pic === null || box === null || typeof box !== "object") return empty("invalid");
+  const SW = pic.W, SH = pic.H, src = pic.data;
   const sx = span(box.x, box.w), sy = span(box.y, box.h);
   if (sx === null || sy === null) return empty("invalid");
 

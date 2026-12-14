@@ -171,14 +171,49 @@ export const LINE_SHARE_NUM = 1;
 export const LINE_SHARE_DEN = 2;
 /** The last block of ink rows, under a blank row, is left out (an underline, or the top of a line below cut by the box) when it is at most 1/UNDERLINE_THIN of the height from the first ink row to the last (25 %). */
 export const UNDERLINE_THIN = 4;
-/** Letters are thinner than they are tall: a stroke over SHAPE_NUM/SHAPE_DEN of the cap height is a shape, not text (40 %; reason "shape"). */
-export const SHAPE_NUM = 2;
+/** Letters are thinner than they are tall: a stroke over SHAPE_NUM/SHAPE_DEN of the cap height (or of the x-height, for lowercase with no tall letter) is a shape, not text (55 %; reason "shape"). */
+export const SHAPE_NUM = 11;
 /** See SHAPE_NUM. */
-export const SHAPE_DEN = 5;
+export const SHAPE_DEN = 20;
+
+/** A text colour read channel by channel must be within COLOUR_NEAR levels, in every channel, of some well-inked pixel's own colour; otherwise the channels came from different things. */
+export const COLOUR_NEAR = 16;
+/** A connected piece of ink spans the ink when it covers at least FRAME_SPAN_NUM/FRAME_SPAN_DEN of the ink's width or height (90 %). */
+export const FRAME_SPAN_NUM = 9;
+/** See FRAME_SPAN_NUM. */
+export const FRAME_SPAN_DEN = 10;
+/** A spanning piece is a frame when it reaches past the letters on both ends of an axis and is at least FRAME_REACH_NUM/FRAME_REACH_DEN as long as the letters along it (4/3). */
+export const FRAME_REACH_NUM = 4;
+/** See FRAME_REACH_NUM. */
+export const FRAME_REACH_DEN = 3;
+/** A spanning piece at the ink's left or right end, at least RULE_THIN times as tall as wide and reaching below the letters, is a rule or a text caret. */
+export const RULE_THIN = 4;
+/** A frame joined to the letters (reason "frame") is hollow: at most FRAME_FILL_NUM/FRAME_FILL_DEN of its bounding box is ink (50 %). */
+export const FRAME_FILL_NUM = 1;
+/** See FRAME_FILL_NUM. */
+export const FRAME_FILL_DEN = 2;
+/** A row covering at least WIDE_NUM/WIDE_DEN of the ink's width (90 %: a strikethrough, an underline joined to the letters) does not set the fullest row used for the ink box. */
+export const WIDE_NUM = 9;
+/** See WIDE_NUM. */
+export const WIDE_DEN = 10;
+/** The first block of ink rows is left out (the bottom of a line above, a rule) when it is at most 1/FIRST_THIN of the next block's height... */
+export const FIRST_THIN = 4;
+/** ...and the blank gap under it is more than 1/FIRST_GAP of the next block's height (an i's dot or an accent sits 1-2 px above its letter). */
+export const FIRST_GAP = 4;
+/** A mask column starts well below the ink's top when its first mask row is down by more than TALL_NUM/TALL_DEN of the body under that row (20 %). */
+export const TALL_NUM = 1;
+/** See TALL_NUM. */
+export const TALL_DEN = 5;
 
 /** Height of the tallest letters as a share of the font size, per mille, per typeface choice (fitted on rendered text: the mean size error is lowest there). */
 export const CAP_RATIO = { interface: 772, serif: 772, mono: 713 } as const;
+/** Height of the lowercase body (the x-height) as a share of the font size, per mille, per typeface choice (fitted on rendered lowercase words): the size when a line with no tall letter is lowercase. */
+export const X_RATIO = { interface: 495, serif: 495, mono: 495 } as const;
 /** Text is bold when its stroke is over BOLD_SLOPE / 1000 x size + BOLD_OFFSET / 4096 pixels (per typeface; calibrated on rendered text). */
 export const BOLD_SLOPE = { interface: 87, serif: 84, mono: 95 } as const;
 /** See BOLD_SLOPE; Q12 pixels. */
 export const BOLD_OFFSET = { interface: 2432, serif: 2304, mono: 1152 } as const;
+/** A tall letter is seen when at least TALL_COLUMNS_NUM/TALL_COLUMNS_DEN of the mask columns (2/5) start well below the ink's top. */
+export const TALL_COLUMNS_NUM = 2;
+/** See TALL_COLUMNS_NUM. */
+export const TALL_COLUMNS_DEN = 5;

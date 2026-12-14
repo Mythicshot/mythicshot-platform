@@ -3,8 +3,8 @@
 // height, stroke and colour (test/touch-pictures.ts). Pure logic: runs under both test configs.
 // The real-text crops are checked in test/node-touch-fixtures.test.ts (they are files).
 import { describe, expect, it } from "vitest";
-import { analyseText, type TextAnalysis } from "../src/touch/text.ts";
-import { SHAPE_DEN, SHAPE_NUM, TEXT_MAX_BOX_PIXELS } from "../src/touch/constants.ts";
+import { analyseText, analyseTextWithStats, type TextAnalysis } from "../src/touch/text.ts";
+import { BOLD_OFFSET, BOLD_SLOPE, SHAPE_DEN, SHAPE_NUM, TEXT_MAX_BOX_PIXELS, UNDERLINE_THIN, X_RATIO } from "../src/touch/constants.ts";
 import type { Box } from "../src/touch/erase.ts";
 import { blank, copyPic, crispBars, textCases, textEdgeCases, type Pic, type TextCase } from "./touch-pictures.ts";
 
@@ -76,7 +76,7 @@ describe("analyseText: no usable ink", () => {
     expect(why).toEqual({
       "none-flat": "flat", "none-faint": "low-contrast", "none-tiny": "small", "none-whole": "no-surroundings",
       "none-gradient-h": "busy", "none-gradient-v": "busy", "none-noise": "busy", "none-text-on-gradient": "busy",
-      "none-square-tight": "not-text", "none-square-loose": "shape", "none-two-lines": "lines",
+      "none-square-tight": "not-text", "none-square-loose": "shape", "none-two-lines": "lines", "none-frame-touching": "frame",
     });
   });
   it("whenever nothing is found, every other field is zero (the background kept once read)", () => {
@@ -145,7 +145,7 @@ describe("analyseText: one line of text on a plain background, or nothing", () =
   it("each threshold pair differs in what it pins: the threshold sits exactly between the two", () => {
     const edges = textEdgeCases();
     const names = [...new Set(edges.map((c) => c.name.replace(/-(in|out)$/, "")))];
-    expect(names.sort()).toEqual(["area", "base-share", "bg-share", "contrast-share", "line-share", "perp", "ring-near", "ring-share", "row-edge", "shape", "solid", "top-share", "underline-gap", "underline-thin"].sort());
+    expect(names.sort()).toEqual(["area", "base-share", "bg-share", "colour-near", "contrast-share", "first-gap", "first-thin", "frame-fill", "frame-reach", "frame-span", "line-share", "perp", "ring-near", "ring-share", "row-edge", "rule-thin", "shape", "solid", "tall-columns", "tall-rise", "top-share", "underline-gap", "underline-thin", "wide"].sort());
     for (const name of names.filter((n) => n !== "area")) {
       const i = edges.find((c) => c.name === `${name}-in`)!, o = edges.find((c) => c.name === `${name}-out`)!;
       const ai = analyseText(i.picture, i.box, i.typeface), ao = analyseText(o.picture, o.box, o.typeface);
@@ -161,10 +161,11 @@ describe("analyseText: one line of text on a plain background, or nothing", () =
     expect(analyseText(o.picture, o.box, "interface").strokeQ).toBe(base);
     expect(analyseText(i.picture, i.box, "interface").strokeQ).not.toBe(base);
   });
-  it("SHAPE: the bars of the pair straddle 2/5 of the cap height", () => {
+  it("SHAPE and UNDERLINE_THIN pairs sit exactly at equality, so a port using < for <= fails them", () => {
     const i = analyseText(byName("shape-in").picture, byName("shape-in").box, "interface");
-    expect(i.strokeQ * SHAPE_DEN).toBeLessThanOrEqual(i.capHeight * 4096 * SHAPE_NUM);
-    expect(i.strokeQ * SHAPE_DEN).toBeGreaterThan(i.capHeight * 4096 * SHAPE_NUM * 0.9);
+    expect(i.strokeQ * SHAPE_DEN).toBe(i.capHeight * 4096 * SHAPE_NUM);
+    const u = byName("underline-thin-in"), us = analyseTextWithStats(u.picture, u.box, "interface").stats;
+    expect(us.underlineRows * UNDERLINE_THIN).toBe(29 - 10 + 1);
   });
   it("an underline under the text changes neither the size nor the weight", () => {
     const u = byName("underline-regular"), plain = byName("dark-regular");
@@ -179,6 +180,77 @@ describe("analyseText: one line of text on a plain background, or nothing", () =
       expect(a.bold, fringed).toBe(f.truth!.bold);
       if (plain) expect(a.size, fringed).toBe(analyseText(byName(plain).picture, byName(plain).box, "interface").size);
     }
+  });
+});
+
+describe("analyseText: borders, rules, carets and marks above or across the line", () => {
+  const frames = ["frame-dark", "frame-light", "frame-left", "frame-top-bottom", "frame-rounded"];
+  it("a border on four, two or one side, dark, light or rounded, around regular or bold text: the text reads as without it", () => {
+    for (const f of frames) for (const wt of ["regular", "bold"]) {
+      const c = byName(`${f}-${wt}`), { analysis: a, stats } = analyseTextWithStats(c.picture, c.box, "interface");
+      expect([a.found, a.bold, Math.abs(a.size - c.truth!.size) / c.truth!.size <= 0.08], c.name).toEqual([true, c.truth!.bold, true]);
+      // A light border has no mask pixel (a faint piece); a dark one is a frame piece.
+      expect(stats.framePieces + stats.faintPieces, c.name).toBeGreaterThan(0);
+    }
+  });
+  it("a caret after the word and a rule along the box's left edge are left out", () => {
+    for (const name of ["caret-after", "rule-left"]) {
+      const c = byName(name), a = analyseText(c.picture, c.box, "interface");
+      expect([a.ink.left, a.ink.right, a.capHeight], name).toEqual([Math.floor(c.truth!.left), Math.ceil(c.truth!.right), c.truth!.capHeight]);
+    }
+  });
+  it("a strikethrough does not move the baseline", () => {
+    for (const name of ["strike-regular", "strike-bold"]) {
+      const c = byName(name), a = analyseText(c.picture, c.box, "interface");
+      expect(a.ink.baseline, name).toBe(c.truth!.baseline);
+    }
+  });
+  it("the previous line's descenders and a rule above are left out; an accent and i-dots stay", () => {
+    const top = (name: string) => { const c = byName(name); return analyseText(c.picture, c.box, c.typeface).ink.top; };
+    expect([top("cut-line-above"), top("rule-above"), top("accent-above"), top("dots-above")]).toEqual([16, 16, 13, 8]);
+  });
+  it("grey text with a red or a green status dot reads grey", () => {
+    for (const name of ["dot-red", "dot-green"]) { const c = byName(name); expect(analyseText(c.picture, c.box, c.typeface).textColour, name).toEqual([100, 100, 100]); }
+  });
+});
+
+describe("analyseText: lowercase with no tall letter", () => {
+  it("one-height lines say so (tall false); a lowercase body under a taller letter says tall", () => {
+    // The glyph fixtures of capitals all of one height.
+    for (const c of found.filter((f) => /^(dark|light)-(regular|bold)$/.test(f.name))) expect(analyseText(c.picture, c.box, c.typeface).tall, c.name).toBe(false);
+    expect(analyseText(byName("tall-rise-out").picture, byName("tall-rise-out").box, "interface").tall).toBe(true);
+  });
+  it("when tall is false, sizeIfLowercase reads the height as the x-height (X_RATIO) and boldIfLowercase is judged against it; when tall, both equal size and bold", () => {
+    for (const c of CASES) {
+      const a = analyseText(c.picture, c.box, c.typeface);
+      if (!a.found) { expect([a.tall, a.sizeIfLowercase, a.boldIfLowercase], c.name).toEqual([false, 0, false]); continue; }
+      const face = c.typeface;
+      if (a.tall) expect([a.sizeIfLowercase, a.boldIfLowercase], c.name).toEqual([a.size, a.bold]);
+      else {
+        const s2 = Math.floor((a.capHeight * 4000 + X_RATIO[face]) / (2 * X_RATIO[face]));
+        expect(a.sizeIfLowercase, c.name).toBe(s2 / 2);
+        expect(a.boldIfLowercase, c.name).toBe(2000 * a.strokeQ > BOLD_SLOPE[face] * 4096 * s2 + 2000 * BOLD_OFFSET[face]);
+      }
+    }
+  });
+});
+
+describe("pictures: only byte arrays, size read once", () => {
+  it("an object claiming to be a byte array through Symbol.toStringTag, or a byte array with a false own length, is refused", () => {
+    const c = found[0], fake = { length: c.picture.data.length, [Symbol.toStringTag]: "Uint8Array" } as unknown as Uint8Array;
+    for (let i = 0; i < c.picture.data.length; i++) (fake as unknown as number[])[i] = c.picture.data[i];
+    expect(analyseText({ data: fake, width: c.picture.width, height: c.picture.height } as unknown as Pic, c.box, c.typeface).reason).toBe("invalid");
+    const short = c.picture.data.slice(0, 10);
+    Object.defineProperty(short, "length", { value: c.picture.data.length });
+    expect(analyseText({ data: short, width: c.picture.width, height: c.picture.height }, c.box, c.typeface).reason).toBe("invalid");
+  });
+  it("a width getter answering differently on a second read cannot lead past the data", () => {
+    const c = found[0];
+    let reads = 0;
+    const pic = { data: c.picture.data, height: c.picture.height, get width() { reads++; return reads === 1 ? c.picture.width : c.picture.width * 50; } };
+    const a = analyseText(pic as Pic, c.box, c.typeface);
+    expect(reads).toBe(1);
+    expect(a).toEqual(analyseText(c.picture, c.box, c.typeface));
   });
 });
 
