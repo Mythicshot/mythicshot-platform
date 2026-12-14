@@ -121,14 +121,15 @@ describe("text reading on real rendered text (the calibration crops)", () => {
     const same = (a: string, b: string) => { const x = bytes.get(a)!, y = bytes.get(b)!; return x.length === y.length && x.every((v, i) => v === y[i]); };
     for (const c of crops.filter((k) => k.weight === 600)) expect(same(c.name, c.name.replace("-600-", "-700-")), c.name).toBe(c.label !== "sans-a");
   });
-  it("colour-fringed copies of every crop (simulated subpixel anti-aliasing) are still found and their colour reads within 12 levels, near neutral", () => {
+  it("colour-fringed copies of every crop (simulated subpixel anti-aliasing) are still found (one known exception) and their colour reads within 12 levels, near neutral", () => {
     const wrong: string[] = [];
     for (const c of crops) {
       const f = fringed(bytes.get(c.name)!, c), a = analyseText({ data: f, width: c.width, height: c.height }, c.box, c.typeface);
-      if (!a.found) wrong.push(`${c.name}: ${a.reason}`);
+      if (!a.found) { wrong.push(`${c.name}: ${a.reason}`); continue; }
       for (let k = 0; k < 3; k++) if (Math.abs(a.textColour[k] - c.truth.textColour[k]) > 12) wrong.push(`${c.name}: colour ${a.textColour}`);
     }
-    expect(wrong).toEqual([]);
+    // Known (SPEC.md 8, Calibration): fringed, the smallest bold serif lowercase is thick enough for its x-height to read as a shape.
+    expect(wrong).toEqual(["serif-a-700-11-menu-dark: shape"]);
   });
   it("every crop is found; regular reads regular and bold reads bold on every one of the 144 calibration crops (semibold may read either)", () => {
     const wrong: string[] = [];

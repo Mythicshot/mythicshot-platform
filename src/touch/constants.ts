@@ -161,20 +161,20 @@ export const RING_NEAR = 16;
 export const RING_SHARE_NUM = 3;
 /** See RING_SHARE_NUM. */
 export const RING_SHARE_DEN = 5;
-/** Text leaves most of its box background: at least BG_SHARE_NUM/BG_SHARE_DEN of the box must be under CONTRAST_MIN from it (50 %); otherwise reason "not-text". */
-export const BG_SHARE_NUM = 1;
+/** Text leaves much of its box background: at least BG_SHARE_NUM/BG_SHARE_DEN of the box must be under CONTRAST_MIN from it (40 %: bold lowercase in a tight box reaches 51 %); otherwise reason "not-text". */
+export const BG_SHARE_NUM = 2;
 /** See BG_SHARE_NUM. */
-export const BG_SHARE_DEN = 2;
+export const BG_SHARE_DEN = 5;
 /** A block of ink rows (between blank rows) is a line of text when it is at least LINE_SHARE_NUM/LINE_SHARE_DEN as tall as the tallest block (50 %); two such blocks are two lines (reason "lines"). */
 export const LINE_SHARE_NUM = 1;
 /** See LINE_SHARE_NUM. */
 export const LINE_SHARE_DEN = 2;
 /** The last block of ink rows, under a blank row, is left out (an underline, or the top of a line below cut by the box) when it is at most 1/UNDERLINE_THIN of the height from the first ink row to the last (25 %). */
 export const UNDERLINE_THIN = 4;
-/** Letters are thinner than they are tall: a stroke over SHAPE_NUM/SHAPE_DEN of the cap height (or of the x-height, for lowercase with no tall letter) is a shape, not text (55 %; reason "shape"). */
-export const SHAPE_NUM = 11;
+/** Letters are thinner than they are tall: a stroke over SHAPE_NUM/SHAPE_DEN of the cap height (or of the x-height, for lowercase with no tall letter) is a shape, not text (60 %; reason "shape"). */
+export const SHAPE_NUM = 3;
 /** See SHAPE_NUM. */
-export const SHAPE_DEN = 20;
+export const SHAPE_DEN = 5;
 
 /** A text colour read channel by channel must be within COLOUR_NEAR levels, in every channel, of some well-inked pixel's own colour; otherwise the channels came from different things. */
 export const COLOUR_NEAR = 16;

@@ -208,7 +208,7 @@ export function analyseTextWithStats(picture: Picture, box: Box, typeface: Typef
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist[y * w + x] >= CONTRAST_MIN) { cn++; if (x < cl) cl = x; if (x > cr) cr = x; if (y < ct) ct = y; if (y > cb) cb = y; }
   if (!cn || cn * CONTRAST_SHARE < (cr - cl + 1) * (cb - ct + 1)) return done(nothing("low-contrast", bg));
 
-  // 8.7 Text leaves most of its box background.
+  // 8.7 Text leaves much of its box background (2/5).
   stats.boxPixels = n; stats.boxNear = n - cn;
   if ((n - cn) * BG_SHARE_DEN < n * BG_SHARE_NUM) return done(nothing("not-text", bg));
 
@@ -474,7 +474,7 @@ export function analyseTextWithStats(picture: Picture, box: Box, typeface: Typef
   across.sort();
   const strokeQ = inkedCount ? across[floorDiv(inkedCount * STROKE_PERCENTILE, 100)] : 0;
 
-  // 8.18 Letters are thinner than they are tall: a stroke over 11/20 of the cap height is a shape.
+  // 8.18 Letters are thinner than they are tall: a stroke over 3/5 of the cap height is a shape.
   if (strokeQ * SHAPE_DEN > capHeight * COVER_ONE * SHAPE_NUM) return done(nothing("shape", bg));
 
   // 8.19 A tall letter: at least 2/5 of the mask columns start well below the ink's top (their

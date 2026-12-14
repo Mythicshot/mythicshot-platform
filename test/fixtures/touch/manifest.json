@@ -1657,7 +1657,10 @@
     "strokeQ": 6377,
     "stroke": 1.556884765625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 12,
@@ -1717,7 +1720,10 @@
     "strokeQ": 10748,
     "stroke": 2.6240234375,
     "size": 15.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 12,
@@ -1777,7 +1783,10 @@
     "strokeQ": 5155,
     "stroke": 1.258544921875,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 13.5,
@@ -1837,7 +1846,10 @@
     "strokeQ": 9604,
     "stroke": 2.3447265625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 13.5,
@@ -1897,7 +1909,10 @@
     "strokeQ": 9241,
     "stroke": 2.256103515625,
     "size": 17,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 12.75,
@@ -1957,7 +1972,10 @@
     "strokeQ": 4486,
     "stroke": 1.09521484375,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 9,
@@ -2017,7 +2035,10 @@
     "strokeQ": 9057,
     "stroke": 2.211181640625,
     "size": 28.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 22,
@@ -2077,7 +2098,10 @@
     "strokeQ": 6718,
     "stroke": 1.64013671875,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 14,
@@ -2137,7 +2161,10 @@
     "strokeQ": 7063,
     "stroke": 1.724365234375,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 30.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2197,7 +2224,10 @@
     "strokeQ": 11526,
     "stroke": 2.81396484375,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 30.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2257,7 +2287,10 @@
     "strokeQ": 6918,
     "stroke": 1.68896484375,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2317,7 +2350,10 @@
     "strokeQ": 12100,
     "stroke": 2.9541015625,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": true
    },
    "truth": {
     "capHeight": 15,
@@ -2377,7 +2413,10 @@
     "strokeQ": 10155,
     "stroke": 2.479248046875,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 30.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2437,7 +2476,10 @@
     "strokeQ": 15329,
     "stroke": 3.742431640625,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 36.5,
+    "boldIfLowercase": true
    },
    "truth": {
     "capHeight": 18.5,
@@ -2497,7 +2539,10 @@
     "strokeQ": 6924,
     "stroke": 1.6904296875,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 14.25,
@@ -2557,7 +2602,10 @@
     "strokeQ": 9235,
     "stroke": 2.254638671875,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2617,7 +2665,10 @@
     "strokeQ": 11636,
     "stroke": 2.8408203125,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 30.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2677,7 +2728,10 @@
     "strokeQ": 9179,
     "stroke": 2.240966796875,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    },
    "truth": {
     "capHeight": 9,
@@ -2737,7 +2791,10 @@
     "strokeQ": 6377,
     "stroke": 1.556884765625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 12,
@@ -2797,7 +2854,10 @@
     "strokeQ": 5338,
     "stroke": 1.30322265625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 12,
@@ -2857,7 +2917,10 @@
     "strokeQ": 4739,
     "stroke": 1.156982421875,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 13.5,
@@ -2917,7 +2980,10 @@
     "strokeQ": 10427,
     "stroke": 2.545654296875,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 30.5,
+    "boldIfLowercase": false
    },
    "truth": {
     "capHeight": 15,
@@ -2928,6 +2994,888 @@
     "right": 76.5,
     "top": 8,
     "baseline": 23,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-dark-regular",
+   "what": "regular 16 px text in a button with a dark 1 px border inside the box",
+   "input": "inputs/text-frame-dark-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-light-regular",
+   "what": "regular 16 px text in an input with a light grey 1 px border",
+   "input": "inputs/text-frame-light-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-left-regular",
+   "what": "regular 16 px text with a dark border on its left side only",
+   "input": "inputs/text-frame-left-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-top-bottom-regular",
+   "what": "regular 16 px text between dark top and bottom borders",
+   "input": "inputs/text-frame-top-bottom-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-rounded-regular",
+   "what": "regular 16 px text in a button with a rounded dark border (corners inside the box)",
+   "input": "inputs/text-frame-rounded-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-dark-bold",
+   "what": "bold 16 px text in a button with a dark 1 px border inside the box",
+   "input": "inputs/text-frame-dark-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10748,
+    "stroke": 2.6240234375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-light-bold",
+   "what": "bold 16 px text in an input with a light grey 1 px border",
+   "input": "inputs/text-frame-light-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10748,
+    "stroke": 2.6240234375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-left-bold",
+   "what": "bold 16 px text with a dark border on its left side only",
+   "input": "inputs/text-frame-left-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10748,
+    "stroke": 2.6240234375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-top-bottom-bold",
+   "what": "bold 16 px text between dark top and bottom borders",
+   "input": "inputs/text-frame-top-bottom-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10748,
+    "stroke": 2.6240234375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "frame-rounded-bold",
+   "what": "bold 16 px text in a button with a rounded dark border (corners inside the box)",
+   "input": "inputs/text-frame-rounded-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10748,
+    "stroke": 2.6240234375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "caret-after",
+   "what": "a text caret (1 px, from above the letters to below the baseline) after the word",
+   "input": "inputs/text-caret-after.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "rule-left",
+   "what": "a dark vertical rule one pixel inside the box's left edge, the box's full height (a table column's side)",
+   "input": "inputs/text-rule-left.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6377,
+    "stroke": 1.556884765625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "strike-regular",
+   "what": "regular 16 px text with a 1 px strikethrough",
+   "input": "inputs/text-strike-regular.rgba",
+   "width": 89,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 70,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 71,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 6374,
+    "stroke": 1.55615234375,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 20.25,
+    "right": 71.5,
+    "top": 14,
+    "baseline": 26,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "strike-bold",
+   "what": "bold 16 px text with a 2 px strikethrough",
+   "input": "inputs/text-strike-bold.rgba",
+   "width": 94,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 5,
+    "w": 75,
+    "h": 30
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 76,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 10616,
+    "stroke": 2.591796875,
+    "size": 15.5,
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": true
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 15.544041450777202,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 20.25,
+    "right": 76.5,
+    "top": 14,
+    "baseline": 26,
     "background": [
      255,
      255,
@@ -2977,7 +3925,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3018,7 +3969,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3059,7 +4013,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3100,7 +4057,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3141,7 +4101,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3182,7 +4145,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3223,7 +4189,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3264,7 +4233,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3275,10 +4247,10 @@
    "width": 40,
    "height": 40,
    "box": {
-    "x": 9,
-    "y": 9,
-    "w": 22,
-    "h": 22
+    "x": 11,
+    "y": 11,
+    "w": 18,
+    "h": 18
    },
    "typeface": "interface",
    "expected": {
@@ -3305,7 +4277,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3346,7 +4321,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3387,7 +4365,54 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-frame-touching",
+   "what": "a dark border whose top side touches the letters' tops: refused, frame",
+   "input": "inputs/text-none-frame-touching.rgba",
+   "width": 92,
+   "height": 40,
+   "box": {
+    "x": 11,
+    "y": 10,
+    "w": 71,
+    "h": 25
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "frame",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3428,7 +4453,10 @@
     "strokeQ": 6366,
     "stroke": 1.55419921875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3469,7 +4497,10 @@
     "strokeQ": 6377,
     "stroke": 1.556884765625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3510,7 +4541,10 @@
     "strokeQ": 6377,
     "stroke": 1.556884765625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3551,7 +4585,10 @@
     "strokeQ": 6377,
     "stroke": 1.556884765625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3592,7 +4629,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3633,7 +4673,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3674,7 +4717,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3715,7 +4761,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3756,7 +4805,10 @@
     "strokeQ": 7996,
     "stroke": 1.9521484375,
     "size": 15.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3797,7 +4849,582 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "cut-line-above",
+   "what": "the bottom 3 rows of the previous line's descenders above the letters, cut by the box: left out",
+   "input": "inputs/text-cut-line-above.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 16,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "rule-above",
+   "what": "a dark 1 px rule across the box 5 rows above the letters (a table cell's border): left out",
+   "input": "inputs/text-rule-above.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 16,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "accent-above",
+   "what": "an accent 2 x 2 px one blank row above the first letter: kept, it is the top",
+   "input": "inputs/text-accent-above.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 13,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 15,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 19.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "dot-red",
+   "what": "grey text with a red 4 x 4 px status dot beside it: the text colour is the grey",
+   "input": "inputs/text-dot-red.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     100,
+     100,
+     100
+    ],
+    "ink": {
+     "left": 12,
+     "right": 75,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "dot-green",
+   "what": "grey text with a green 4 x 4 px status dot beside it: the text colour is the grey",
+   "input": "inputs/text-dot-green.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     100,
+     100,
+     100
+    ],
+    "ink": {
+     "left": 12,
+     "right": 75,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-colon",
+   "what": "a lone colon: its lower dot is a thin last block under a gap, left out; the upper dot alone is a shape",
+   "input": "inputs/text-design-colon.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-semicolon",
+   "what": "a lone semicolon: two blocks of like height, two lines",
+   "input": "inputs/text-design-semicolon.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "lines",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-equals",
+   "what": "a lone equals sign: two bars, two lines",
+   "input": "inputs/text-design-equals.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "lines",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-dash",
+   "what": "a lone dash: a shape",
+   "input": "inputs/text-design-dash.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-blank",
+   "what": "a lone fill-in line (\"___\"): a shape",
+   "input": "inputs/text-design-blank.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "shape",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-label-blank",
+   "what": "a label and a fill-in line on its baseline: the line is a wide row, read as part of the text",
+   "input": "inputs/text-design-label-blank.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 10,
+     "right": 49,
+     "top": 14,
+     "baseline": 26,
+     "bottom": 26
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-ring",
+   "what": "an outline ring icon: found, as if it were a letter O",
+   "input": "inputs/text-design-ring.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 19,
+     "right": 33,
+     "top": 13,
+     "baseline": 27,
+     "bottom": 27
+    },
+    "capHeight": 14,
+    "strokeQ": 6968,
+    "stroke": 1.701171875,
+    "size": 18,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "design-square-outline",
+   "what": "a square outline icon (a checkbox): a hollow frame with nothing inside, refused as a frame",
+   "input": "inputs/text-design-square-outline.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 6,
+    "w": 48,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "frame",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3845,7 +5472,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3893,7 +5523,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3934,7 +5567,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -3975,7 +5611,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4016,7 +5655,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4057,13 +5699,16 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
   {
    "name": "bg-share-in",
-   "what": "a block covering exactly half the box (BG_SHARE 1/2) (at the threshold)",
+   "what": "a block leaving exactly 2/5 of the box background (BG_SHARE 2/5) (at the threshold)",
    "input": "inputs/text-bg-share-in.rgba",
    "width": 30,
    "height": 20,
@@ -4098,13 +5743,16 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
   {
    "name": "bg-share-out",
-   "what": "a block covering exactly half the box (BG_SHARE 1/2) (one step beyond)",
+   "what": "a block leaving exactly 2/5 of the box background (BG_SHARE 2/5) (one step beyond)",
    "input": "inputs/text-bg-share-out.rgba",
    "width": 30,
    "height": 20,
@@ -4139,21 +5787,24 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
   {
    "name": "shape-in",
-   "what": "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height) (at the threshold)",
+   "what": "a black bar 7 px wide and 10 px tall between columns of grey 232 and 209: stroke exactly SHAPE 11/20 of the height; then grey 208 on the right (at the threshold)",
    "input": "inputs/text-shape-in.rgba",
    "width": 40,
-   "height": 40,
+   "height": 26,
    "box": {
-    "x": 8,
-    "y": 6,
-    "w": 24,
-    "h": 28
+    "x": 2,
+    "y": 4,
+    "w": 34,
+    "h": 18
    },
    "typeface": "interface",
    "expected": {
@@ -4165,36 +5816,39 @@
      255
     ],
     "textColour": [
-     26,
-     32,
-     44
+     0,
+     0,
+     0
     ],
     "ink": {
-     "left": 16,
-     "right": 24,
-     "top": 10,
-     "baseline": 30,
-     "bottom": 30
+     "left": 12,
+     "right": 19,
+     "top": 8,
+     "baseline": 18,
+     "bottom": 18
     },
-    "capHeight": 20,
-    "strokeQ": 30424,
-    "stroke": 7.427734375,
-    "size": 26,
-    "bold": true
+    "capHeight": 10,
+    "strokeQ": 24576,
+    "stroke": 6,
+    "size": 13,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 20,
+    "boldIfLowercase": true
    },
    "truth": null
   },
   {
    "name": "shape-out",
-   "what": "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height) (one step beyond)",
+   "what": "a black bar 7 px wide and 10 px tall between columns of grey 232 and 209: stroke exactly SHAPE 11/20 of the height; then grey 208 on the right (one step beyond)",
    "input": "inputs/text-shape-out.rgba",
    "width": 40,
-   "height": 40,
+   "height": 26,
    "box": {
-    "x": 8,
-    "y": 6,
-    "w": 24,
-    "h": 28
+    "x": 2,
+    "y": 4,
+    "w": 34,
+    "h": 18
    },
    "typeface": "interface",
    "expected": {
@@ -4221,7 +5875,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4262,7 +5919,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4303,7 +5963,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4344,7 +6007,10 @@
     "strokeQ": 6725,
     "stroke": 1.641845703125,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4385,7 +6051,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4426,7 +6095,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4467,7 +6139,10 @@
     "strokeQ": 7865,
     "stroke": 1.920166015625,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4508,7 +6183,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4549,7 +6227,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4590,7 +6271,10 @@
     "strokeQ": 8670,
     "stroke": 2.11669921875,
     "size": 15.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4631,7 +6315,10 @@
     "strokeQ": 8080,
     "stroke": 1.97265625,
     "size": 15.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4672,7 +6359,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4713,7 +6403,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4754,7 +6447,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4795,7 +6491,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4836,7 +6535,10 @@
     "strokeQ": 0,
     "stroke": 0,
     "size": 0,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -4877,13 +6579,16 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 36.5,
+    "boldIfLowercase": false
    },
    "truth": null
   },
   {
    "name": "underline-thin-in",
-   "what": "a full-width underline 4 rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then 5: counted (at the threshold)",
+   "what": "a full-width underline 5 rows thick under 3 blank rows: exactly UNDERLINE_THIN (a quarter of the ink's height), left out; then 6 (at the threshold)",
    "input": "inputs/text-underline-thin-in.rgba",
    "width": 96,
    "height": 40,
@@ -4891,7 +6596,7 @@
     "x": 8,
     "y": 6,
     "w": 82,
-    "h": 24
+    "h": 26
    },
    "typeface": "interface",
    "expected": {
@@ -4918,13 +6623,16 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
   {
    "name": "underline-thin-out",
-   "what": "a full-width underline 4 rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then 5: counted (one step beyond)",
+   "what": "a full-width underline 5 rows thick under 3 blank rows: exactly UNDERLINE_THIN (a quarter of the ink's height), left out; then 6 (one step beyond)",
    "input": "inputs/text-underline-thin-out.rgba",
    "width": 96,
    "height": 40,
@@ -4932,34 +6640,37 @@
     "x": 8,
     "y": 6,
     "w": 82,
-    "h": 24
+    "h": 26
    },
    "typeface": "interface",
    "expected": {
-    "found": true,
-    "reason": "ok",
+    "found": false,
+    "reason": "lines",
     "background": [
      255,
      255,
      255
     ],
     "textColour": [
-     26,
-     32,
-     44
+     0,
+     0,
+     0
     ],
     "ink": {
-     "left": 12,
-     "right": 86,
-     "top": 10,
-     "baseline": 28,
-     "bottom": 28
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
     },
-    "capHeight": 18,
-    "strokeQ": 8080,
-    "stroke": 1.97265625,
-    "size": 23.5,
-    "bold": false
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -5000,7 +6711,10 @@
     "strokeQ": 7947,
     "stroke": 1.940185546875,
     "size": 15.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   },
@@ -5041,7 +6755,890 @@
     "strokeQ": 8096,
     "stroke": 1.9765625,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-span-in",
+   "what": "a 1 px rule left of the letters, 22 of the ink's 24 rows tall (FRAME_SPAN 9/10), then 21 (at the threshold)",
+   "input": "inputs/text-frame-span-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-span-out",
+   "what": "a 1 px rule left of the letters, 22 of the ink's 24 rows tall (FRAME_SPAN 9/10), then 21 (one step beyond)",
+   "input": "inputs/text-frame-span-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 10,
+     "right": 89,
+     "top": 9,
+     "baseline": 22,
+     "bottom": 30
+    },
+    "capHeight": 13,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 17,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-reach-in",
+   "what": "a 1 px rule 3 rows above four letters 41 px wide, 55 px long (FRAME_REACH 4/3), then 54 (at the threshold)",
+   "input": "inputs/text-frame-reach-in.rgba",
+   "width": 80,
+   "height": 32,
+   "box": {
+    "x": 10,
+    "y": 5,
+    "w": 61,
+    "h": 23
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 20,
+     "right": 61,
+     "top": 12,
+     "baseline": 24,
+     "bottom": 24
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-reach-out",
+   "what": "a 1 px rule 3 rows above four letters 41 px wide, 55 px long (FRAME_REACH 4/3), then 54 (one step beyond)",
+   "input": "inputs/text-frame-reach-out.rgba",
+   "width": 80,
+   "height": 32,
+   "box": {
+    "x": 10,
+    "y": 5,
+    "w": 61,
+    "h": 23
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 13,
+     "right": 67,
+     "top": 8,
+     "baseline": 24,
+     "bottom": 24
+    },
+    "capHeight": 16,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 20.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 32.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "rule-thin-in",
+   "what": "a bar after the letters 24 px tall and 6 px wide (RULE_THIN: a quarter of its height), then 7 px (at the threshold)",
+   "input": "inputs/text-rule-thin-in.rgba",
+   "width": 108,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 94,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "rule-thin-out",
+   "what": "a bar after the letters 24 px tall and 6 px wide (RULE_THIN: a quarter of its height), then 7 px (one step beyond)",
+   "input": "inputs/text-rule-thin-out.rgba",
+   "width": 108,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 94,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 99,
+     "top": 6,
+     "baseline": 22,
+     "bottom": 30
+    },
+    "capHeight": 16,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 20.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 20.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-fill-in",
+   "what": "a border touching five letters, with a bar from its right side: ink exactly half its bounding box (FRAME_FILL 1/2), refused; then one pixel more (at the threshold)",
+   "input": "inputs/text-frame-fill-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "frame",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "strokeQ": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 0,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "frame-fill-out",
+   "what": "a border touching five letters, with a bar from its right side: ink exactly half its bounding box (FRAME_FILL 1/2), refused; then one pixel more (one step beyond)",
+   "input": "inputs/text-frame-fill-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 10,
+     "right": 88,
+     "top": 9,
+     "baseline": 23,
+     "bottom": 23
+    },
+    "capHeight": 14,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 18,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 28.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "wide-in",
+   "what": "a strikethrough row of 50 of the ink's 55 columns over seven 1 px bars (WIDE 9/10), then 49 (at the threshold)",
+   "input": "inputs/text-wide-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 67,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 4081,
+    "stroke": 0.996337890625,
+    "size": 15.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 15.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "wide-out",
+   "what": "a strikethrough row of 50 of the ink's 55 columns over seven 1 px bars (WIDE 9/10), then 49 (one step beyond)",
+   "input": "inputs/text-wide-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 67,
+     "top": 10,
+     "baseline": 17,
+     "bottom": 22
+    },
+    "capHeight": 7,
+    "strokeQ": 4081,
+    "stroke": 0.996337890625,
+    "size": 9,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 9,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "first-thin-in",
+   "what": "a 20 px bar 3 rows tall, 4 blank rows above the 12-row letters (FIRST_THIN: a quarter), left out; then 4 rows tall (at the threshold)",
+   "input": "inputs/text-first-thin-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 16,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "first-thin-out",
+   "what": "a 20 px bar 3 rows tall, 4 blank rows above the 12-row letters (FIRST_THIN: a quarter), left out; then 4 rows tall (one step beyond)",
+   "input": "inputs/text-first-thin-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 8,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 20,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 26,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 26,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "first-gap-in",
+   "what": "a 20 px bar 1 row tall with exactly 3 blank rows under it (FIRST_GAP: more than a quarter of 12 needed), kept; then 4 blank rows, left out (at the threshold)",
+   "input": "inputs/text-first-gap-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 12,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 16,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 20.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 20.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "first-gap-out",
+   "what": "a 20 px bar 1 row tall with exactly 3 blank rows under it (FIRST_GAP: more than a quarter of 12 needed), kept; then 4 blank rows, left out (one step beyond)",
+   "input": "inputs/text-first-gap-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 4,
+    "w": 82,
+    "h": 28
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 86,
+     "top": 16,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "tall-rise-in",
+   "what": "three short bars starting 3 rows under a tall bar's top (TALL 1/5 of the 15 rows under them: equal, not well below), then 4 rows (at the threshold)",
+   "input": "inputs/text-tall-rise-in.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 44,
+    "h": 25
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 14,
+     "right": 34,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 8120,
+    "stroke": 1.982421875,
+    "size": 23.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 36.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "tall-rise-out",
+   "what": "three short bars starting 3 rows under a tall bar's top (TALL 1/5 of the 15 rows under them: equal, not well below), then 4 rows (one step beyond)",
+   "input": "inputs/text-tall-rise-out.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 44,
+    "h": 25
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 14,
+     "right": 34,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 8109,
+    "stroke": 1.979736328125,
+    "size": 23.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "tall-columns-in",
+   "what": "two short bars well below the top beside three tall bars: 4 of 10 columns, exactly TALL_COLUMNS 2/5; then beside four (at the threshold)",
+   "input": "inputs/text-tall-columns-in.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 44,
+    "h": 25
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 14,
+     "right": 40,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 8141,
+    "stroke": 1.987548828125,
+    "size": 23.5,
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "tall-columns-out",
+   "what": "two short bars well below the top beside three tall bars: 4 of 10 columns, exactly TALL_COLUMNS 2/5; then beside four (one step beyond)",
+   "input": "inputs/text-tall-columns-out.rgba",
+   "width": 60,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 44,
+    "h": 25
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 14,
+     "right": 46,
+     "top": 10,
+     "baseline": 28,
+     "bottom": 28
+    },
+    "capHeight": 18,
+    "strokeQ": 8141,
+    "stroke": 1.987548828125,
+    "size": 23.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 36.5,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "colour-near-in",
+   "what": "grey letters and a dot whose channels give a colour exactly COLOUR_NEAR (16) from the letters' grey, kept; then 17, replaced by the grey (at the threshold)",
+   "input": "inputs/text-colour-near-in.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     100,
+     84,
+     84
+    ],
+    "ink": {
+     "left": 12,
+     "right": 75,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7668,
+    "stroke": 1.8720703125,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   },
+   "truth": null
+  },
+  {
+   "name": "colour-near-out",
+   "what": "grey letters and a dot whose channels give a colour exactly COLOUR_NEAR (16) from the letters' grey, kept; then 17, replaced by the grey (one step beyond)",
+   "input": "inputs/text-colour-near-out.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 6,
+    "w": 82,
+    "h": 24
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     100,
+     100,
+     100
+    ],
+    "ink": {
+     "left": 12,
+     "right": 75,
+     "top": 10,
+     "baseline": 22,
+     "bottom": 22
+    },
+    "capHeight": 12,
+    "strokeQ": 7947,
+    "stroke": 1.940185546875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    },
    "truth": null
   }
@@ -5082,10 +7679,13 @@
      "bottom": 14
     },
     "capHeight": 8,
-    "strokeQ": 4456,
-    "stroke": 1.087890625,
+    "strokeQ": 4487,
+    "stroke": 1.095458984375,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5126,7 +7726,10 @@
     "strokeQ": 4088,
     "stroke": 0.998046875,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5167,7 +7770,10 @@
     "strokeQ": 4501,
     "stroke": 1.098876953125,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 16,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5208,7 +7814,186 @@
     "strokeQ": 4133,
     "stroke": 1.009033203125,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-11-menu-dark",
+   "input": "real/sans-a-400-11-menu-dark.rgba",
+   "width": 40,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 33,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 3935,
+    "stroke": 0.960693359375,
+    "size": 8,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-11-menu-light",
+   "input": "real/sans-a-400-11-menu-light.rgba",
+   "width": 40,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 33,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 3707,
+    "stroke": 0.905029296875,
+    "size": 8,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-11-save-dark",
+   "input": "real/sans-a-400-11-save-dark.rgba",
+   "width": 34,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 28,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 27,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5099,
+    "stroke": 1.244873046875,
+    "size": 8,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-11-name-light",
+   "input": "real/sans-a-400-11-name-light.rgba",
+   "width": 40,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 33,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 4320,
+    "stroke": 1.0546875,
+    "size": 8,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5249,7 +8034,10 @@
     "strokeQ": 5355,
     "stroke": 1.307373046875,
     "size": 13,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5290,7 +8078,10 @@
     "strokeQ": 4988,
     "stroke": 1.2177734375,
     "size": 13,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5331,7 +8122,10 @@
     "strokeQ": 5521,
     "stroke": 1.347900390625,
     "size": 13,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 20,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5372,7 +8166,186 @@
     "strokeQ": 5089,
     "stroke": 1.242431640625,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-14-menu-dark",
+   "input": "real/sans-a-400-14-menu-dark.rgba",
+   "width": 48,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 42,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 40,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5270,
+    "stroke": 1.28662109375,
+    "size": 9,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-14-menu-light",
+   "input": "real/sans-a-400-14-menu-light.rgba",
+   "width": 48,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 42,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 41,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 4895,
+    "stroke": 1.195068359375,
+    "size": 9,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-14-save-dark",
+   "input": "real/sans-a-400-14-save-dark.rgba",
+   "width": 40,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 33,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5019,
+    "stroke": 1.225341796875,
+    "size": 9,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-14-name-light",
+   "input": "real/sans-a-400-14-name-light.rgba",
+   "width": 48,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 42,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 40,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 4864,
+    "stroke": 1.1875,
+    "size": 9,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5413,7 +8386,10 @@
     "strokeQ": 6424,
     "stroke": 1.568359375,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5454,7 +8430,10 @@
     "strokeQ": 6250,
     "stroke": 1.52587890625,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5495,7 +8474,10 @@
     "strokeQ": 6465,
     "stroke": 1.578369140625,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 26.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5536,7 +8518,186 @@
     "strokeQ": 6464,
     "stroke": 1.578125,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-18-menu-dark",
+   "input": "real/sans-a-400-18-menu-dark.rgba",
+   "width": 57,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 51,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 49,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6257,
+    "stroke": 1.527587890625,
+    "size": 11.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-18-menu-light",
+   "input": "real/sans-a-400-18-menu-light.rgba",
+   "width": 57,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 51,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 49,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 5976,
+    "stroke": 1.458984375,
+    "size": 11.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-18-save-dark",
+   "input": "real/sans-a-400-18-save-dark.rgba",
+   "width": 47,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 41,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 40,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 5789,
+    "stroke": 1.413330078125,
+    "size": 11.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-18-name-light",
+   "input": "real/sans-a-400-18-name-light.rgba",
+   "width": 55,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 49,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 49,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6392,
+    "stroke": 1.560546875,
+    "size": 11.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5577,7 +8738,10 @@
     "strokeQ": 8234,
     "stroke": 2.01025390625,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5618,7 +8782,10 @@
     "strokeQ": 8189,
     "stroke": 1.999267578125,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5659,7 +8826,10 @@
     "strokeQ": 8391,
     "stroke": 2.048583984375,
     "size": 24.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 24.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5700,7 +8870,186 @@
     "strokeQ": 8461,
     "stroke": 2.065673828125,
     "size": 24.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 24.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-24-menu-dark",
+   "input": "real/sans-a-400-24-menu-dark.rgba",
+   "width": 70,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 64,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 63,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8431,
+    "stroke": 2.058349609375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-24-menu-light",
+   "input": "real/sans-a-400-24-menu-light.rgba",
+   "width": 70,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 64,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     243,
+     237,
+     222
+    ],
+    "ink": {
+     "left": 7,
+     "right": 64,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8229,
+    "stroke": 2.009033203125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-24-save-dark",
+   "input": "real/sans-a-400-24-save-dark.rgba",
+   "width": 58,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 52,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 51,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 7884,
+    "stroke": 1.9248046875,
+    "size": 15.5,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-400-24-name-light",
+   "input": "real/sans-a-400-24-name-light.rgba",
+   "width": 70,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 64,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 7,
+     "right": 63,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8082,
+    "stroke": 1.97314453125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5741,7 +9090,10 @@
     "strokeQ": 5485,
     "stroke": 1.339111328125,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5782,7 +9134,10 @@
     "strokeQ": 5316,
     "stroke": 1.2978515625,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5823,7 +9178,10 @@
     "strokeQ": 5849,
     "stroke": 1.427978515625,
     "size": 10.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 16,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5864,7 +9222,10 @@
     "strokeQ": 5579,
     "stroke": 1.362060546875,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -5905,7 +9266,10 @@
     "strokeQ": 7500,
     "stroke": 1.8310546875,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
    }
   },
   {
@@ -5946,7 +9310,10 @@
     "strokeQ": 7587,
     "stroke": 1.852294921875,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
    }
   },
   {
@@ -5987,7 +9354,10 @@
     "strokeQ": 7487,
     "stroke": 1.827880859375,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 20,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6028,7 +9398,10 @@
     "strokeQ": 7746,
     "stroke": 1.89111328125,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6069,7 +9442,10 @@
     "strokeQ": 8755,
     "stroke": 2.137451171875,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6110,7 +9486,10 @@
     "strokeQ": 8781,
     "stroke": 2.143798828125,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6151,7 +9530,10 @@
     "strokeQ": 9074,
     "stroke": 2.21533203125,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6192,7 +9574,10 @@
     "strokeQ": 8885,
     "stroke": 2.169189453125,
     "size": 19.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6233,7 +9618,10 @@
     "strokeQ": 11198,
     "stroke": 2.73388671875,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6274,7 +9662,10 @@
     "strokeQ": 10871,
     "stroke": 2.654052734375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6315,7 +9706,10 @@
     "strokeQ": 11111,
     "stroke": 2.712646484375,
     "size": 24.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 38.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6356,7 +9750,10 @@
     "strokeQ": 10671,
     "stroke": 2.605224609375,
     "size": 24.5,
-    "bold": false
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 38.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -6397,7 +9794,10 @@
     "strokeQ": 7640,
     "stroke": 1.865234375,
     "size": 10.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6438,7 +9838,10 @@
     "strokeQ": 7536,
     "stroke": 1.83984375,
     "size": 10.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6479,7 +9882,10 @@
     "strokeQ": 8000,
     "stroke": 1.953125,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6520,7 +9926,186 @@
     "strokeQ": 7977,
     "stroke": 1.947509765625,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-700-11-menu-dark",
+   "input": "real/sans-a-700-11-menu-dark.rgba",
+   "width": 42,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 36,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 35,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9776,
+    "stroke": 2.38671875,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-11-menu-light",
+   "input": "real/sans-a-700-11-menu-light.rgba",
+   "width": 42,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 36,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 35,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9233,
+    "stroke": 2.254150390625,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-11-save-dark",
+   "input": "real/sans-a-700-11-save-dark.rgba",
+   "width": 36,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 30,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 28,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9149,
+    "stroke": 2.233642578125,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-11-name-light",
+   "input": "real/sans-a-700-11-name-light.rgba",
+   "width": 42,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 36,
+    "h": 12
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 35,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 8564,
+    "stroke": 2.0908203125,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6561,7 +10146,10 @@
     "strokeQ": 9470,
     "stroke": 2.31201171875,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6602,7 +10190,10 @@
     "strokeQ": 8905,
     "stroke": 2.174072265625,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6643,7 +10234,10 @@
     "strokeQ": 9462,
     "stroke": 2.31005859375,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6684,7 +10278,186 @@
     "strokeQ": 9123,
     "stroke": 2.227294921875,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-14-menu-dark",
+   "input": "real/sans-a-700-14-menu-dark.rgba",
+   "width": 49,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 43,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 42,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9423,
+    "stroke": 2.300537109375,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-14-menu-light",
+   "input": "real/sans-a-700-14-menu-light.rgba",
+   "width": 49,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 43,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 43,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 8945,
+    "stroke": 2.183837890625,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-14-save-dark",
+   "input": "real/sans-a-700-14-save-dark.rgba",
+   "width": 42,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 36,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 34,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9774,
+    "stroke": 2.38623046875,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-14-name-light",
+   "input": "real/sans-a-700-14-name-light.rgba",
+   "width": 49,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 43,
+    "h": 13
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 42,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 8945,
+    "stroke": 2.183837890625,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6725,7 +10498,10 @@
     "strokeQ": 11777,
     "stroke": 2.875244140625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6766,7 +10542,10 @@
     "strokeQ": 11482,
     "stroke": 2.80322265625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6807,7 +10586,10 @@
     "strokeQ": 11723,
     "stroke": 2.862060546875,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6848,7 +10630,186 @@
     "strokeQ": 11468,
     "stroke": 2.7998046875,
     "size": 19.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 19.5,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-18-menu-dark",
+   "input": "real/sans-a-700-18-menu-dark.rgba",
+   "width": 61,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 55,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 53,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11664,
+    "stroke": 2.84765625,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-18-menu-light",
+   "input": "real/sans-a-700-18-menu-light.rgba",
+   "width": 61,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 55,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 53,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11235,
+    "stroke": 2.742919921875,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-18-save-dark",
+   "input": "real/sans-a-700-18-save-dark.rgba",
+   "width": 50,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 44,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 43,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11399,
+    "stroke": 2.782958984375,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-18-name-light",
+   "input": "real/sans-a-700-18-name-light.rgba",
+   "width": 60,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 54,
+    "h": 15
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 53,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11205,
+    "stroke": 2.735595703125,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6889,7 +10850,10 @@
     "strokeQ": 15478,
     "stroke": 3.77880859375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6930,7 +10894,10 @@
     "strokeQ": 15011,
     "stroke": 3.664794921875,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -6971,7 +10938,10 @@
     "strokeQ": 14512,
     "stroke": 3.54296875,
     "size": 24.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 38.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7012,7 +10982,186 @@
     "strokeQ": 13893,
     "stroke": 3.391845703125,
     "size": 24.5,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 38.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "sans-a-700-24-menu-dark",
+   "input": "real/sans-a-700-24-menu-dark.rgba",
+   "width": 75,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 69,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 67,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 15000,
+    "stroke": 3.662109375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-24-menu-light",
+   "input": "real/sans-a-700-24-menu-light.rgba",
+   "width": 75,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 69,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 68,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 14519,
+    "stroke": 3.544677734375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-24-save-dark",
+   "input": "real/sans-a-700-24-save-dark.rgba",
+   "width": 62,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 56,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 55,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 13769,
+    "stroke": 3.361572265625,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "sans-a-700-24-name-light",
+   "input": "real/sans-a-700-24-name-light.rgba",
+   "width": 74,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 68,
+    "h": 18
+   },
+   "typeface": "interface",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 67,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 14243,
+    "stroke": 3.477294921875,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7053,7 +11202,10 @@
     "strokeQ": 5759,
     "stroke": 1.406005859375,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7094,7 +11246,10 @@
     "strokeQ": 5578,
     "stroke": 1.36181640625,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7135,7 +11290,10 @@
     "strokeQ": 5245,
     "stroke": 1.280517578125,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7176,7 +11334,186 @@
     "strokeQ": 5092,
     "stroke": 1.2431640625,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-11-menu-dark",
+   "input": "real/serif-a-400-11-menu-dark.rgba",
+   "width": 41,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 35,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 33,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5642,
+    "stroke": 1.37744140625,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-11-menu-light",
+   "input": "real/serif-a-400-11-menu-light.rgba",
+   "width": 41,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 35,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 34,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5102,
+    "stroke": 1.24560546875,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-11-save-dark",
+   "input": "real/serif-a-400-11-save-dark.rgba",
+   "width": 34,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 28,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 27,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5110,
+    "stroke": 1.24755859375,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-11-name-light",
+   "input": "real/serif-a-400-11-name-light.rgba",
+   "width": 40,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 33,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5222,
+    "stroke": 1.27490234375,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7217,7 +11554,10 @@
     "strokeQ": 6159,
     "stroke": 1.503662109375,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7258,7 +11598,10 @@
     "strokeQ": 6146,
     "stroke": 1.50048828125,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7299,7 +11642,10 @@
     "strokeQ": 5606,
     "stroke": 1.36865234375,
     "size": 11.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7340,7 +11686,186 @@
     "strokeQ": 5221,
     "stroke": 1.274658203125,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-14-menu-dark",
+   "input": "real/serif-a-400-14-menu-dark.rgba",
+   "width": 48,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 42,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 41,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 6168,
+    "stroke": 1.505859375,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-14-menu-light",
+   "input": "real/serif-a-400-14-menu-light.rgba",
+   "width": 48,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 42,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 41,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5631,
+    "stroke": 1.374755859375,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-14-save-dark",
+   "input": "real/serif-a-400-14-save-dark.rgba",
+   "width": 40,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 34,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 32,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5708,
+    "stroke": 1.3935546875,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-14-name-light",
+   "input": "real/serif-a-400-14-name-light.rgba",
+   "width": 47,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 41,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 41,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5955,
+    "stroke": 1.453857421875,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7381,7 +11906,10 @@
     "strokeQ": 7745,
     "stroke": 1.890869140625,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7422,7 +11950,10 @@
     "strokeQ": 7409,
     "stroke": 1.808837890625,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7463,7 +11994,10 @@
     "strokeQ": 7448,
     "stroke": 1.818359375,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 17,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7504,7 +12038,186 @@
     "strokeQ": 7028,
     "stroke": 1.7158203125,
     "size": 17,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 17,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-18-menu-dark",
+   "input": "real/serif-a-400-18-menu-dark.rgba",
+   "width": 59,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 53,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 51,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 7381,
+    "stroke": 1.802001953125,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-18-menu-light",
+   "input": "real/serif-a-400-18-menu-light.rgba",
+   "width": 59,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 53,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 52,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 7050,
+    "stroke": 1.72119140625,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-18-save-dark",
+   "input": "real/serif-a-400-18-save-dark.rgba",
+   "width": 47,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 41,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 40,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6706,
+    "stroke": 1.63720703125,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-18-name-light",
+   "input": "real/serif-a-400-18-name-light.rgba",
+   "width": 57,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 51,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 50,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 7203,
+    "stroke": 1.758544921875,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7545,7 +12258,10 @@
     "strokeQ": 9530,
     "stroke": 2.32666015625,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7586,7 +12302,10 @@
     "strokeQ": 9057,
     "stroke": 2.211181640625,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7627,7 +12346,10 @@
     "strokeQ": 8185,
     "stroke": 1.998291015625,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7668,7 +12390,186 @@
     "strokeQ": 8062,
     "stroke": 1.96826171875,
     "size": 23.5,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-24-menu-dark",
+   "input": "real/serif-a-400-24-menu-dark.rgba",
+   "width": 73,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 67,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 66,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 9486,
+    "stroke": 2.31591796875,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-24-menu-light",
+   "input": "real/serif-a-400-24-menu-light.rgba",
+   "width": 73,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 67,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 67,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 9072,
+    "stroke": 2.21484375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-24-save-dark",
+   "input": "real/serif-a-400-24-save-dark.rgba",
+   "width": 59,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 53,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 51,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 7990,
+    "stroke": 1.95068359375,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "serif-a-400-24-name-light",
+   "input": "real/serif-a-400-24-name-light.rgba",
+   "width": 72,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 66,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     240,
+     234,
+     220
+    ],
+    "ink": {
+     "left": 6,
+     "right": 65,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 9352,
+    "stroke": 2.283203125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    }
   },
   {
@@ -7709,7 +12610,10 @@
     "strokeQ": 8841,
     "stroke": 2.158447265625,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7750,7 +12654,10 @@
     "strokeQ": 8327,
     "stroke": 2.032958984375,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7791,7 +12698,10 @@
     "strokeQ": 7657,
     "stroke": 1.869384765625,
     "size": 10.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7832,7 +12742,10 @@
     "strokeQ": 7292,
     "stroke": 1.7802734375,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7873,7 +12786,10 @@
     "strokeQ": 9025,
     "stroke": 2.203369140625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7914,7 +12830,10 @@
     "strokeQ": 8944,
     "stroke": 2.18359375,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7955,7 +12874,10 @@
     "strokeQ": 8785,
     "stroke": 2.144775390625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -7996,7 +12918,10 @@
     "strokeQ": 8539,
     "stroke": 2.084716796875,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8037,7 +12962,10 @@
     "strokeQ": 11758,
     "stroke": 2.87060546875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8078,7 +13006,10 @@
     "strokeQ": 11348,
     "stroke": 2.7705078125,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8119,7 +13050,10 @@
     "strokeQ": 10196,
     "stroke": 2.4892578125,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8160,7 +13094,10 @@
     "strokeQ": 10347,
     "stroke": 2.526123046875,
     "size": 17,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 17,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8201,7 +13138,10 @@
     "strokeQ": 15663,
     "stroke": 3.823974609375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8242,7 +13182,10 @@
     "strokeQ": 15199,
     "stroke": 3.710693359375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8283,7 +13226,10 @@
     "strokeQ": 12581,
     "stroke": 3.071533203125,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8324,7 +13270,10 @@
     "strokeQ": 12422,
     "stroke": 3.03271484375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8365,7 +13314,10 @@
     "strokeQ": 8841,
     "stroke": 2.158447265625,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8406,7 +13358,10 @@
     "strokeQ": 8327,
     "stroke": 2.032958984375,
     "size": 11.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8447,7 +13402,10 @@
     "strokeQ": 7657,
     "stroke": 1.869384765625,
     "size": 10.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 10.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8488,7 +13446,186 @@
     "strokeQ": 7292,
     "stroke": 1.7802734375,
     "size": 13,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 13,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-11-menu-dark",
+   "input": "real/serif-a-700-11-menu-dark.rgba",
+   "width": 47,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 41,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 39,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 10029,
+    "stroke": 2.448486328125,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-11-menu-light",
+   "input": "real/serif-a-700-11-menu-light.rgba",
+   "width": 47,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 41,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 40,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9543,
+    "stroke": 2.329833984375,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-11-save-dark",
+   "input": "real/serif-a-700-11-save-dark.rgba",
+   "width": 38,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 32,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 8488,
+    "stroke": 2.072265625,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-11-name-light",
+   "input": "real/serif-a-700-11-name-light.rgba",
+   "width": 46,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 40,
+    "h": 12
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 39,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 11126,
+    "stroke": 2.71630859375,
+    "size": 8,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8529,7 +13666,10 @@
     "strokeQ": 9025,
     "stroke": 2.203369140625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8570,7 +13710,10 @@
     "strokeQ": 8944,
     "stroke": 2.18359375,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8611,7 +13754,10 @@
     "strokeQ": 8785,
     "stroke": 2.144775390625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8652,7 +13798,186 @@
     "strokeQ": 8539,
     "stroke": 2.084716796875,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-14-menu-dark",
+   "input": "real/serif-a-700-14-menu-dark.rgba",
+   "width": 55,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 49,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 48,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9554,
+    "stroke": 2.33251953125,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-14-menu-light",
+   "input": "real/serif-a-700-14-menu-light.rgba",
+   "width": 55,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 49,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 49,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9139,
+    "stroke": 2.231201171875,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-14-save-dark",
+   "input": "real/serif-a-700-14-save-dark.rgba",
+   "width": 45,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 39,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 37,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 8283,
+    "stroke": 2.022216796875,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-14-name-light",
+   "input": "real/serif-a-700-14-name-light.rgba",
+   "width": 54,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 48,
+    "h": 13
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 47,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 8856,
+    "stroke": 2.162109375,
+    "size": 9,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8693,7 +14018,10 @@
     "strokeQ": 11758,
     "stroke": 2.87060546875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8734,7 +14062,10 @@
     "strokeQ": 11348,
     "stroke": 2.7705078125,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8775,7 +14106,10 @@
     "strokeQ": 10196,
     "stroke": 2.4892578125,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8816,7 +14150,186 @@
     "strokeQ": 10347,
     "stroke": 2.526123046875,
     "size": 17,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 17,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-18-menu-dark",
+   "input": "real/serif-a-700-18-menu-dark.rgba",
+   "width": 66,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 60,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 59,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11944,
+    "stroke": 2.916015625,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-18-menu-light",
+   "input": "real/serif-a-700-18-menu-light.rgba",
+   "width": 66,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 60,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 59,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11424,
+    "stroke": 2.7890625,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-18-save-dark",
+   "input": "real/serif-a-700-18-save-dark.rgba",
+   "width": 54,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 48,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 46,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 9970,
+    "stroke": 2.43408203125,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-18-name-light",
+   "input": "real/serif-a-700-18-name-light.rgba",
+   "width": 65,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 59,
+    "h": 15
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 58,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 11264,
+    "stroke": 2.75,
+    "size": 11.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8857,7 +14370,10 @@
     "strokeQ": 15663,
     "stroke": 3.823974609375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8898,7 +14414,10 @@
     "strokeQ": 15199,
     "stroke": 3.710693359375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8939,7 +14458,10 @@
     "strokeQ": 12581,
     "stroke": 3.071533203125,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
    }
   },
   {
@@ -8980,7 +14502,186 @@
     "strokeQ": 12422,
     "stroke": 3.03271484375,
     "size": 23.5,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 23.5,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-24-menu-dark",
+   "input": "real/serif-a-700-24-menu-dark.rgba",
+   "width": 84,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 78,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 77,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 15533,
+    "stroke": 3.792236328125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-24-menu-light",
+   "input": "real/serif-a-700-24-menu-light.rgba",
+   "width": 84,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 78,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 77,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 14994,
+    "stroke": 3.66064453125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-24-save-dark",
+   "input": "real/serif-a-700-24-save-dark.rgba",
+   "width": 67,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 61,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 59,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 13008,
+    "stroke": 3.17578125,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "serif-a-700-24-name-light",
+   "input": "real/serif-a-700-24-name-light.rgba",
+   "width": 82,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 76,
+    "h": 18
+   },
+   "typeface": "serif",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 75,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 14952,
+    "stroke": 3.650390625,
+    "size": 15.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9021,7 +14722,10 @@
     "strokeQ": 4672,
     "stroke": 1.140625,
     "size": 11,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9062,7 +14766,10 @@
     "strokeQ": 4397,
     "stroke": 1.073486328125,
     "size": 11,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9103,7 +14810,10 @@
     "strokeQ": 4705,
     "stroke": 1.148681640625,
     "size": 11,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9144,7 +14854,186 @@
     "strokeQ": 4541,
     "stroke": 1.108642578125,
     "size": 11,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-11-menu-dark",
+   "input": "real/mono-a-400-11-menu-dark.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 5101,
+    "stroke": 1.245361328125,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-11-menu-light",
+   "input": "real/mono-a-400-11-menu-light.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 4754,
+    "stroke": 1.16064453125,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-11-save-dark",
+   "input": "real/mono-a-400-11-save-dark.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 4590,
+    "stroke": 1.12060546875,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-11-name-light",
+   "input": "real/mono-a-400-11-name-light.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 6388,
+    "stroke": 1.5595703125,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9185,7 +15074,10 @@
     "strokeQ": 5495,
     "stroke": 1.341552734375,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9226,7 +15118,10 @@
     "strokeQ": 5284,
     "stroke": 1.2900390625,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9267,7 +15162,10 @@
     "strokeQ": 5990,
     "stroke": 1.46240234375,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9308,7 +15206,186 @@
     "strokeQ": 5503,
     "stroke": 1.343505859375,
     "size": 14,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-14-menu-dark",
+   "input": "real/mono-a-400-14-menu-dark.rgba",
+   "width": 43,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 37,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5459,
+    "stroke": 1.332763671875,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-14-menu-light",
+   "input": "real/mono-a-400-14-menu-light.rgba",
+   "width": 43,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 37,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5033,
+    "stroke": 1.228759765625,
+    "size": 10,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-14-save-dark",
+   "input": "real/mono-a-400-14-save-dark.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 4877,
+    "stroke": 1.190673828125,
+    "size": 10,
+    "bold": false,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-14-name-light",
+   "input": "real/mono-a-400-14-name-light.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 5558,
+    "stroke": 1.35693359375,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9349,7 +15426,10 @@
     "strokeQ": 6874,
     "stroke": 1.67822265625,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9390,7 +15470,10 @@
     "strokeQ": 6258,
     "stroke": 1.52783203125,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9431,7 +15514,10 @@
     "strokeQ": 6988,
     "stroke": 1.7060546875,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9472,7 +15558,186 @@
     "strokeQ": 7035,
     "stroke": 1.717529296875,
     "size": 18,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-18-menu-dark",
+   "input": "real/mono-a-400-18-menu-dark.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     34,
+     40,
+     52
+    ],
+    "ink": {
+     "left": 7,
+     "right": 44,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6908,
+    "stroke": 1.6865234375,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-18-menu-light",
+   "input": "real/mono-a-400-18-menu-light.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 45,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6729,
+    "stroke": 1.642822265625,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-18-save-dark",
+   "input": "real/mono-a-400-18-save-dark.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 44,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 6476,
+    "stroke": 1.5810546875,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-18-name-light",
+   "input": "real/mono-a-400-18-name-light.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 44,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 7106,
+    "stroke": 1.73486328125,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9513,7 +15778,10 @@
     "strokeQ": 9352,
     "stroke": 2.283203125,
     "size": 24,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9554,7 +15822,10 @@
     "strokeQ": 8921,
     "stroke": 2.177978515625,
     "size": 24,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9595,7 +15866,10 @@
     "strokeQ": 9119,
     "stroke": 2.226318359375,
     "size": 25,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9636,7 +15910,186 @@
     "strokeQ": 8693,
     "stroke": 2.122314453125,
     "size": 25,
-    "bold": false
+    "bold": false,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-24-menu-dark",
+   "input": "real/mono-a-400-24-menu-dark.rgba",
+   "width": 64,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 58,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8928,
+    "stroke": 2.1796875,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-24-menu-light",
+   "input": "real/mono-a-400-24-menu-light.rgba",
+   "width": 64,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 58,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     244,
+     238,
+     223
+    ],
+    "ink": {
+     "left": 7,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8648,
+    "stroke": 2.111328125,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-24-save-dark",
+   "input": "real/mono-a-400-24-save-dark.rgba",
+   "width": 63,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 57,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 56,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8532,
+    "stroke": 2.0830078125,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
+   }
+  },
+  {
+   "name": "mono-a-400-24-name-light",
+   "input": "real/mono-a-400-24-name-light.rgba",
+   "width": 63,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 57,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 400,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 8447,
+    "stroke": 2.062255859375,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9677,7 +16130,10 @@
     "strokeQ": 6153,
     "stroke": 1.502197265625,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9718,7 +16174,10 @@
     "strokeQ": 5937,
     "stroke": 1.449462890625,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9759,7 +16218,10 @@
     "strokeQ": 6588,
     "stroke": 1.6083984375,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 16,
+    "boldIfLowercase": false
    }
   },
   {
@@ -9800,7 +16262,10 @@
     "strokeQ": 6077,
     "stroke": 1.483642578125,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9841,7 +16306,10 @@
     "strokeQ": 7688,
     "stroke": 1.876953125,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9882,7 +16350,10 @@
     "strokeQ": 7610,
     "stroke": 1.85791015625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9923,7 +16394,10 @@
     "strokeQ": 7756,
     "stroke": 1.8935546875,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -9964,7 +16438,10 @@
     "strokeQ": 7388,
     "stroke": 1.8037109375,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10005,7 +16482,10 @@
     "strokeQ": 9171,
     "stroke": 2.239013671875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10046,7 +16526,10 @@
     "strokeQ": 8890,
     "stroke": 2.17041015625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10087,7 +16570,10 @@
     "strokeQ": 9796,
     "stroke": 2.3916015625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10128,7 +16614,10 @@
     "strokeQ": 9356,
     "stroke": 2.2841796875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10169,7 +16658,10 @@
     "strokeQ": 12687,
     "stroke": 3.097412109375,
     "size": 24,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10210,7 +16702,10 @@
     "strokeQ": 12260,
     "stroke": 2.9931640625,
     "size": 24,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10251,7 +16746,10 @@
     "strokeQ": 12900,
     "stroke": 3.1494140625,
     "size": 25,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10292,7 +16790,10 @@
     "strokeQ": 12632,
     "stroke": 3.083984375,
     "size": 25,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10333,7 +16834,10 @@
     "strokeQ": 6153,
     "stroke": 1.502197265625,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10374,7 +16878,10 @@
     "strokeQ": 5937,
     "stroke": 1.449462890625,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10415,7 +16922,10 @@
     "strokeQ": 6588,
     "stroke": 1.6083984375,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 16,
+    "boldIfLowercase": false
    }
   },
   {
@@ -10456,7 +16966,186 @@
     "strokeQ": 6077,
     "stroke": 1.483642578125,
     "size": 11,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 11,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-11-menu-dark",
+   "input": "real/mono-a-700-11-menu-dark.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9411,
+    "stroke": 2.297607421875,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-11-menu-light",
+   "input": "real/mono-a-700-11-menu-light.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 9278,
+    "stroke": 2.26513671875,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-11-save-dark",
+   "input": "real/mono-a-700-11-save-dark.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 6988,
+    "stroke": 1.7060546875,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-11-name-light",
+   "input": "real/mono-a-700-11-name-light.rgba",
+   "width": 37,
+   "height": 18,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 31,
+    "h": 12
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 11,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     233,
+     227,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 30,
+     "top": 6,
+     "baseline": 12,
+     "bottom": 12
+    },
+    "capHeight": 6,
+    "strokeQ": 11182,
+    "stroke": 2.72998046875,
+    "size": 8.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 12,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10497,7 +17186,10 @@
     "strokeQ": 7688,
     "stroke": 1.876953125,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10538,7 +17230,10 @@
     "strokeQ": 7610,
     "stroke": 1.85791015625,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10579,7 +17274,10 @@
     "strokeQ": 7756,
     "stroke": 1.8935546875,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10620,7 +17318,186 @@
     "strokeQ": 7388,
     "stroke": 1.8037109375,
     "size": 14,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-14-menu-dark",
+   "input": "real/mono-a-700-14-menu-dark.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9015,
+    "stroke": 2.200927734375,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-14-menu-light",
+   "input": "real/mono-a-700-14-menu-light.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 6,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9105,
+    "stroke": 2.222900390625,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-14-save-dark",
+   "input": "real/mono-a-700-14-save-dark.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 7152,
+    "stroke": 1.74609375,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-14-name-light",
+   "input": "real/mono-a-700-14-name-light.rgba",
+   "width": 44,
+   "height": 19,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 38,
+    "h": 13
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 14,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     239,
+     233,
+     219
+    ],
+    "ink": {
+     "left": 7,
+     "right": 36,
+     "top": 6,
+     "baseline": 13,
+     "bottom": 13
+    },
+    "capHeight": 7,
+    "strokeQ": 9233,
+    "stroke": 2.254150390625,
+    "size": 10,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 14,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10661,7 +17538,10 @@
     "strokeQ": 9171,
     "stroke": 2.239013671875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10702,7 +17582,10 @@
     "strokeQ": 8890,
     "stroke": 2.17041015625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10743,7 +17626,10 @@
     "strokeQ": 9796,
     "stroke": 2.3916015625,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10784,7 +17670,186 @@
     "strokeQ": 9356,
     "stroke": 2.2841796875,
     "size": 18,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-18-menu-dark",
+   "input": "real/mono-a-700-18-menu-dark.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 44,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 9721,
+    "stroke": 2.373291015625,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-18-menu-light",
+   "input": "real/mono-a-700-18-menu-light.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     244,
+     238,
+     223
+    ],
+    "ink": {
+     "left": 6,
+     "right": 45,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 9436,
+    "stroke": 2.3037109375,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-18-save-dark",
+   "input": "real/mono-a-700-18-save-dark.rgba",
+   "width": 51,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 45,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 6,
+     "right": 44,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 8720,
+    "stroke": 2.12890625,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-18-name-light",
+   "input": "real/mono-a-700-18-name-light.rgba",
+   "width": 52,
+   "height": 21,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 46,
+    "h": 15
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 18,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 7,
+     "right": 45,
+     "top": 6,
+     "baseline": 15,
+     "bottom": 15
+    },
+    "capHeight": 9,
+    "strokeQ": 9289,
+    "stroke": 2.267822265625,
+    "size": 12.5,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 18,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10825,7 +17890,10 @@
     "strokeQ": 12687,
     "stroke": 3.097412109375,
     "size": 24,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10866,7 +17934,10 @@
     "strokeQ": 12260,
     "stroke": 2.9931640625,
     "size": 24,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10907,7 +17978,10 @@
     "strokeQ": 12900,
     "stroke": 3.1494140625,
     "size": 25,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": true
    }
   },
   {
@@ -10948,7 +18022,186 @@
     "strokeQ": 12632,
     "stroke": 3.083984375,
     "size": 25,
-    "bold": true
+    "bold": true,
+    "tall": true,
+    "sizeIfLowercase": 25,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-24-menu-dark",
+   "input": "real/mono-a-700-24-menu-dark.rgba",
+   "width": 65,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 59,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 12710,
+    "stroke": 3.10302734375,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-24-menu-light",
+   "input": "real/mono-a-700-24-menu-light.rgba",
+   "width": 65,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 59,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 58,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 12369,
+    "stroke": 3.019775390625,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-24-save-dark",
+   "input": "real/mono-a-700-24-save-dark.rgba",
+   "width": 64,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 58,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 7,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 11752,
+    "stroke": 2.869140625,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
+   }
+  },
+  {
+   "name": "mono-a-700-24-name-light",
+   "input": "real/mono-a-700-24-name-light.rgba",
+   "width": 64,
+   "height": 24,
+   "box": {
+    "x": 3,
+    "y": 3,
+    "w": 58,
+    "h": 18
+   },
+   "typeface": "mono",
+   "weight": 700,
+   "size": 24,
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 6,
+     "right": 57,
+     "top": 6,
+     "baseline": 18,
+     "bottom": 18
+    },
+    "capHeight": 12,
+    "strokeQ": 12243,
+    "stroke": 2.989013671875,
+    "size": 17,
+    "bold": true,
+    "tall": false,
+    "sizeIfLowercase": 24,
+    "boldIfLowercase": true
    }
   }
  ]

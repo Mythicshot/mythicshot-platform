@@ -571,7 +571,7 @@ export function textCases(): TextCase[] {
   refuse("none-text-on-gradient", "white regular 16 px text on a gradient: refused, not guessed", tg, { x: 8, y: 8, w: 70, h: 20 }, "busy");
   const sq = blank(40, 40, WHITE);
   rect(sq, 12, 12, 16, 16, INK);
-  refuse("none-square-tight", "a solid 16 px square icon in a tight box: mostly ink, not text", sq, { x: 9, y: 9, w: 22, h: 22 }, "not-text");
+  refuse("none-square-tight", "a solid 16 px square icon in a tight box: mostly ink, not text", sq, { x: 11, y: 11, w: 18, h: 18 }, "not-text");
   refuse("none-square-loose", "the same square in a loose box: its stroke is too thick for its height, a shape", copyPic(sq), { x: 6, y: 6, w: 28, h: 28 }, "shape");
   const two = blank(110, 60, WHITE);
   { const m = new Mask4(110, 60); glyphs(m, "HELLO", 49, 24 * 4, 48, 5); glyphs(m, "TOILE", 49, 44 * 4, 48, 5); m.paintOn(two, INK); }
@@ -640,7 +640,7 @@ export function textCases(): TextCase[] {
     mark("design-blank", "a lone fill-in line (\"___\"): a shape", (p) => rect(p, 12, 26, 30, 1, INK), { reason: "shape" });
     mark("design-label-blank", "a label and a fill-in line on its baseline: the line is a wide row, read as part of the text", (p) => { crispE(p, 10, 14, 2, INK); rect(p, 33, 25, 16, 1, INK); }, { reason: "ok", "ink.baseline": 26 });
     mark("design-ring", "an outline ring icon: found, as if it were a letter O", (p) => { const m = new Mask4(60, 40); m.ellipseRing(26 * 4, 20 * 4, 7 * 4, 7 * 4, 6); m.paintOn(p, INK); }, { reason: "ok" });
-    mark("design-square-outline", "a square outline icon (a checkbox): a hollow frame with nothing inside, found", (p) => { rect(p, 20, 13, 14, 1, INK); rect(p, 20, 26, 14, 1, INK); rect(p, 20, 13, 1, 14, INK); rect(p, 33, 13, 1, 14, INK); }, { found: true });
+    mark("design-square-outline", "a square outline icon (a checkbox): a hollow frame with nothing inside, refused as a frame", (p) => { rect(p, 20, 13, 14, 1, INK); rect(p, 20, 26, 14, 1, INK); rect(p, 20, 13, 1, 14, INK); rect(p, 33, 13, 1, 14, INK); }, { reason: "frame" });
   }
   // The size cap, generated pictures (no input file).
   const flatBig: Generated = { rgba: [240, 240, 240, 255] };
@@ -688,11 +688,11 @@ export function textEdgeCases(): TextCase[] {
     for (const [x, y] of ringPixels().slice(0, farMax + (inside ? 0 : 1))) setPx(p, x, y, grey(100));
     return p;
   }, { reason: "ok" }, { reason: "busy" });
-  // BG_SHARE: a 10 x 10 block in a 20 x 10 box is exactly half the box; one pixel more is mostly ink.
-  pair("bg-share", "a block covering exactly half the box (BG_SHARE 1/2)", (inside) => {
+  // BG_SHARE: a 12 x 10 block in a 20 x 10 box leaves exactly 2/5 of the box background; one pixel more leaves less.
+  pair("bg-share", "a block leaving exactly 2/5 of the box background (BG_SHARE 2/5)", (inside) => {
     const p = blank(30, 20, WHITE);
-    rect(p, 5, 5, 10, 10, INK);
-    if (!inside) setPx(p, 15, 5, INK);
+    rect(p, 5, 5, 12, 10, INK);
+    if (!inside) setPx(p, 17, 5, INK);
     return p;
   }, { reason: "shape" }, { reason: "not-text" }, { x: 5, y: 5, w: 20, h: 10 });
   // SHAPE: a black bar with a grey column beside it whose stroke is exactly 11/20 of its height (found), then one grey level darker (a shape).
@@ -798,11 +798,11 @@ export function textEdgeCases(): TextCase[] {
   // FRAME_FILL: a border the letters touch is refused while at most half its bounding box is ink; one pixel more is not hollow.
   const [fillIn, fillOut] = fillPair();
   pair("frame-fill", "a border touching five letters, with a bar from its right side: ink exactly half its bounding box (FRAME_FILL 1/2), refused; then one pixel more", (inside) => (inside ? fillIn : fillOut), { reason: "frame" }, { reason: "ok" }, { x: 8, y: 6, w: 82, h: 20 });
-  // WIDE: a strikethrough across 1 px bars is a wide row (excluded from the fullest row) from 90 % of the ink's width (50 of 55); at 49 it sets the baseline.
-  pair("wide", "a strikethrough 50 of the ink's 55 columns long over seven 1 px bars (WIDE 9/10), then 49", (inside) => {
+  // WIDE: a strikethrough across 1 px bars is a wide row (excluded from the fullest row) from 90 % of the ink's width: 50 of 55 pixels on its row (49 px of strike and the seventh bar); at 49 it sets the baseline.
+  pair("wide", "a strikethrough row of 50 of the ink's 55 columns over seven 1 px bars (WIDE 9/10), then 49", (inside) => {
     const p = blank(96, 40, WHITE);
     for (let j = 0; j < 7; j++) rect(p, 12 + 9 * j, 10, 1, 12, INK);
-    rect(p, 12, 16, inside ? 50 : 49, 1, INK);
+    rect(p, 12, 16, inside ? 49 : 48, 1, INK);
     return p;
   }, { "ink.baseline": 22 }, { "ink.baseline": 17 });
   // FIRST_THIN and FIRST_GAP: a bar above the letters (12 rows, from row 16) is left out when at most 3 rows tall and more than 3 rows above them.
