@@ -37,6 +37,7 @@ import { send } from "./bundle.ts";
 import { Mask4, blank, glyphs, noise, rect, type Pic } from "./touch-pictures.ts";
 import { TOUCH_NOTE, noteOf } from "../src/image/note.ts";
 import { eraseWithStats } from "../src/touch/erase.ts";
+import { REPLACE_TEXT_OFFERED } from "../src/draw/features.ts";
 
 const BROWSER = process.env.IMAGE_E2E as BrowserName | undefined;
 const LAB = join(process.env.DP_TEST_REAL_TMPDIR ?? tmpdir(), "dp-i1-lab");
@@ -1277,6 +1278,18 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await until("undone and filled", async () => (await veils()) === 0);
       expect(await offPatch()).toBe(0);
 
+      // Replace text in this release (REPLACE_TEXT_OFFERED): not offered, it has no button, I chooses nothing,
+      // and a frame dragged after pressing it reads nothing. Offered, its steps below run as they did.
+      const retextShown = await ev<boolean>(`!!document.querySelector("#ie-rail [data-tool=retext]")`);
+      expect(retextShown).toBe(REPLACE_TEXT_OFFERED);
+      if (!REPLACE_TEXT_OFFERED) {
+        const before = await ev<{ pressed: string[] }>(`(__key("Escape"), __state())`);
+        await ev(`(__key("i"), __key("I"), true)`);
+        report.retextKey = await ev(`({ pressed: __state().pressed, msg: __msg(), controls: document.querySelectorAll(".ie-font, .ie-keep, .ie-c-bold, .ie-textwrap").length })`);
+        expect(report.retextKey).toMatchObject({ pressed: before.pressed, controls: 0 });
+        expect((report.retextKey as { msg: string }).msg).not.toMatch(/Replace|Type the new text/);
+      }
+      if (REPLACE_TEXT_OFFERED) {
       // A new Replace text's box open and Delete pressed: nothing is made, nothing to undo back to.
       await ev(`(__key("Escape"), __key("i"), true)`);
       const undoBefore = (await ev<{ undo: boolean }>(`__state()`)).undo;
@@ -1296,6 +1309,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await ev(`(__type("TILE"), true)`);
       await until("placed and filled", async () => (await veils()) === 0 && /Text replaced\./.test(await msg()));
       expect(await msg()).toMatch(/– Text replaced\. Double-click it to change the words; drag it to move it\.$/);
+      }
 
       // Save: the dialog says what cannot come back and that the file notes it; the saved file carries the note,
       // and in it nothing of the secret is left: the erased box is the clean picture's.
@@ -1318,11 +1332,12 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       for (let y = 0; y < want.h; y++) for (let x = 0; x < want.w * 4; x++) if (pic.rgba[((want.y + y) * TW + want.x) * 4 + x] !== want.data[y * want.w * 4 + x]) off++;
       report.savedOffPatch = off;
       expect(off).toBe(0);
-      // The old word is gone from where it was and new text is there (dark pixels in the line, not HELLO's).
+      // With Replace text: the old word is gone from where it was and new text is there (dark pixels in the line, not HELLO's).
       let changed = 0;
       for (let y = 46; y < 66; y++) for (let x = 38; x < 130; x++) if (Math.abs(pic.rgba[(y * TW + x) * 4] - clean.data[(y * TW + x) * 4]) > 60) changed++;
       report.textChanged = changed;
-      expect(changed).toBeGreaterThan(40);
+      if (REPLACE_TEXT_OFFERED) expect(changed).toBeGreaterThan(40);
+      else expect(changed).toBe(0);
 
       // A JPEG: erase again, save as JPEG; the note is a comment segment, and the browser decodes the file to the
       // same pixels with or without it (its picture data is untouched).
