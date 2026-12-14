@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { KINDS, kindOf, type Painter } from "../src/draw/kinds.ts";
 import { bounds, defaultStyle, hidesSomething, hits, handles, itemAt, pickAt, moved, movedWithin, resized, settled, touchesUp, type Item, type RetextItem } from "../src/draw/model.ts";
-import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, retextFont, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
+import { FAMILY, RETEXT_SIZE_RANGE, guessBold, guessSize, layoutRetext, readingFor, typedRetext, withTypeface, retextFont, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, type Measure } from "../src/draw/retext.ts";
 import { fontPx } from "../src/draw/text.ts";
 import { TOUCH_WORDS, readingLine, refusalLine } from "../src/image/words.ts";
 import { TOOLS, dragTo, pressOutcome, startDrag, startStyles, toolOf } from "../src/draw/tools.ts";
@@ -31,6 +31,9 @@ const found = (over: Partial<TextAnalysis> = {}): TextAnalysis => ({
   stroke: 6000 / 4096,
   size: 18,
   bold: false,
+  tall: true,
+  sizeIfLowercase: 18,
+  boldIfLowercase: false,
   ...over,
 });
 
@@ -96,7 +99,7 @@ describe("Replace text's guesses", () => {
     // The box rounded outward, grown to the ink and one pixel around it.
     expect(r.area).toEqual({ x: 97, y: 50, w: 79, h: 25 });
     expect(r.style).toMatchObject({ stroke: "#112233ff", size: guessSize(14, "interface"), shadow: false, fill: null });
-    expect(r.est).toEqual({ left: 98, right: 175, baseline: 66, cap: 14, strokeQ: 6000 });
+    expect(r.est).toEqual({ left: 98, right: 175, baseline: 66, cap: 14, strokeQ: 6000, tall: true });
     expect(r.bold).toBe(guessBold(6000, 14, "interface"));
   });
 
@@ -272,5 +275,57 @@ describe("the size control's shown values (round 3, minor 2)", () => {
 
   it("a reading over a touch-up has its own line", () => {
     expect(readingLine("covered")).toBe("That box is over a touch-up. Drag beside it, or double-click a replaced text to change it.");
+  });
+});
+
+describe("which reading of the old text new text takes (engine merge: tall and the lowercase reading)", () => {
+  it("with a tall letter seen, always the capitals' reading; with none, the typed text decides", () => {
+    const table: [string, boolean, "caps" | "lower"][] = [
+      ["save", false, "lower"], ["menu bar", false, "lower"], ["table", false, "lower"], ["jog", false, "lower"],
+      ["Save", false, "caps"], ["$20", false, "caps"], ["240", false, "caps"], ["a1", false, "caps"], ["", false, "caps"], ["   ", false, "caps"], ["...", false, "caps"], ["it's", false, "caps"],
+      ["save", true, "caps"], ["", true, "caps"], ["$20", true, "caps"],
+    ];
+    for (const [text, tall, want] of table) expect(readingFor(text, tall), JSON.stringify([text, tall])).toBe(want);
+  });
+
+  const lowerReading = found({ capHeight: 9, strokeQ: 5000, tall: false, sizeIfLowercase: 18, boldIfLowercase: false, ink: { left: 104, right: 160, top: 57, baseline: 66, bottom: 69 } });
+  const base = retextFrom(lowerReading, { x: 100, y: 50, w: 70, h: 24 }, "lines", "left", 1, style, measure);
+
+  it("typing switches the guesses live, only for what the person has not set by hand", () => {
+    expect([base.style.size, base.bold]).toEqual([guessSize(9, "interface"), guessBold(5000, 9, "interface")]);
+    const lower = typedRetext(base, "save", measure);
+    expect([lower.style.size, lower.bold]).toEqual([guessSize(9, "interface", true), guessBold(5000, 9, "interface", true)]);
+    expect(lower.style.size).toBe(18);
+    const digits = typedRetext(lower, "$20", measure);
+    expect(digits.style.size).toBe(guessSize(9, "interface"));
+    // A size and a weight set by hand are never changed by typing.
+    const hand = { ...base, sizeSet: true, boldSet: true, bold: true, style: { ...base.style, size: 31 } };
+    const typed = typedRetext(hand, "save", measure);
+    expect([typed.style.size, typed.bold]).toEqual([31, true]);
+    // With a tall letter seen, typing changes nothing of the guesses.
+    const tallOne = retextFrom(found(), { x: 100, y: 50, w: 70, h: 24 }, "lines", "left", 1, style, measure);
+    expect(typedRetext(tallOne, "save", measure).style.size).toBe(tallOne.style.size);
+  });
+
+  it("a new typeface guesses again with the reading the typed text takes", () => {
+    const lower = typedRetext(base, "save", measure);
+    const mono = withTypeface(lower, "mono", measure);
+    expect([mono.style.size, mono.bold]).toEqual([guessSize(9, "mono", true), guessBold(5000, 9, "mono", true)]);
+    expect(withTypeface(typedRetext(base, "$20", measure), "mono", measure).style.size).toBe(guessSize(9, "mono"));
+  });
+
+  it("the new text sits on the old baseline with either reading; the lowercase reading's letters are taller than the old ink", () => {
+    for (const text of ["save", "$20"]) {
+      const t = typedRetext(base, text, measure);
+      expect(t.at.y, text).toBe(lowerReading.ink.baseline);
+      expect(t.ink.y + t.ink.h, text).toBeGreaterThanOrEqual(lowerReading.ink.baseline);
+    }
+    const lower = typedRetext(base, "save", measure);
+    // A capital at the lowercase reading's size stands above the old ink's top (the old ink was x-height high).
+    expect((lower.style.size * 772) / 1000).toBeGreaterThan(lowerReading.ink.baseline - lowerReading.ink.top);
+  });
+
+  it("the engine's new refusal, frame, and any other reason read as no text found", () => {
+    expect(readingLine("frame")).toBe(TOUCH_WORDS.noText);
   });
 });

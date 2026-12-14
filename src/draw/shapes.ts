@@ -39,7 +39,8 @@ export type Keep = "left" | "centre" | "right";
 export type EraseItem = Base & BoxFields & { kind: "erase"; mode: FillMode };
 /**
  * Replace text (Plan 21): the old text's area erased (whole pixels) and new text set over it. `est` is the
- * engine's reading of the old text (its ink's left and right edges and baseline, cap height and stroke);
+ * engine's reading of the old text (its ink's left and right edges and baseline, cap height and stroke, and
+ * whether a letter taller than the rest was seen: when not, the old text may have been lowercase);
  * `dx`/`dy` how far the new text was dragged from its place; `at` (where its baseline starts) and `ink`
  * (its drawn box) are laid out by the page from the font's metrics (src/draw/retext.ts). Its colour and
  * size are the style's stroke and size; `sizeSet`/`boldSet` say the person chose them, so a new typeface
@@ -55,7 +56,7 @@ export type RetextItem = Base & {
   keep: Keep;
   sizeSet: boolean;
   boldSet: boolean;
-  est: { left: number; right: number; baseline: number; cap: number; strokeQ: number };
+  est: { left: number; right: number; baseline: number; cap: number; strokeQ: number; tall?: boolean };
   dx: number;
   dy: number;
   at: Point;

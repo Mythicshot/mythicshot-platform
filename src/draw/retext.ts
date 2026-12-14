@@ -3,7 +3,7 @@
 // it is drawn in, and where the new text goes so it keeps the old text's left edge, centre or right
 // edge on the old baseline. The font's metrics come from the page's `Measure` (a canvas), so the rules
 // are tested alone (test/touch-tools.test.ts).
-import { BOLD_OFFSET, BOLD_SLOPE, CAP_RATIO } from "../touch/constants.ts";
+import { BOLD_OFFSET, BOLD_SLOPE, CAP_RATIO, X_RATIO } from "../touch/constants.ts";
 import type { TextAnalysis } from "../touch/text.ts";
 import { fontPx } from "./text.ts";
 import type { Box, FillMode, Keep, RetextItem, Style, Typeface } from "./shapes.ts";
@@ -29,14 +29,47 @@ export const sameShown = (a: number, b: number): boolean => Math.round(a * 10) =
 /** Replace text's size range in the control's unit, one decimal, rounded inward so it never maps outside RETEXT_SIZE_RANGE. */
 export const shownRange = () => ({ min: Math.ceil(sizeShown(RETEXT_SIZE_RANGE.min) * 10) / 10, max: Math.floor(sizeShown(RETEXT_SIZE_RANGE.max) * 10) / 10 });
 
-/** The engine's size in half pixels for a cap height (SPEC.md 8.16): cap height over the typeface's ratio, rounded half up. */
-const halfSize = (cap: number, face: Typeface) => Math.floor((cap * 4000 + CAP_RATIO[face]) / (2 * CAP_RATIO[face]));
+/**
+ * The engine's size in half pixels for a cap height (SPEC.md 8.20): cap height over the typeface's ratio,
+ * rounded half up; `lower`, the cap height read as the x-height of lowercase text (X_RATIO).
+ */
+const halfSize = (cap: number, face: Typeface, lower = false) => {
+  const ratio = lower ? X_RATIO[face] : CAP_RATIO[face];
+  return Math.floor((cap * 4000 + ratio) / (2 * ratio));
+};
 
-/** The size the engine reads for this cap height in this typeface. */
-export const guessSize = (cap: number, face: Typeface): number => halfSize(cap, face) / 2;
+/** The size the engine reads for this cap height in this typeface (its lowercase reading when `lower`). */
+export const guessSize = (cap: number, face: Typeface, lower = false): number => halfSize(cap, face, lower) / 2;
 
-/** Whether the engine reads this stroke as bold at that size in this typeface (SPEC.md 8.17). */
-export const guessBold = (strokeQ: number, cap: number, face: Typeface): boolean => 2000 * strokeQ > BOLD_SLOPE[face] * 4096 * halfSize(cap, face) + 2000 * BOLD_OFFSET[face];
+/** Whether the engine reads this stroke as bold at that size in this typeface (SPEC.md 8.20; its lowercase reading when `lower`). */
+export const guessBold = (strokeQ: number, cap: number, face: Typeface, lower = false): boolean => 2000 * strokeQ > BOLD_SLOPE[face] * 4096 * halfSize(cap, face, lower) + 2000 * BOLD_OFFSET[face];
+
+/**
+ * Which of the engine's two readings of the old text new text takes. With a tall letter seen (`tall`), the
+ * capitals' (the old line surely had one). Without, the pixels cannot tell lowercase with no tall letter
+ * ("menu") from capitals or digits of one height, and a replacement is nearly always the same kind of text
+ * as the old: text typed of lowercase letters and spaces alone (ascenders allowed: "menu" may become
+ * "table") takes the lowercase reading; anything else (a digit, a capital, punctuation, nothing typed yet)
+ * the capitals'.
+ */
+export function readingFor(text: string, tall: boolean): "caps" | "lower" {
+  if (tall) return "caps";
+  return /\p{Ll}/u.test(text) && /^[\p{Ll} ]+$/u.test(text) ? "lower" : "caps";
+}
+
+/** The item with the size and weight the person has not set by hand guessed for its typeface and the reading its text takes. */
+function guessed(it: RetextItem): RetextItem {
+  const lower = readingFor(it.text, it.est.tall ?? true) === "lower";
+  const size = it.sizeSet ? it.style.size : guessSize(it.est.cap, it.font, lower);
+  const bold = it.boldSet ? it.bold : guessBold(it.est.strokeQ, it.est.cap, it.font, lower);
+  return { ...it, bold, style: { ...it.style, size } };
+}
+
+/**
+ * The item with `text` typed (as the page has it while typing, and when it is placed or edited again): the
+ * guesses not set by hand follow the reading the text takes, live; the text placed again on the old baseline.
+ */
+export const typedRetext = (it: RetextItem, text: string, measure: Measure): RetextItem => layoutRetext(guessed({ ...it, text }), measure);
 
 /** The canvas font of a Replace text object: regular or bold (decision 8), its size, its family. */
 export const retextFont = (it: Pick<RetextItem, "bold" | "font" | "style">): string => `${it.bold ? 700 : 400} ${it.style.size}px ${FAMILY[it.font]}`;
@@ -119,7 +152,7 @@ export function retextFrom(a: TextAnalysis, box: Box, mode: FillMode, keep: Keep
     keep,
     sizeSet: false,
     boldSet: false,
-    est: { left: a.ink.left, right: a.ink.right, baseline: a.ink.baseline, cap: a.capHeight, strokeQ: a.strokeQ },
+    est: { left: a.ink.left, right: a.ink.right, baseline: a.ink.baseline, cap: a.capHeight, strokeQ: a.strokeQ, tall: a.tall },
     dx: 0,
     dy: 0,
     at: { x: a.ink.left, y: a.ink.baseline },
@@ -134,7 +167,5 @@ export function retextFrom(a: TextAnalysis, box: Box, mode: FillMode, keep: Keep
  * old text for it (decision 9), so switching to the closer face also corrects them.
  */
 export function withTypeface(it: RetextItem, face: Typeface, measure: Measure): RetextItem {
-  const size = it.sizeSet ? it.style.size : guessSize(it.est.cap, face);
-  const bold = it.boldSet ? it.bold : guessBold(it.est.strokeQ, it.est.cap, face);
-  return layoutRetext({ ...it, font: face, bold, style: { ...it.style, size } }, measure);
+  return layoutRetext(guessed({ ...it, font: face }), measure);
 }

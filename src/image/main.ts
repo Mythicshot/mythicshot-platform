@@ -57,7 +57,7 @@ import {
   type Style,
   type Typeface,
 } from "../draw/model.ts";
-import { layoutRetext, retextFrom, retextState, sameShown, shownRange, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
+import { layoutRetext, retextFrom, retextState, sameShown, typedRetext, shownRange, sizeFromShown, sizeShown, withTypeface, type Measure } from "../draw/retext.ts";
 import { FillPolicy, Fills, holesOf, isTouch, planFills, shownTouches, textJob, type FillAnswer, type FillRequest, type Plan, type View } from "./touch.ts";
 import { attemptSave } from "./save-wait.ts";
 import { serveTouch, type WorkerScope } from "./touch-worker.ts";
@@ -851,14 +851,17 @@ function openRetext(it: RetextItem, before: Snap | null): void {
   });
 }
 
-/** Replace text's text as typed so far, shown in place (one line: a line break is a space), with no undo step. */
+/**
+ * Replace text's text as typed so far, shown in place (one line: a line break is a space), with no undo step;
+ * the size and weight not set by hand follow the reading the typed text takes (typedRetext).
+ */
 function typeRetext(): void {
   const t = text;
   if (t === null || !("retext" in t)) return;
   const at = items.findIndex((i) => i.id === t.retext);
   const it = at < 0 ? null : items[at];
   if (it === null || it.kind !== "retext") return;
-  items[at] = layoutRetext({ ...it, text: $<HTMLTextAreaElement>("ie-text-in").value.replace(/\r?\n/g, " ") }, measureInk);
+  items[at] = typedRetext(it, $<HTMLTextAreaElement>("ie-text-in").value.replace(/\r?\n/g, " "), measureInk);
   drawSoon();
 }
 
@@ -877,7 +880,7 @@ function cancelText(): void {
         draw();
         return say(TOUCH_WORDS.cancelled);
       }
-      items[at] = layoutRetext({ ...it, text: t.orig }, measureInk);
+      items[at] = typedRetext(it, t.orig, measureInk);
     }
   }
   draw();
@@ -905,7 +908,7 @@ function commitText(): void {
       // Placed over a fill that failed: nothing was erased, and it says so, never "Text replaced". Read before
       // the step and the drawing, which try the fill again (a retry that works then says its own line).
       const failedFill = fills.state(it.id) === "failed";
-      items[at] = layoutRetext({ ...it, text: v }, measureInk);
+      items[at] = typedRetext(it, v, measureInk);
       record(t.before);
       sel = it.id;
       draw();
@@ -914,20 +917,20 @@ function commitText(): void {
     }
     // Edited again: a new text is one undo step; nothing typed, or the same, keeps it as it was.
     if (v === "") {
-      items[at] = layoutRetext({ ...it, text: t.orig }, measureInk);
+      items[at] = typedRetext(it, t.orig, measureInk);
       draw();
       pic().focus({ preventScroll: true });
       return say(TOUCH_WORDS.nothingTyped);
     }
     if (v !== t.orig) {
-      items[at] = layoutRetext({ ...it, text: t.orig }, measureInk);
+      items[at] = typedRetext(it, t.orig, measureInk);
       record();
-      items[at] = layoutRetext({ ...it, text: v }, measureInk);
+      items[at] = typedRetext(it, v, measureInk);
       draw();
       pic().focus({ preventScroll: true });
       return say(TOUCH_WORDS.changed);
     }
-    items[at] = layoutRetext({ ...it, text: t.orig }, measureInk);
+    items[at] = typedRetext(it, t.orig, measureInk);
     draw();
     pic().focus({ preventScroll: true });
     return;
