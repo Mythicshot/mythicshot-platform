@@ -543,8 +543,8 @@ describe("without the setting", () => {
       clearPriceCache();
       const { deps } = await makeDeps();
       withBilling(deps, billing);
-      // The page carries the price each plan shows (the checkout names it): without those attributes it is the page of 0.1.80.
-      const served = (await send(deps, "GET", "/billing/subscribe")).text.replace(/ data-plan="monthly"| data-price="price_[A-Za-z0-9_]+"/g, "");
+      // The page carries the price each plan shows (the checkout names it) and (p5) the box's loading line: without those it is the page of 0.1.80.
+      const served = (await send(deps, "GET", "/billing/subscribe")).text.replace(/ data-plan="monthly"| data-price="price_[A-Za-z0-9_]+"/g, "").replace('  <p class="checkout-loading" id="checkout-loading" role="status" aria-live="polite" hidden></p>\n', "");
       expect(await sha(withoutSettingsTab(withoutSourceLine(served)))).toBe(page);
       // One script for every page now, replacing the variants of before (pinned here by their hashes of 0.1.80).
       expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_JS);

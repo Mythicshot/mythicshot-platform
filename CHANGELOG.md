@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.125 (2026-12-14)
+
+- Subscribe page: the payment box says "Loading the payment form…" from the moment a plan is chosen until Stripe's form is in place, so it never looks empty.
+- Asking for a checkout makes fewer calls to Stripe when the earlier one has expired or was already paid, and one database read fewer every time. Changing from one plan to another still closes the first checkout before the next is made.
+- A payment form that fails to start now shows the page's error sentence instead of waiting.
+
 ## 0.1.124 (2026-12-14)
 
 - Image editor on the web: a new Erase tool (X) in a "Touch up" group. Drag a box over something and it is filled from its surroundings; nothing of what was erased is kept in the saved picture, also where an Obfuscate box, another drawing or a crop overlaps it. A saved picture that was touched up carries an invisible note saying so.

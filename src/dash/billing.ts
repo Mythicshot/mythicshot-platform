@@ -1140,7 +1140,8 @@ function subscribeMain(offer: Offer | null, changed: boolean): string {
 ${notice}  <p class="sub" id="subscribe-summary">${summary}</p>
   <p class="hint" id="subscribe-seller">${SUBSCRIBE_WORDS.seller}</p>
   <p class="message" id="subscribe-message" role="status" aria-live="polite" hidden></p>
-${choice}  <div class="checkout" id="checkout"${box}></div>
+${choice}  <p class="checkout-loading" id="checkout-loading" role="status" aria-live="polite" hidden></p>
+  <div class="checkout" id="checkout"${box}></div>
   <p><a href="/account" id="subscribe-back">${SUBSCRIBE_WORDS.back}</a></p>
   </section>`;
 }
@@ -1173,6 +1174,14 @@ const UNKNOWN_PART = `  var PRICES_UNKNOWN = ${JSON.stringify(PRICES_UNKNOWN)};
 const SETTLE_MS = 400;
 
 /**
+ * The payment box's line from the moment a plan is chosen until Stripe's form is mounted (p5), the
+ * owner's approved words, word for word (2026-12-14). Shown at the top of the box (#checkout-loading,
+ * just above the box Stripe mounts in, which must stay empty for Stripe), never beside the failure
+ * sentence or the form.
+ */
+export const CHECKOUT_LOADING = "Loading the payment form…";
+
+/**
  * The Subscribe page's one script, for every page it serves: it works from the page itself. The plan
  * and the price are those of the checked option (by its id, never its value), or, on a page of one
  * plan, those the box carries; it asks for that plan's checkout naming the price the page showed,
@@ -1193,10 +1202,12 @@ ${UNKNOWN_PART}
   var CHANGED = ${JSON.stringify(`${SUBSCRIBE_PATH}?changed=1`)};
   var AGAIN = ${JSON.stringify(PRICES_AGAIN)};
   var TRY_AGAIN = ${JSON.stringify(TRY_AGAIN)};
+  var LOADING = ${JSON.stringify(CHECKOUT_LOADING)};
   // Refused again on the page opened again: the sentence, and a button that reloads once, on a click.
   var tried = false;
   function stuck() {
     framed(false);
+    loading(false);
     var line = $("subscribe-message");
     line.textContent = AGAIN;
     line.hidden = false;
@@ -1220,8 +1231,27 @@ ${UNKNOWN_PART}
     var box = $("checkout");
     if (box !== null) box.classList[on ? "add" : "remove"]("mounted");
   }
+  // The box's loading line (p5): shown from the moment a plan is chosen until Stripe's form is
+  // mounted, and taken away on every other outcome. What is promised: never beside the failure
+  // sentence (subscribe-message, hidden when the line shows) and never beside a mounted form.
+  // Other parts of the page stay as they were and may show with it: the notice of a page opened
+  // again for a changed price (subscribe-changed), and a Try again button stuck() left. Its words are
+  // set as the failure sentence's are (textContent, then shown), so it is announced politely.
+  function loading(on) {
+    var l = $("checkout-loading");
+    if (l === null) return;
+    if (!on) {
+      l.hidden = true;
+      return;
+    }
+    $("subscribe-message").hidden = true;
+    if (!l.hidden) return;
+    l.textContent = LOADING;
+    l.hidden = false;
+  }
   function failed(res) {
     framed(false);
+    loading(false);
     var line = $("subscribe-message");
     line.textContent = sentenceOf(res);
     line.hidden = false;
@@ -1259,7 +1289,10 @@ ${UNKNOWN_PART}
     if (keyOf(chosen()) !== key) later();
   }
   function changed() {
-    if (keyOf(chosen()) !== shown) clear();
+    if (keyOf(chosen()) !== shown) {
+      clear();
+      loading(true);
+    }
     later();
   }
   var timer = null;
@@ -1274,11 +1307,13 @@ ${UNKNOWN_PART}
     busy = true;
     clear();
     $("subscribe-message").hidden = true;
+    loading(true);
     Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price }).then(function (res) {
       var d = res.data;
       var error = d !== null && typeof d === "object" ? d.error : null;
       if (res.status === 409 && error === "already_subscribed") {
         busy = false;
+        loading(false);
         location.replace("/account");
         return;
       }
@@ -1286,6 +1321,7 @@ ${UNKNOWN_PART}
       // on the page opened again (it holds the sentence), the sentence and the button instead.
       if ((res.status === 409 && error === "prices_changed") || (res.status === 400 && error === "bad_request")) {
         busy = false;
+        loading(false);
         if ($("subscribe-changed") === null) location.replace(CHANGED);
         else stuck();
         return;
@@ -1309,9 +1345,18 @@ ${UNKNOWN_PART}
             done(key);
             return;
           }
-          checkout.mount("#checkout");
+          // A form that cannot be mounted is a failure like any other (p5): the sentence, never the line left.
+          try {
+            checkout.mount("#checkout");
+          } catch (e) {
+            try { if (typeof checkout.destroy === "function") checkout.destroy(); } catch (e2) {}
+            failed(null);
+            done(key);
+            return;
+          }
           current = checkout;
           shown = key;
+          loading(false);
           framed(true);
           done(key);
         }, function () { failed(null); done(key); });

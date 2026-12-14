@@ -3,7 +3,7 @@
 // approved wording pinned, and scripts that hold no key, no inline handler and no inline script.
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { PRICES_AGAIN, PRICES_UNKNOWN, TRY_AGAIN, RETURN_HTML, RETURN_JS, SUBSCRIBE_JS, SUBSCRIBE_WORDS, billingScript, subscribeHtml, subscribeSummary } from "../src/dash/billing.ts";
+import { CHECKOUT_LOADING, PRICES_AGAIN, PRICES_UNKNOWN, TRY_AGAIN, RETURN_HTML, RETURN_JS, SUBSCRIBE_JS, SUBSCRIBE_WORDS, billingScript, subscribeHtml, subscribeSummary } from "../src/dash/billing.ts";
 import { BILLING_PAGES, DASH_LINK_PAGES, DASH_PAGES, SUBSCRIBE_CSP, TERMS_PAGE } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
@@ -17,6 +17,8 @@ import { BILLING, withBilling } from "./fake-stripe.ts";
 /** The page and the billing script as a site whose monthly price Stripe gives as 7.00 USD serves them (the fake's price). */
 const M7 = { monthly: "$7 a month", ids: { monthly: "price_FAKE" } };
 const SUBSCRIBE_HTML = subscribeHtml(M7);
+/** The box's loading line as the page serves it (p5): empty and hidden, filled by the script. */
+const LOADING_LINE = '  <p class="checkout-loading" id="checkout-loading" role="status" aria-live="polite" hidden></p>\n';
 const BILLING_JS = billingScript(M7);
 
 const POLICY = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -121,13 +123,15 @@ describe("the billing pages", () => {
     const settingsTab = '<a href="/settings">Settings</a>';
     expect(SUBSCRIBE_HTML.split(settingsTab)).toHaveLength(2);
     // The box now carries its plan and the price shown (the checkout names them): without them the page is the one of 0.1.60.
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutAccountMenu(withoutSourceLine(SUBSCRIBE_HTML)).replace(settingsTab, "").replace(' data-plan="monthly" data-price="price_FAKE"', "")))), (b) => b.toString(16).padStart(2, "0")).join("");
+    // p5: the box's loading line (CHECKOUT_LOADING), served empty and hidden above the box: without it the page is the one of 0.1.60.
+    expect(SUBSCRIBE_HTML.split(LOADING_LINE)).toHaveLength(2);
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutAccountMenu(withoutSourceLine(SUBSCRIBE_HTML)).replace(settingsTab, "").replace(' data-plan="monthly" data-price="price_FAKE"', "").replace(LOADING_LINE, "")))), (b) => b.toString(16).padStart(2, "0")).join("");
     expect(digest).toBe("5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9");
     // Every string the script holds: ids, attributes, types, the request, the answers it acts on, the
     // frame's class and the two addresses, none of them shown, and the one sentence it may write,
-    // the page's own for a checkout refused while the prices are not known.
+    // the page's own for a checkout refused while the prices are not known; and (p5) the box's loading line, the owner's words.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', '"checkout-loading"', JSON.stringify(CHECKOUT_LOADING), JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });

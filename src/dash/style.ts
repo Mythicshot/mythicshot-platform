@@ -521,6 +521,8 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .pc-sched { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); font-size: 14px; }
 .pc-note { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--caution-border); border-radius: var(--radius-md); background: var(--caution-tint); color: var(--caution-text); font-size: 14px; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
+/* The box's loading line (p5): at the top of the box, at the width of Stripe's form, until the form is mounted. Plain text, nothing moves. */
+.checkout-loading { width: 100%; max-width: 480px; margin: 16px auto 0; color: var(--text-muted); font-size: 14px; line-height: 20px; text-align: center; }
 /* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
 .checkout.mounted { width: 100%; max-width: 480px; margin-block: 16px; margin-inline: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 /* The Subscribe page's choice of plan (0.1.76), above the box, only on a site that sells the yearly price: two options side by side at the width of Stripe's form, one above the other on a phone. The chosen one is drawn as the Sharing box's chosen option. */
