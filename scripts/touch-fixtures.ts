@@ -5,7 +5,7 @@
 // changes on purpose; test/node-touch-fixtures.test.ts fails while the checked-in files differ
 // from a fresh generation. Writes only the files it generates and removes none.
 //
-// node scripts/touch-fixtures.ts capture --browser <name> --sans "<family>" --serif "<family>" --mono "<family>":
+// node scripts/touch-fixtures.ts capture --browser <name> --sans "<family>" --serif "<family>" --mono "<family>" [--out <folder>]:
 // renders short words and numbers with a headless browser (scripts/headless.ts, no window) in
 // three installed typefaces at several sizes and weights, and writes the crops and their truth to
 // test/fixtures/touch/real/ (labelled sans-a, serif-a, mono-a). The browser (a name
@@ -17,24 +17,33 @@ import { fileURLToPath } from "node:url";
 import { buildFixtures, FIXTURE_DIR, REAL_DIR, type RealCrop } from "../test/touch-pictures.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const real = (p: string) => join(ROOT, FIXTURE_DIR, REAL_DIR, p);
+/** Where captured crops are written and read: test/fixtures/touch/real/, or capture's --out folder. */
+let realDir = join(ROOT, FIXTURE_DIR, REAL_DIR);
+const real = (p: string) => join(realDir, p);
 
 const LABELS = { sans: "sans-a", serif: "serif-a", mono: "mono-a" } as const;
 const TYPEFACE = { sans: "interface", serif: "serif", mono: "mono" } as const;
 const SIZES = [11, 14, 18, 24];
 const WEIGHTS = [400, 600, 700];
 const DARK_ON_LIGHT = { fg: "#1a202c", bg: "#ffffff" }, LIGHT_ON_DARK = { fg: "#f5efe0", bg: "#1f2433" };
+// Lowercase words with no letter above the x-height are captured at 400 and 700 only (two of the faces have no 600).
 const TEXTS = [
-  { key: "word-dark", text: "Total", ...DARK_ON_LIGHT },
-  { key: "word-light", text: "Total", ...LIGHT_ON_DARK },
-  { key: "number-dark", text: "$240", ...DARK_ON_LIGHT },
-  { key: "number-light", text: "$240", ...LIGHT_ON_DARK },
+  { key: "word-dark", text: "Total", ...DARK_ON_LIGHT, weights: WEIGHTS },
+  { key: "word-light", text: "Total", ...LIGHT_ON_DARK, weights: WEIGHTS },
+  { key: "number-dark", text: "$240", ...DARK_ON_LIGHT, weights: WEIGHTS },
+  { key: "number-light", text: "$240", ...LIGHT_ON_DARK, weights: WEIGHTS },
+  { key: "menu-dark", text: "menu", ...DARK_ON_LIGHT, weights: [400, 700] },
+  { key: "menu-light", text: "menu", ...LIGHT_ON_DARK, weights: [400, 700] },
+  { key: "save-dark", text: "save", ...DARK_ON_LIGHT, weights: [400, 700] },
+  { key: "name-light", text: "name", ...LIGHT_ON_DARK, weights: [400, 700] },
 ];
 
-async function capture(browser: string, families: Record<keyof typeof LABELS, string>): Promise<void> {
+async function capture(browser: string, families: Record<keyof typeof LABELS, string>, out: string | null): Promise<void> {
+  if (out) realDir = out;
   const { launch } = await import("./headless.ts");
   const specs: { name: string; label: string; typeface: RealCrop["typeface"]; family: string; weight: number; size: number; text: string; fg: string; bg: string }[] = [];
   for (const face of Object.keys(LABELS) as (keyof typeof LABELS)[]) for (const weight of WEIGHTS) for (const size of SIZES) for (const t of TEXTS) {
+    if (!t.weights.includes(weight)) continue;
     specs.push({ name: `${LABELS[face]}-${weight}-${size}-${t.key}`, label: LABELS[face], typeface: TYPEFACE[face], family: families[face], weight, size, text: t.text, fg: t.fg, bg: t.bg });
   }
   const page = await launch(browser as Parameters<typeof launch>[0]);
@@ -110,5 +119,6 @@ if (process.argv[2] === "capture") {
     if (!v) throw new Error(`capture needs --${k} <value>`);
     return v;
   };
-  await capture(arg("browser"), { sans: arg("sans"), serif: arg("serif"), mono: arg("mono") });
+  const o = process.argv.indexOf("--out");
+  await capture(arg("browser"), { sans: arg("sans"), serif: arg("serif"), mono: arg("mono") }, o > 0 ? process.argv[o + 1] : null);
 } else regenerate();

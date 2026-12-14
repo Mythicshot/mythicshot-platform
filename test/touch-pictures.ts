@@ -9,6 +9,10 @@ import { analyseText, type TextAnalysis, type Typeface } from "../src/touch/text
 import {
   BASE_SHARE,
   CAP_RATIO,
+  FRAME_FILL_DEN,
+  FRAME_FILL_NUM,
+  SHAPE_DEN,
+  SHAPE_NUM,
   LINE_SHARE_DEN,
   LINE_SHARE_NUM,
   PERP_DEN,
@@ -107,6 +111,21 @@ export class Mask4 {
         if ((2 * bx - 2 * ax) * (py - 2 * ay) - (2 * by - 2 * ay) * (px - 2 * ax) < 0) inside = false;
       }
       if (inside) this.bits[y * W4 + x] = 1;
+    }
+    return this;
+  }
+  /** A border t4 thick around a rectangle with corners rounded to radius r4 (all in quarter pixels), tested at sub-pixel centres. */
+  roundBorder(x4: number, y4: number, w4: number, h4: number, r4: number, t4: number): this {
+    const W4 = this.width * 4, H4 = this.height * 4;
+    // Inside a rounded rectangle, in half quarter-pixels (sub-pixel centres are odd).
+    const inside = (px: number, py: number, x: number, y: number, w: number, h: number, r: number) => {
+      if (px < 2 * x || px >= 2 * (x + w) || py < 2 * y || py >= 2 * (y + h)) return false;
+      const cx = Math.min(Math.max(px, 2 * (x + r)), 2 * (x + w - r)), cy = Math.min(Math.max(py, 2 * (y + r)), 2 * (y + h - r));
+      return (px - cx) ** 2 + (py - cy) ** 2 <= 4 * r * r;
+    };
+    for (let y = 0; y < H4; y++) for (let x = 0; x < W4; x++) {
+      const px = 2 * x + 1, py = 2 * y + 1;
+      if (inside(px, py, x4, y4, w4, h4, r4) && !inside(px, py, x4 + t4, y4 + t4, w4 - 2 * t4, h4 - 2 * t4, Math.max(0, r4 - t4))) this.bits[y * W4 + x] = 1;
     }
     return this;
   }
@@ -486,6 +505,46 @@ export function textCases(): TextCase[] {
   word("fringe-light", "light regular text on a dark bar with colour-fringed edges, 18 px interface", "interface", DB, L, "TOILE", 54, 6, false, 0, 4, undefined, 2);
   word("fringe-bold", "dark bold text on white with colour-fringed edges, 20 px interface", "interface", W, D, "VAX0", 60, 11, true, 0, 4, undefined, 2);
 
+  // Text inside a border (a button, an input) in the box: the border is not text.
+  const LIGHT_BORDER: RGBA = [203, 213, 225, 255];
+  const framed = (name: string, what: string, bold: boolean, draw: (m: Mask4, fx0: number, fy0: number, fx1: number, fy1: number) => void, border: RGBA = D, extra?: (m: Mask4, right4: number) => void) => {
+    const left4 = 20 * 4 + 1, base4 = 26 * 4, cap4 = 48, s4 = bold ? 10 : 5;
+    const right4 = glyphs(new Mask4(1, 1), "HELLO", left4, base4, cap4, s4);
+    const fx0 = 15, fy0 = 9, fx1 = Math.ceil(right4 / 4) + 5, fy1 = 30;
+    const width = fx1 + 12, p = blank(width, 40, W), text = new Mask4(width, 40), frame = new Mask4(width, 40);
+    glyphs(text, "HELLO", left4, base4, cap4, s4);
+    extra?.(text, right4);
+    draw(frame, fx0, fy0, fx1, fy1);
+    frame.paintOn(p, border);
+    text.paintOn(p, D);
+    const truth: TextTruth = {
+      capHeight: cap4 / 4, size: cap4 / 4 / (CAP_RATIO.interface / 1000), stroke: s4 / 4, bold, left: left4 / 4, right: right4 / 4, top: (base4 - cap4) / 4, baseline: base4 / 4,
+      background: [255, 255, 255], textColour: [D[0], D[1], D[2]],
+    };
+    out.push({ name, what, picture: p, box: { x: 11, y: 5, w: fx1 + 4 - 11, h: 30 }, typeface: "interface", truth });
+  };
+  const sides = (top: boolean, bottom: boolean, left: boolean, right: boolean) => (m: Mask4, x0: number, y0: number, x1: number, y1: number) => {
+    if (top) m.rect(x0 * 4, y0 * 4, (x1 - x0 + 1) * 4, 4);
+    if (bottom) m.rect(x0 * 4, y1 * 4, (x1 - x0 + 1) * 4, 4);
+    if (left) m.rect(x0 * 4, y0 * 4, 4, (y1 - y0 + 1) * 4);
+    if (right) m.rect(x1 * 4, y0 * 4, 4, (y1 - y0 + 1) * 4);
+  };
+  const rounded = (m: Mask4, x0: number, y0: number, x1: number, y1: number) => m.roundBorder(x0 * 4, y0 * 4, (x1 - x0 + 1) * 4, (y1 - y0 + 1) * 4, 16, 4);
+  for (const bold of [false, true]) {
+    const wt = bold ? "bold" : "regular";
+    framed(`frame-dark-${wt}`, `${wt} 16 px text in a button with a dark 1 px border inside the box`, bold, sides(true, true, true, true));
+    framed(`frame-light-${wt}`, `${wt} 16 px text in an input with a light grey 1 px border`, bold, sides(true, true, true, true), LIGHT_BORDER);
+    framed(`frame-left-${wt}`, `${wt} 16 px text with a dark border on its left side only`, bold, sides(false, false, true, false));
+    framed(`frame-top-bottom-${wt}`, `${wt} 16 px text between dark top and bottom borders`, bold, sides(true, true, false, false));
+    framed(`frame-rounded-${wt}`, `${wt} 16 px text in a button with a rounded dark border (corners inside the box)`, bold, rounded);
+  }
+  // A text caret after the word, and a dark vertical rule near the box's left edge.
+  framed("caret-after", "a text caret (1 px, from above the letters to below the baseline) after the word", false, () => {}, D, (m, r4) => { m.rect(Math.ceil(r4 / 4) * 4 + 8, 12 * 4, 4, 17 * 4); });
+  framed("rule-left", "a dark vertical rule one pixel inside the box's left edge, the box's full height (a table column's side)", false, (m) => { m.rect(12 * 4, 5 * 4, 4, 30 * 4); });
+  // A strikethrough across the middle of the word.
+  framed("strike-regular", "regular 16 px text with a 1 px strikethrough", false, () => {}, D, (m, r4) => { m.rect(20 * 4 + 1, 20 * 4, r4 - (20 * 4 + 1), 4); });
+  framed("strike-bold", "bold 16 px text with a 2 px strikethrough", true, () => {}, D, (m, r4) => { m.rect(20 * 4 + 1, 19 * 4, r4 - (20 * 4 + 1), 8); });
+
   const flat = blank(60, 30, [245, 247, 250, 255]);
   out.push({ name: "none-flat", what: "a flat area: no text", picture: flat, box: { x: 10, y: 8, w: 30, h: 14 }, typeface: "interface", truth: null });
   const faint = blank(80, 34, [200, 200, 200, 255]), fm = new Mask4(80, 34);
@@ -512,11 +571,20 @@ export function textCases(): TextCase[] {
   refuse("none-text-on-gradient", "white regular 16 px text on a gradient: refused, not guessed", tg, { x: 8, y: 8, w: 70, h: 20 }, "busy");
   const sq = blank(40, 40, WHITE);
   rect(sq, 12, 12, 16, 16, INK);
-  refuse("none-square-tight", "a solid 16 px square icon in a tight box: mostly ink, not text", sq, { x: 9, y: 9, w: 22, h: 22 }, "not-text");
+  refuse("none-square-tight", "a solid 16 px square icon in a tight box: mostly ink, not text", sq, { x: 11, y: 11, w: 18, h: 18 }, "not-text");
   refuse("none-square-loose", "the same square in a loose box: its stroke is too thick for its height, a shape", copyPic(sq), { x: 6, y: 6, w: 28, h: 28 }, "shape");
   const two = blank(110, 60, WHITE);
   { const m = new Mask4(110, 60); glyphs(m, "HELLO", 49, 24 * 4, 48, 5); glyphs(m, "TOILE", 49, 44 * 4, 48, 5); m.paintOn(two, INK); }
   refuse("none-two-lines", "two lines of 16 px text", two, { x: 8, y: 8, w: 70, h: 40 }, "lines");
+  {
+    // A border the letters touch: it cannot be told apart from them.
+    const p = blank(92, 40, WHITE), m = new Mask4(92, 40), f = new Mask4(92, 40);
+    const r4 = glyphs(m, "HELLO", 20 * 4 + 1, 26 * 4, 48, 5);
+    f.rect(15 * 4, 14 * 4, (Math.ceil(r4 / 4) + 6 - 15) * 4, 4).rect(15 * 4, 14 * 4, 4, 17 * 4).rect(15 * 4, 30 * 4, (Math.ceil(r4 / 4) + 6 - 15) * 4, 4).rect((Math.ceil(r4 / 4) + 5) * 4, 14 * 4, 4, 17 * 4);
+    f.paintOn(p, INK);
+    m.paintOn(p, INK);
+    refuse("none-frame-touching", "a dark border whose top side touches the letters' tops: refused, frame", p, { x: 11, y: 10, w: Math.ceil(r4 / 4) + 10 - 11, h: 25 }, "frame");
+  }
 
   // --- Box reading: rounding half up as floor(edge + 0.5) in doubles, clipping ---------------------
   const dr = out[0];
@@ -547,6 +615,32 @@ export function textCases(): TextCase[] {
     crispE(q, 12, 10, 7, INK);
     crispE(q, 12, 26, 7, INK);
     boxCase("cut-line-below", "a line of letters and the top 3 rows of the next line, cut by the box: the cut rows are left out", q, { x: 8, y: 6, w: 82, h: 23 }, { reason: "ok", "ink.baseline": 22, capHeight: 12 });
+    // Above the line: the previous line's descenders cut by the box (3 rows, 9 rows above), a rule
+    // (a table cell's top border, 5 rows above), and an accent 1 px above its letter (kept).
+    const above = (draw: (p: Pic) => void) => { const p = blank(96, 40, WHITE); crispE(p, 12, 16, 7, INK); draw(p); return p; };
+    const BOX_LOW: Box = { x: 8, y: 4, w: 82, h: 28 };
+    boxCase("cut-line-above", "the bottom 3 rows of the previous line's descenders above the letters, cut by the box: left out", above((p) => { for (const x of [14, 36, 58]) rect(p, x, 4, 2, 3, INK); }), BOX_LOW, { reason: "ok", "ink.top": 16, capHeight: 12 });
+    boxCase("rule-above", "a dark 1 px rule across the box 5 rows above the letters (a table cell's border): left out", above((p) => rect(p, 8, 10, 82, 1, INK)), BOX_LOW, { reason: "ok", "ink.top": 16, capHeight: 12, "ink.left": 12 });
+    boxCase("accent-above", "an accent 2 x 2 px one blank row above the first letter: kept, it is the top", above((p) => rect(p, 14, 13, 2, 2, INK)), BOX_LOW, { reason: "ok", "ink.top": 13 });
+    // A status dot beside grey text: the colour is the text's, not channels mixed from both.
+    for (const [nm, dot] of [["red", [239, 68, 68, 255]], ["green", [34, 197, 94, 255]]] as const) {
+      const p = blank(96, 40, WHITE);
+      crispE(p, 12, 10, 6, grey(100));
+      rect(p, 78, 14, 4, 4, dot);
+      boxCase(`dot-${nm}`, `grey text with a ${nm} 4 x 4 px status dot beside it: the text colour is the grey`, p, { x: 8, y: 6, w: 82, h: 24 }, { reason: "ok", textColour: [100, 100, 100] });
+    }
+  }
+  // Refused or altered by design (SPEC section 9), crisp marks at 16 px.
+  {
+    const mark = (name: string, what: string, draw: (p: Pic) => void, expect: Record<string, unknown>) => { const p = blank(60, 40, WHITE); draw(p); boxCase(name, what, p, { x: 6, y: 6, w: 48, h: 28 }, expect); };
+    mark("design-colon", "a lone colon: its lower dot is a thin last block under a gap, left out; the upper dot alone is a shape", (p) => { rect(p, 20, 14, 2, 2, INK); rect(p, 20, 22, 2, 2, INK); }, { reason: "shape" });
+    mark("design-semicolon", "a lone semicolon: two blocks of like height, two lines", (p) => { rect(p, 20, 14, 2, 2, INK); rect(p, 20, 22, 2, 4, INK); }, { reason: "lines" });
+    mark("design-equals", "a lone equals sign: two bars, two lines", (p) => { rect(p, 16, 16, 10, 2, INK); rect(p, 16, 21, 10, 2, INK); }, { reason: "lines" });
+    mark("design-dash", "a lone dash: a shape", (p) => rect(p, 16, 20, 8, 2, INK), { reason: "shape" });
+    mark("design-blank", "a lone fill-in line (\"___\"): a shape", (p) => rect(p, 12, 26, 30, 1, INK), { reason: "shape" });
+    mark("design-label-blank", "a label and a fill-in line on its baseline: the line is a wide row, read as part of the text", (p) => { crispE(p, 10, 14, 2, INK); rect(p, 33, 25, 16, 1, INK); }, { reason: "ok", "ink.baseline": 26 });
+    mark("design-ring", "an outline ring icon: found, as if it were a letter O", (p) => { const m = new Mask4(60, 40); m.ellipseRing(26 * 4, 20 * 4, 7 * 4, 7 * 4, 6); m.paintOn(p, INK); }, { reason: "ok" });
+    mark("design-square-outline", "a square outline icon (a checkbox): a hollow frame with nothing inside, refused as a frame", (p) => { rect(p, 20, 13, 14, 1, INK); rect(p, 20, 26, 14, 1, INK); rect(p, 20, 13, 1, 14, INK); rect(p, 33, 13, 1, 14, INK); }, { reason: "frame" });
   }
   // The size cap, generated pictures (no input file).
   const flatBig: Generated = { rgba: [240, 240, 240, 255] };
@@ -594,19 +688,22 @@ export function textEdgeCases(): TextCase[] {
     for (const [x, y] of ringPixels().slice(0, farMax + (inside ? 0 : 1))) setPx(p, x, y, grey(100));
     return p;
   }, { reason: "ok" }, { reason: "busy" });
-  // BG_SHARE: a 10 x 10 block in a 20 x 10 box is exactly half the box; one pixel more is mostly ink.
-  pair("bg-share", "a block covering exactly half the box (BG_SHARE 1/2)", (inside) => {
+  // BG_SHARE: a 12 x 10 block in a 20 x 10 box leaves exactly 2/5 of the box background; one pixel more leaves less.
+  pair("bg-share", "a block leaving exactly 2/5 of the box background (BG_SHARE 2/5)", (inside) => {
     const p = blank(30, 20, WHITE);
-    rect(p, 5, 5, 10, 10, INK);
-    if (!inside) setPx(p, 15, 5, INK);
+    rect(p, 5, 5, 12, 10, INK);
+    if (!inside) setPx(p, 17, 5, INK);
     return p;
   }, { reason: "shape" }, { reason: "not-text" }, { x: 5, y: 5, w: 20, h: 10 });
-  // SHAPE: one upright bar 20 px tall, 8 px wide (stroke 0.371 of its height) and 9 px (0.410).
-  pair("shape", "an upright bar 20 px tall, 8 px wide, then 9 px (SHAPE 2/5 of the cap height)", (inside) => {
-    const p = blank(40, 40, WHITE);
-    rect(p, 16, 10, inside ? 8 : 9, 20, INK);
+  // SHAPE: a black bar with a grey column beside it whose stroke is exactly 11/20 of its height (found), then one grey level darker (a shape).
+  const sh = shapeEdge();
+  pair("shape", `a black bar ${sh.s} px wide and ${sh.h} px tall between columns of grey ${sh.a} and ${sh.b}: stroke exactly SHAPE 11/20 of the height; then grey ${sh.b - 1} on the right`, (inside) => {
+    const p = blank(40, sh.h + 16, WHITE);
+    rect(p, 12, 8, sh.s, sh.h, grey(0));
+    rect(p, 11, 8, 1, sh.h, grey(sh.a));
+    rect(p, 12 + sh.s, 8, 1, sh.h, grey(inside ? sh.b : sh.b - 1));
     return p;
-  }, { reason: "ok", capHeight: 20 }, { reason: "shape" }, { x: 8, y: 6, w: 24, h: 28 });
+  }, { reason: "ok", capHeight: sh.h }, { reason: "shape" }, { x: 2, y: 4, w: 34, h: sh.h + 8 });
   // CONTRAST_SHARE: 3 dark pixels spanning a 10 x 15 bounding box (3 x 50 = 150) count; spanning 11 x 15 they do not.
   pair("contrast-share", "three dark pixels whose bounding box is 150 pixels (CONTRAST_SHARE 50), then 165", (inside) => {
     const p = blank(20, 24, WHITE);
@@ -663,21 +760,110 @@ export function textEdgeCases(): TextCase[] {
     rect(p, 12, 23, 20, lineIn - (inside ? 0 : 1), INK);
     return p;
   }, { reason: "lines" }, { reason: "ok", "ink.baseline": 23 + lineIn - 1 });
-  // UNDERLINE_THIN: a last block at most a quarter of the ink's height (rows 10 to its last) is left out.
-  let thick = 1;
-  while ((thick + 1) * UNDERLINE_THIN <= 13 + thick + 1) thick++;
-  pair("underline-thin", `a full-width underline ${thick} rows thick (UNDERLINE_THIN: a quarter of the ink's height): left out; then ${thick + 1}: counted`, (inside) => {
+  // UNDERLINE_THIN: under a 3-row gap, a 5-row underline is exactly a quarter of the ink's height (rows 10 to 29: 20): left out; 6 rows is a second line.
+  const thick = (12 + 3) / (UNDERLINE_THIN - 1);
+  pair("underline-thin", `a full-width underline ${thick} rows thick under 3 blank rows: exactly UNDERLINE_THIN (a quarter of the ink's height), left out; then ${thick + 1}`, (inside) => {
     const p = word();
-    rect(p, 12, 23, inkWidth, thick + (inside ? 0 : 1), INK);
+    rect(p, 12, 25, inkWidth, thick + (inside ? 0 : 1), INK);
     return p;
-  }, { reason: "ok", "ink.baseline": 22, "ink.bottom": 22, capHeight: 12 }, { reason: "ok", "ink.baseline": 23 + thick + 1, capHeight: 13 + thick + 1 });
+  }, { reason: "ok", "ink.baseline": 22, "ink.bottom": 22, capHeight: 12 }, { reason: "lines" }, { x: 8, y: 6, w: 82, h: 26 });
   // The blank row above an underline: one touching the letters is not told apart from them.
   pair("underline-gap", "a full-width underline under a blank row, then touching the letters (no blank row: counted as ink)", (inside) => {
     const p = word();
     rect(p, 12, inside ? 23 : 22, inkWidth, 1, INK);
     return p;
   }, { reason: "ok", "ink.baseline": 22, capHeight: 12 }, { reason: "ok", "ink.baseline": 23, capHeight: 13 });
+
+  // FRAME_SPAN: a 1 px rule left of the letters reaching below them is left out once it spans 90 % of the ink's height (22 of 24 rows, a rule on the right setting it); 21 rows does not span.
+  pair("frame-span", "a 1 px rule left of the letters, 22 of the ink's 24 rows tall (FRAME_SPAN 9/10), then 21", (inside) => {
+    const p = word();
+    rect(p, 88, 6, 1, 24, INK);
+    rect(p, 10, inside ? 8 : 9, 1, inside ? 22 : 21, INK);
+    return p;
+  }, { "ink.left": 12, "ink.right": 86 }, { "ink.left": 10 });
+  // FRAME_REACH: a rule above 4 letters (41 px wide) is a frame side when 4/3 as long (55 px) and past both ends; 54 px is not.
+  pair("frame-reach", "a 1 px rule 3 rows above four letters 41 px wide, 55 px long (FRAME_REACH 4/3), then 54", (inside) => {
+    const p = blank(80, 32, WHITE);
+    crispE(p, 20, 12, 4, INK);
+    rect(p, 13, 8, inside ? 55 : 54, 1, INK);
+    return p;
+  }, { "ink.top": 12 }, { "ink.top": 8 }, { x: 10, y: 5, w: 61, h: 23 });
+  // RULE_THIN: a bar at the right end, 24 rows tall, reaching below the letters, is a rule while at most a quarter as wide (6 px); 7 px is not.
+  pair("rule-thin", "a bar after the letters 24 px tall and 6 px wide (RULE_THIN: a quarter of its height), then 7 px", (inside) => {
+    const p = blank(108, 40, WHITE);
+    crispE(p, 12, 10, 7, INK);
+    rect(p, 92, 6, inside ? 6 : 7, 24, INK);
+    return p;
+  }, { "ink.right": 86 }, { "ink.right": 99 }, { x: 8, y: 6, w: 94, h: 24 });
+  // FRAME_FILL: a border the letters touch is refused while at most half its bounding box is ink; one pixel more is not hollow.
+  const [fillIn, fillOut] = fillPair();
+  pair("frame-fill", "a border touching five letters, with a bar from its right side: ink exactly half its bounding box (FRAME_FILL 1/2), refused; then one pixel more", (inside) => (inside ? fillIn : fillOut), { reason: "frame" }, { reason: "ok" }, { x: 8, y: 6, w: 82, h: 20 });
+  // WIDE: a strikethrough across 1 px bars is a wide row (excluded from the fullest row) from 90 % of the ink's width: 50 of 55 pixels on its row (49 px of strike and the seventh bar); at 49 it sets the baseline.
+  pair("wide", "a strikethrough row of 50 of the ink's 55 columns over seven 1 px bars (WIDE 9/10), then 49", (inside) => {
+    const p = blank(96, 40, WHITE);
+    for (let j = 0; j < 7; j++) rect(p, 12 + 9 * j, 10, 1, 12, INK);
+    rect(p, 12, 16, inside ? 49 : 48, 1, INK);
+    return p;
+  }, { "ink.baseline": 22 }, { "ink.baseline": 17 });
+  // FIRST_THIN and FIRST_GAP: a bar above the letters (12 rows, from row 16) is left out when at most 3 rows tall and more than 3 rows above them.
+  const lowWord = (draw: (p: Pic) => void) => { const p = blank(96, 40, WHITE); crispE(p, 12, 16, 7, INK); draw(p); return p; };
+  const LOW_BOX: Box = { x: 8, y: 4, w: 82, h: 28 };
+  pair("first-thin", "a 20 px bar 3 rows tall, 4 blank rows above the 12-row letters (FIRST_THIN: a quarter), left out; then 4 rows tall", (inside) => lowWord((p) => rect(p, 12, inside ? 9 : 8, 20, inside ? 3 : 4, INK)), { "ink.top": 16 }, { "ink.top": 8 }, LOW_BOX);
+  pair("first-gap", "a 20 px bar 1 row tall with exactly 3 blank rows under it (FIRST_GAP: more than a quarter of 12 needed), kept; then 4 blank rows, left out", (inside) => lowWord((p) => rect(p, 12, inside ? 12 : 11, 20, 1, INK)), { "ink.top": 12 }, { "ink.top": 16 }, LOW_BOX);
+  // TALL: short bars starting 3 rows under the top of an 18-row bar are not well below it ((3 x 5 = 15) = 15 rows under them); 4 rows under, they are.
+  const bars = (tallN: number, shortN: number, shortTop: number) => {
+    const p = blank(60, 40, WHITE);
+    for (let j = 0; j < tallN; j++) rect(p, 14 + 6 * j, 10, 2, 18, INK);
+    for (let j = 0; j < shortN; j++) rect(p, 14 + 6 * (tallN + j), shortTop, 2, 28 - shortTop, INK);
+    return p;
+  };
+  pair("tall-rise", "three short bars starting 3 rows under a tall bar's top (TALL 1/5 of the 15 rows under them: equal, not well below), then 4 rows", (inside) => bars(1, 3, inside ? 13 : 14), { tall: false }, { tall: true }, { x: 8, y: 6, w: 44, h: 25 });
+  pair("tall-columns", "two short bars well below the top beside three tall bars: 4 of 10 columns, exactly TALL_COLUMNS 2/5; then beside four", (inside) => bars(inside ? 3 : 4, 2, 20), { tall: true }, { tall: false }, { x: 8, y: 6, w: 44, h: 25 });
+  // COLOUR_NEAR: grey 100 letters and a (239, 84, 84) dot read (100, 84, 84) channel by channel, 16 from the grey in green and blue: kept. With (239, 83, 83), 17: the grey letters' colour.
+  pair("colour-near", "grey letters and a dot whose channels give a colour exactly COLOUR_NEAR (16) from the letters' grey, kept; then 17, replaced by the grey", (inside) => {
+    const p = blank(96, 40, WHITE);
+    crispE(p, 12, 10, 6, grey(100));
+    rect(p, 78, 14, 3, 3, inside ? [239, 84, 84, 255] : [239, 83, 83, 255]);
+    return p;
+  }, { textColour: [100, 84, 84] }, { textColour: [100, 100, 100] });
   return out;
+}
+
+/**
+ * The SHAPE pair's bar: width s and height h (a multiple of 5), a column of grey a on its left and
+ * of grey b on its right (both inked, not in the mask), so that the stroke is exactly 11/20 of h
+ * (black on white; SPEC.md 8.9 and 8.17), found by a search in a fixed order. One grey column
+ * alone cannot hit the ratio exactly.
+ */
+export function shapeEdge(): { s: number; h: number; a: number; b: number } {
+  const C = 4096, cov = (g: number) => Math.floor((C * (65025 - g * g)) / 65025);
+  const isq = (v: number) => { let r = Math.floor(Math.sqrt(v)); while (r * r > v) r--; while ((r + 1) * (r + 1) <= v) r++; return r; };
+  for (let h = 10; h <= 40; h += 5) for (let s = 4; s < h; s++) for (let a = 235; a >= 129; a--) for (let b = a; b >= 129; b--) {
+    const H = s * C + cov(a) + cov(b), V = h * C, t = Math.floor((H * V) / isq(H * H + V * V));
+    if (t * SHAPE_DEN === h * C * SHAPE_NUM) return { s, h, a, b };
+  }
+  throw new Error("no exact SHAPE case");
+}
+
+/** The FRAME_FILL pair: a border (x 10-87, rows 9-22) touching five letters, with a bar along row 18 from its right side grown until the ink is exactly half the bounding box, then one pixel more. */
+export function fillPair(): [Pic, Pic] {
+  const base = blank(96, 40, WHITE);
+  crispE(base, 12, 10, 5, INK);
+  rect(base, 10, 9, 78, 1, INK); rect(base, 10, 22, 78, 1, INK); rect(base, 10, 9, 1, 14, INK); rect(base, 87, 9, 1, 14, INK);
+  const isInk = (p: Pic, x: number, y: number) => p.data[(y * 96 + x) * 4] === INK[0];
+  let ink = 0;
+  for (let y = 9; y <= 22; y++) for (let x = 10; x <= 87; x++) if (isInk(base, x, y)) ink++;
+  // Bars from the border's right side along rows 18 and 19 (stems only there), one new pixel at a time.
+  const half = (78 * 14 * FRAME_FILL_NUM) / FRAME_FILL_DEN, p = copyPic(base);
+  let inside: Pic | null = null;
+  for (const y of [18, 19]) for (let x = 86; x >= 11; x--) {
+    if (isInk(p, x, y)) continue;
+    p.data.set(INK, (y * 96 + x) * 4);
+    ink++;
+    if (ink === half) inside = copyPic(p);
+    if (ink === half + 1 && inside) return [inside, p];
+  }
+  throw new Error("no exact FRAME_FILL case");
 }
 
 /**

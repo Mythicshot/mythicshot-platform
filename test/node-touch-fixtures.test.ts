@@ -42,11 +42,12 @@ describe("touch-up fixtures", () => {
     }
   });
 
-  // 3 MB since the text reading's refusals, box readings and both-sides threshold pairs were added
-  // (about 0.8 MB of small crisp pictures); the large and invalid cases are generated, not stored.
-  it("the whole set stays under 3 MB", () => {
+  // 4.5 MB since the text reading's refusals, frames, box readings and both-sides threshold pairs
+  // (small crisp pictures) and 96 lowercase real-text crops were added; the large and invalid cases
+  // are generated, not stored.
+  it("the whole set stays under 4.5 MB", () => {
     const total = onDisk().reduce((s, f) => s + statSync(join(DIR, f)).size, 0);
-    expect(total).toBeLessThan(3 * 1024 * 1024);
+    expect(total).toBeLessThan(4.5 * 1024 * 1024);
   });
 
   it("read back from the manifest and raw files alone, every case gives its expected result", () => {
@@ -65,7 +66,7 @@ describe("touch-up fixtures", () => {
     };
     const reasons = (list: { results?: { reason: string }[]; expected?: { reason: string } }[]) => new Set(list.flatMap((c) => (c.results ? c.results.map((r) => r.reason) : [c.expected!.reason])));
     expect([...reasons(m.erase)].sort()).toEqual(["invalid", "large", "no-surroundings", "ok", "outside"]);
-    expect([...reasons(m.text)].sort()).toEqual(["busy", "flat", "invalid", "large", "lines", "low-contrast", "no-surroundings", "not-text", "ok", "shape", "small"]);
+    expect([...reasons(m.text)].sort()).toEqual(["busy", "flat", "frame", "invalid", "large", "lines", "low-contrast", "no-surroundings", "not-text", "ok", "shape", "small"]);
     expect(m.erase.length).toBeGreaterThanOrEqual(40);
     for (const c of m.erase) {
       for (const r of c.results) {
@@ -80,7 +81,7 @@ describe("touch-up fixtures", () => {
       expect(a.strokeQ, c.name).toBe(c.expected.strokeQ);
       expect(a, c.name).toEqual(c.expected);
     }
-    expect(m.realText.length).toBe(144);
+    expect(m.realText.length).toBe(240);
   });
 });
 
@@ -105,31 +106,36 @@ function fringed(src: Uint8Array, c: RealCrop): Uint8Array {
 describe("text reading on real rendered text (the calibration crops)", () => {
   const { crops, bytes } = realCrops();
   const read = (c: RealCrop) => analyseText({ data: bytes.get(c.name)!, width: c.width, height: c.height }, c.box, c.typeface);
+  /** Lowercase words with no tall letter ("menu", "save", "name"): their size and weight are read by sizeIfLowercase and boldIfLowercase. */
+  const lower = (c: RealCrop) => /-(menu|save|name)-/.test(c.name);
+  const calib = crops.filter((c) => !lower(c));
 
   it("covers three typefaces, sizes 11 to 24, words and numbers, both polarities; really two weights for two of the faces", () => {
     expect(new Set(crops.map((c) => c.label))).toEqual(new Set(["sans-a", "serif-a", "mono-a"]));
     expect(new Set(crops.map((c) => c.weight))).toEqual(new Set([400, 600, 700]));
     expect(Math.min(...crops.map((c) => c.size))).toBe(11);
     expect(Math.max(...crops.map((c) => c.size))).toBe(24);
-    expect(new Set(crops.map((c) => c.name.replace(/^.*-\d+-/, "")))).toEqual(new Set(["word-dark", "word-light", "number-dark", "number-light"]));
+    expect(new Set(crops.map((c) => c.name.replace(/^.*-\d+-/, "")))).toEqual(new Set(["word-dark", "word-light", "number-dark", "number-light", "menu-dark", "menu-light", "save-dark", "name-light"]));
+    expect([calib.length, crops.length - calib.length]).toEqual([144, 96]);
     // serif-a and mono-a have no 600: the renderer drew their 600 crops with the 700 face, byte for byte (SPEC.md 8, Calibration).
     const same = (a: string, b: string) => { const x = bytes.get(a)!, y = bytes.get(b)!; return x.length === y.length && x.every((v, i) => v === y[i]); };
     for (const c of crops.filter((k) => k.weight === 600)) expect(same(c.name, c.name.replace("-600-", "-700-")), c.name).toBe(c.label !== "sans-a");
   });
-  it("colour-fringed copies of every crop (simulated subpixel anti-aliasing) are still found and their colour reads within 12 levels, near neutral", () => {
+  it("colour-fringed copies of every crop (simulated subpixel anti-aliasing) are still found (one known exception) and their colour reads within 12 levels, near neutral", () => {
     const wrong: string[] = [];
     for (const c of crops) {
       const f = fringed(bytes.get(c.name)!, c), a = analyseText({ data: f, width: c.width, height: c.height }, c.box, c.typeface);
-      if (!a.found) wrong.push(`${c.name}: ${a.reason}`);
+      if (!a.found) { wrong.push(`${c.name}: ${a.reason}`); continue; }
       for (let k = 0; k < 3; k++) if (Math.abs(a.textColour[k] - c.truth.textColour[k]) > 12) wrong.push(`${c.name}: colour ${a.textColour}`);
     }
-    expect(wrong).toEqual([]);
+    // Known (SPEC.md 8, Calibration): fringed, the smallest bold serif lowercase is thick enough for its x-height to read as a shape.
+    expect(wrong).toEqual(["serif-a-700-11-menu-dark: shape"]);
   });
-  it("every crop is found; regular reads regular and bold reads bold on every crop (semibold may read either)", () => {
+  it("every crop is found; regular reads regular and bold reads bold on every one of the 144 calibration crops (semibold may read either)", () => {
     const wrong: string[] = [];
-    for (const c of crops) {
+    for (const c of crops) expect(read(c).found, c.name).toBe(true);
+    for (const c of calib) {
       const a = read(c);
-      expect(a.found, c.name).toBe(true);
       if ((c.weight === 400 && a.bold) || (c.weight === 700 && !a.bold)) wrong.push(c.name);
     }
     expect(wrong).toEqual([]);
@@ -144,10 +150,18 @@ describe("text reading on real rendered text (the calibration crops)", () => {
   });
   it("the size is within 4 px on every crop and within 0.7 px on average per typeface", () => {
     for (const label of ["sans-a", "serif-a", "mono-a"]) {
-      const errs = crops.filter((c) => c.label === label).map((c) => Math.abs(read(c).size - c.size));
+      const errs = calib.filter((c) => c.label === label).map((c) => Math.abs(read(c).size - c.size));
       expect(Math.max(...errs), label).toBeLessThanOrEqual(4);
       expect(errs.reduce((s, e) => s + e, 0) / errs.length, label).toBeLessThanOrEqual(0.7);
     }
+  });
+  it("lowercase words with no tall letter: tall is false on all 96, sizeIfLowercase within 1 px (0.3 px on average), boldIfLowercase wrong on at most 1; \"Total\" is tall on all 72", () => {
+    const l = crops.filter(lower), errs = l.map((c) => Math.abs(read(c).sizeIfLowercase - c.size));
+    expect(l.filter((c) => read(c).tall).map((c) => c.name)).toEqual([]);
+    expect(Math.max(...errs)).toBeLessThanOrEqual(1);
+    expect(errs.reduce((s, e) => s + e, 0) / errs.length).toBeLessThanOrEqual(0.3);
+    expect(l.filter((c) => (c.weight === 400) === read(c).boldIfLowercase).length).toBeLessThanOrEqual(1);
+    expect(calib.filter((c) => /word/.test(c.name) && !read(c).tall).map((c) => c.name)).toEqual([]);
   });
   it("the colours come back within 12 levels", () => {
     for (const c of crops) {

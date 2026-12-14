@@ -255,6 +255,19 @@ describe("erase: edge cases", () => {
     longer.fill(99, c.picture.data.length);
     expect(erase({ data: longer, width: c.picture.width, height: c.picture.height }, c.box, "lines")).toEqual(erase(c.picture, c.box, "lines"));
   });
+  it("a fake byte array (its own Symbol.toStringTag) or a false own length is invalid; width and height are read once", () => {
+    const c = get("flat"), d = c.picture.data;
+    const fake = { length: d.length, [Symbol.toStringTag]: "Uint8ClampedArray" } as unknown as Record<number, number>;
+    for (let i = 0; i < d.length; i++) fake[i] = d[i];
+    expect(erase({ data: fake as unknown as Uint8Array, width: c.picture.width, height: c.picture.height }, c.box, "lines").reason).toBe("invalid");
+    const short = d.slice(0, 10);
+    Object.defineProperty(short, "length", { value: d.length });
+    expect(erase({ data: short, width: c.picture.width, height: c.picture.height }, c.box, "lines").reason).toBe("invalid");
+    let reads = 0;
+    const pic = { data: d, width: c.picture.width, get height() { reads++; return reads === 1 ? c.picture.height : c.picture.height * 50; } };
+    expect(erase(pic as Pic, c.box, "lines")).toEqual(erase(c.picture, c.box, "lines"));
+    expect(reads).toBe(1);
+  });
   it("a negative width or height spans back from x or y, and a huge negative size keeps the box's edge", () => {
     const c = get("flat"), b = c.box;
     expect(erase(c.picture, { x: b.x + b.w, y: b.y + b.h, w: -b.w, h: -b.h }, "lines")).toEqual(erase(c.picture, b, "lines"));
