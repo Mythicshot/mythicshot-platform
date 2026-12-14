@@ -96,7 +96,7 @@ describe("the checkout's calls to Stripe, per case", () => {
       await lifeOver(s);
       const r = await s.ask("yearly");
       expect(r.status, r.text).toBe(200);
-      expect(listed(s.stripe, s.from)).toEqual(BEFORE_D_LIFE_OVER);
+      expect(listed(s.stripe, s.from)).toEqual(AFTER_D_LIFE_OVER);
       expect((await s.row())!.checkout_session_id).toBe(CS(2));
       expect(openCount(s.stripe, s.a.workspaceId)).toBe(1);
     });
@@ -106,7 +106,7 @@ describe("the checkout's calls to Stripe, per case", () => {
       s.stripe.sessions.get(CS(1))!.status = "expired";
       const r = await s.ask("yearly");
       expect(r.status, r.text).toBe(200);
-      expect(listed(s.stripe, s.from)).toEqual(BEFORE_D_EARLY_SAME);
+      expect(listed(s.stripe, s.from)).toEqual(AFTER_D_EARLY_SAME);
       expect((await s.row())!.checkout_session_id).toBe(CS(2));
       expect(openCount(s.stripe, s.a.workspaceId)).toBe(1);
     });
@@ -125,10 +125,35 @@ describe("the checkout's calls to Stripe, per case", () => {
       await lifeOver(s);
       const r = await s.ask("yearly");
       expect(r.status, r.text).toBe(200);
-      expect(listed(s.stripe, s.from)).toEqual(BEFORE_D_STILL_OPEN);
+      expect(listed(s.stripe, s.from)).toEqual(AFTER_D_STILL_OPEN);
       expect(s.stripe.sessions.get(CS(1))!.status).toBe("expired");
       expect(openCount(s.stripe, s.a.workspaceId)).toBe(1);
     });
+  });
+
+  it("with its life over, no definite answer from Stripe makes no new checkout: 502, the stored one kept", async () => {
+    for (const how of ["read fails, expired at Stripe", "read fails, open at Stripe", "read open, expire fails", "Stripe down"] as const) {
+      const s = await withStored();
+      await lifeOver(s);
+      const path = `/v1/checkout/sessions/${CS(1)}`;
+      if (how === "read fails, expired at Stripe") {
+        s.stripe.sessions.get(CS(1))!.status = "expired";
+        s.stripe.failing.add(path);
+      }
+      if (how === "read fails, open at Stripe") s.stripe.failing.add(path);
+      if (how === "read open, expire fails") s.stripe.failing.add(`${path}/expire`);
+      if (how === "Stripe down") s.stripe.down = true;
+      const r = await s.ask("yearly");
+      if (how === "read fails, open at Stripe") {
+        // The expire's own answer says expired: replaced, as before.
+        expect(r.status, how).toBe(200);
+        expect(openCount(s.stripe, s.a.workspaceId), how).toBe(1);
+        continue;
+      }
+      expect(r.status, `${how}: ${r.text}`).toBe(502);
+      expect(s.stripe.to("/v1/checkout/sessions"), how).toHaveLength(1);
+      expect((await s.row())!.checkout_session_id, how).toBe(CS(1));
+    }
   });
 
   describe("(e) the stored checkout paid (its notice not yet here)", () => {
@@ -156,7 +181,7 @@ describe("the checkout's calls to Stripe, per case", () => {
     it("the same plan asked while its life is left: the read that would offer it again says complete", async () => {
       const s = await paid();
       const r = await s.ask("yearly");
-      expect(listed(s.stripe, s.from)).toEqual(BEFORE_E_SAME);
+      expect(listed(s.stripe, s.from)).toEqual(AFTER_E_SAME);
       await linkedNoNew(s, r);
     });
 
@@ -164,15 +189,22 @@ describe("the checkout's calls to Stripe, per case", () => {
       const s = await paid();
       await lifeOver(s);
       const r = await s.ask("yearly");
-      expect(listed(s.stripe, s.from)).toEqual(BEFORE_E_LIFE_OVER);
+      expect(listed(s.stripe, s.from)).toEqual(AFTER_E_LIFE_OVER);
       await linkedNoNew(s, r);
     });
   });
 });
 
-// The lists of the cases the change of p5 shortens, as they were before it.
-const BEFORE_D_LIFE_OVER = ["POST /v1/checkout/sessions/cs1/expire", "GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions"];
-const BEFORE_D_EARLY_SAME = ["GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions/cs1/expire", "GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions"];
-const BEFORE_D_STILL_OPEN = ["POST /v1/checkout/sessions/cs1/expire", "POST /v1/checkout/sessions"];
-const BEFORE_E_SAME = ["GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions/cs1/expire", "GET /v1/checkout/sessions/cs1", `GET /v1/subscriptions/${SUB}`];
-const BEFORE_E_LIFE_OVER = ["POST /v1/checkout/sessions/cs1/expire", "GET /v1/checkout/sessions/cs1", `GET /v1/subscriptions/${SUB}`];
+// The lists of the cases p5 changed. After: what is asserted above. Before p5 they were:
+//   (d) life over, same plan:     POST cs1/expire (refused), GET cs1, POST sessions
+//   (d) expired early, same plan: GET cs1, POST cs1/expire (refused), GET cs1, POST sessions
+//   (d) life over, still open:    POST cs1/expire, POST sessions
+//   (e) same plan, life left:     GET cs1, POST cs1/expire (refused), GET cs1, GET subscription
+//   (e) life over:                POST cs1/expire (refused), GET cs1, GET subscription
+// The read already said expired or complete (both final at Stripe), so it is taken as Stripe's answer; with the life
+// over by the site's clock the read comes first, and the expire only when it still says open (one call more, there).
+const AFTER_D_LIFE_OVER = ["GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions"];
+const AFTER_D_EARLY_SAME = ["GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions"];
+const AFTER_D_STILL_OPEN = ["GET /v1/checkout/sessions/cs1", "POST /v1/checkout/sessions/cs1/expire", "POST /v1/checkout/sessions"];
+const AFTER_E_SAME = ["GET /v1/checkout/sessions/cs1", `GET /v1/subscriptions/${SUB}`];
+const AFTER_E_LIFE_OVER = ["GET /v1/checkout/sessions/cs1", `GET /v1/subscriptions/${SUB}`];
