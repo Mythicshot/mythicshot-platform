@@ -1207,8 +1207,12 @@ export async function refusedNoticeRows(deps: Deps, base: { call: string; field:
 
 type CheckoutNow = { status: "open"; secret: string | null } | { status: "complete"; body: Obj } | { status: "expired" };
 
-/** What Stripe says of a checkout now (GET), or null when it gave no definite answer. */
-async function checkoutNow(deps: Deps, sessionId: string): Promise<CheckoutNow | null> {
+/**
+ * What Stripe says of a checkout now (GET), or null when it gave no definite answer. `note` false (p5 review M1): the
+ * read only learns the status, and a client secret of a refused shape is not recorded (closeCheckout's read before the
+ * expire, so its audit rows stay those of before: the read after the expire, when there is one, records it as ever).
+ */
+async function checkoutNow(deps: Deps, sessionId: string, opts: { note?: boolean } = {}): Promise<CheckoutNow | null> {
   if (deps.stripe === undefined) return null;
   try {
     const a = await deps.stripe.call("GET", `/v1/checkout/sessions/${sessionId}`);
@@ -1218,7 +1222,7 @@ async function checkoutNow(deps: Deps, sessionId: string): Promise<CheckoutNow |
     if (a.body.status === "open") {
       if (clientSecret(a.body.client_secret)) return { status: "open", secret: a.body.client_secret };
       // None given is Stripe's own choice; one of a shape refused is noted.
-      if (a.body.client_secret !== null && a.body.client_secret !== undefined) await refused(deps, "checkout_read", "client_secret");
+      if (opts.note !== false && a.body.client_secret !== null && a.body.client_secret !== undefined) await refused(deps, "checkout_read", "client_secret");
       return { status: "open", secret: null };
     }
     return null;
@@ -1237,12 +1241,16 @@ async function checkoutNow(deps: Deps, sessionId: string): Promise<CheckoutNow |
  * (the read that would have offered it again); when it says expired or complete, both final at
  * Stripe, it is taken as Stripe's answer and nothing is asked again. `lifeOver`: the site's clock
  * says its life (the expires_at it was made with) is over, so Stripe would refuse the expire; it is
- * read first, and expired only when that read does not say expired or complete.
+ * read first, and expired only when that read does not say expired or complete. That read only
+ * learns the status and records no row. Slower than before in two cases, both with the life over:
+ * Stripe still holds it open (one call more), or the first read gives no definite answer (one call
+ * more, two when the expire then does not say expired either).
  */
 async function closeCheckout(deps: Deps, row: BillingRow, sessionId: string, known: { read?: CheckoutNow | null; lifeOver?: boolean } = {}): Promise<"replace" | "paid" | "unknown"> {
   if (deps.stripe === undefined) return "unknown";
   let now = known.read ?? null;
-  if (now === null && known.lifeOver === true) now = await checkoutNow(deps, sessionId);
+  // Status only: this read records nothing (review M1).
+  if (now === null && known.lifeOver === true) now = await checkoutNow(deps, sessionId, { note: false });
   if (now?.status !== "expired" && now?.status !== "complete") {
     try {
       const a = await deps.stripe.call("POST", `/v1/checkout/sessions/${sessionId}/expire`);
