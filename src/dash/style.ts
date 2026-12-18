@@ -1,9 +1,11 @@
 // The dashboard's one stylesheet, served as /dash/dash.css: the Mythicshot brand's tokens and
 // fonts (src/brand-css.ts), then the shared parts (the bar across the top, buttons, fields,
 // dialogs, tags, tables, notices), then each page's own part under its heading. Both colour
-// schemes follow the system. Every colour is a token: no colour is written in this file
-// (test/brand-tokens.test.ts). The only url()s are the brand's two fonts, on this address.
-import { PAGE_BASE_CSS, WORDMARK_CSS } from "../brand-css.ts";
+// schemes follow the system, unless the person chose Light or Dark in the account menu (the root
+// element's data-theme, src/dash/theme.ts; DASH_BASE_CSS). Every colour is a token: no colour is
+// written in this file (test/brand-tokens.test.ts). The only url()s are the brand's two fonts and,
+// under a chosen scheme, the wordmark's two pictures (CHOSEN_WORDMARK_CSS), all on this address.
+import { CHOSEN_WORDMARK_CSS, DASH_BASE_CSS, WORDMARK_CSS } from "../brand-css.ts";
 
 /**
  * A caution box's warning sign, drawn in CSS (the pages load no picture for it): an orange
@@ -64,7 +66,7 @@ export const SETTINGS_SKETCH_CSS = `/* The preview's sketch of a tour page: a da
 .pv-ms img { display: block; }
 `;
 
-export const DASH_CSS = `${PAGE_BASE_CSS}*, *::before, *::after { box-sizing: border-box; }
+export const DASH_CSS = `${DASH_BASE_CSS}*, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -95,7 +97,7 @@ body { display: flex; flex-direction: column; }
 .brand a { display: inline-flex; align-items: center; gap: 8px; color: inherit; text-decoration: none; }
 .brand a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .brand img { display: block; flex: none; }
-${WORDMARK_CSS}.nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 auto; }
+${WORDMARK_CSS}${CHOSEN_WORDMARK_CSS}.nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 auto; }
 .nav a { display: inline-flex; align-items: center; min-height: var(--control-dense); padding: 6px 12px; border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; font-weight: 600; text-decoration: none; }
 .nav a:hover { color: var(--text); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .nav a[aria-current="page"] { background: var(--selection); color: var(--text); font-weight: 700; }
@@ -109,6 +111,13 @@ ${WORDMARK_CSS}.nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 auto; 
 .who-menu a, .who-menu button { display: block; box-sizing: border-box; width: 100%; min-height: var(--control-dense); padding: 8px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; text-decoration: none; cursor: pointer; }
 .who-menu a:hover, .who-menu button:hover, .who-menu a:focus-visible, .who-menu button:focus-visible { background: var(--selection); }
 .who-menu button[aria-busy="true"] { cursor: progress; }
+/* The account menu's Appearance group (src/dash/theme.ts): its label between two lines, then System, Light and Dark, the current one in bold with a dot before it. */
+.who-group { margin: 4px 0; padding: 4px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.who-label { display: block; padding: 4px 12px 2px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.who-group ul { margin: 0; padding: 0; list-style: none; }
+.who-menu [role="menuitemradio"] { position: relative; padding-left: 28px; }
+.who-menu [role="menuitemradio"][aria-checked="true"] { font-weight: 700; }
+.who-menu [role="menuitemradio"][aria-checked="true"]::before { content: ""; position: absolute; left: 12px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: currentColor; }
 
 /* The page. */
 .page { max-width: 1040px; margin: 0 auto; padding: 24px 18px 32px; }
@@ -523,8 +532,13 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
 /* The box's loading line (p5): at the top of the box, at the width of Stripe's form, until the form is mounted. Plain text, nothing moves. */
 .checkout-loading { width: 100%; max-width: 480px; margin: 16px auto 0; color: var(--text-muted); font-size: 14px; line-height: 20px; text-align: center; }
-/* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
+/* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own on a light page: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
 .checkout.mounted { width: 100%; max-width: 480px; margin-block: 16px; margin-inline: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+/* On a dark page (the system's dark scheme unless Light was chosen in the account menu, or Dark chosen) the box is reserved in the dark ground, the colour the server asks Stripe to paint its form with on a dark page (src/billing.ts), so nothing white shows before the form paints. A light page keeps no fill, as above. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .checkout.mounted { background: var(--ground); }
+}
+:root[data-theme="dark"] .checkout.mounted { background: var(--ground); }
 /* The Subscribe page's choice of plan (0.1.76), above the box, only on a site that sells the yearly price: two options side by side at the width of Stripe's form, one above the other on a phone. The chosen one is drawn as the Sharing box's chosen option. */
 .plan-choice { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; max-width: 480px; min-width: 0; margin: 0 auto 16px; padding: 0; border: 0; }
 .plan-option { flex: 1 1 180px; display: flex; gap: 12px; align-items: flex-start; min-width: 0; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); cursor: pointer; }

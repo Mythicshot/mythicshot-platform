@@ -217,6 +217,7 @@ const GATE: Record<string, Entry> = {
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
+  "GET /dash/theme.js": page("/dash/theme.js"),
   "GET /images": page("/images"),
   "GET /dash/images.js": page("/dash/images.js"),
   "GET /gifs": page("/gifs"),

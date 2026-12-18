@@ -6,7 +6,7 @@
 // when it runs is tested under Node in
 // test/node-dash-storage.test.ts.
 import { describe, expect, it } from "vitest";
-import { MANROPE_FACE } from "../src/brand-css.ts";
+import { CHOSEN_WORDMARK_CSS, MANROPE_FACE } from "../src/brand-css.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { DASH_PAGES } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
@@ -73,6 +73,10 @@ const STORAGE_WORDING = [
   // The account menu under the username (Help is there, hidden, without HELP_URL).
   "Account",
   "Help",
+  "Appearance",
+  "System",
+  "Light",
+  "Dark",
   "Sign out",
   "This page needs JavaScript.",
   "Storage",
@@ -259,6 +263,7 @@ describe("the Storage page", () => {
     const doc = new FakeDocument(withoutSourceLine(STORAGE_HTML));
     const all = doc.root.all();
     expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent])).toEqual([
+      ["/dash/theme.js", false, ""],
       ["/dash/dash.js", true, ""],
       ["/dash/storage.js", true, ""],
     ]);
@@ -279,7 +284,7 @@ describe("the Storage page", () => {
     // The stylesheet has the page's own part, with the warning colour for the bar that is over.
     expect(DASH_CSS).toContain("/* The Storage page. */");
     expect(DASH_CSS).toContain(".meter.over .meter-fill { background: var(--caution-border); }");
-    expect(DASH_CSS.replace(MANROPE_FACE, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
+    expect(DASH_CSS.replace(MANROPE_FACE, "").replace(CHOSEN_WORDMARK_CSS, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
   });
 
   it("keeps to this site: every request through Dash.api, the routes it may call, and leaving only for /signin", () => {

@@ -27,6 +27,7 @@ import { QUALITY } from "../image/format.ts";
 import { TEXT, TOOL_HINT, TOOL_LABEL } from "../image/words.ts";
 import { escapeHtml } from "../signin/invite.ts";
 import { dashHtml } from "./shell.ts";
+import { THEME_SCRIPT_PATH } from "./theme.ts";
 
 /** The page's path pattern: one item, by the API's own id shape. */
 export const IMAGE_EDITOR_PATH = /^\/images\/(med_[0-9a-f]{24})\/edit$/;
@@ -302,7 +303,7 @@ export function imageEditorHtml(limits: { maxBytes: number; restrictedMaxBytes: 
 
 /**
  * The image editor's policy: as tight as the clip editor's (clipCsp), with the app's origin from the
- * configuration only, and exactly what the page needs: its script and stylesheet by their hashed
+ * configuration only (its scripts the theme script, the shared one, its own and billing's), and exactly what the page needs: its script and stylesheet by their hashed
  * addresses, and the annotation font by its own beside the dashboard's fonts. No worker-src, no media,
  * no blob: or data: address (the picture is decoded from the bytes the page read, never given to an
  * element by an address), requests only to the API. The touch-up engine's worker (Plan 21) is the
@@ -322,6 +323,6 @@ export function imageEditorCsp(config: { hosts?: Hosts | null; siteHost?: string
   const o = originOf(site);
   const img = [`${o}/dash/mark.svg`, `${o}/dash/wordmark-dark.png`, `${o}/dash/wordmark-light.png`, `${o}/favicon.svg`, `${o}/favicon.ico`].join(" ");
   const style = [`${o}/dash/dash.css`, `${o}${IMAGE_STYLE_PATH}`].join(" ");
-  const script = [`${o}/dash/dash.js`, `${o}${IMAGE_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
+  const script = [`${o}${THEME_SCRIPT_PATH}`, `${o}/dash/dash.js`, `${o}${IMAGE_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
   return `default-src 'none'; img-src ${img}; style-src ${style}; font-src ${o}/fonts/ ${o}${ANNOTATION_FONT_PATH}; script-src ${script}; connect-src ${o}/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }

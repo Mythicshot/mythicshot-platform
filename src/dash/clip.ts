@@ -20,6 +20,7 @@ import { CLIP_WORKER_PATH } from "../clip/assets.ts";
 import { normaliseHost, originOf, type Hosts } from "../hosts.ts";
 import { escapeHtml } from "../signin/invite.ts";
 import { dashHtml } from "./shell.ts";
+import { THEME_SCRIPT_PATH } from "./theme.ts";
 
 /** The page's path pattern: one item, by the API's own id shape. */
 export const CLIP_PATH = /^\/gifs\/(med_[0-9a-f]{24})\/edit$/;
@@ -137,7 +138,7 @@ export function clipHtml(limits: { maxBytes: number; restrictedMaxBytes: number 
  * configuration only (the app address, or SITE_HOST in one-address mode), plus exactly what the page
  * needs: worker-src for its one worker file, and media-src blob: for the preview, which plays the
  * clip from the bytes the page already read (no address of the file is ever given to the element).
- * Pictures only the brand's marks, scripts only the shared one, this page's and billing's, requests
+ * Pictures only the brand's marks, scripts only the theme script, the shared one, this page's and billing's, requests
  * only to the API. Never unsafe-inline or unsafe-eval, no wasm, no other origin, no frame, no form.
  */
 export function clipCsp(config: { hosts?: Hosts | null; siteHost?: string | null }): string {
@@ -149,7 +150,7 @@ export function clipCsp(config: { hosts?: Hosts | null; siteHost?: string | null
   const o = originOf(site);
   const img = [`${o}/dash/mark.svg`, `${o}/dash/wordmark-dark.png`, `${o}/dash/wordmark-light.png`, `${o}/favicon.svg`, `${o}/favicon.ico`].join(" ");
   const style = [`${o}/dash/dash.css`, `${o}${CLIP_STYLE_PATH}`].join(" ");
-  const script = [`${o}/dash/dash.js`, `${o}${CLIP_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
+  const script = [`${o}${THEME_SCRIPT_PATH}`, `${o}/dash/dash.js`, `${o}${CLIP_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
   return `default-src 'none'; img-src ${img}; style-src ${style}; font-src ${o}/fonts/; script-src ${script}; worker-src ${o}${CLIP_WORKER_PATH}; media-src blob:; connect-src ${o}/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 

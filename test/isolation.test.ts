@@ -608,6 +608,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /dash/tours.js": { reason: "the Tours page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/tours.js" }] },
   "GET /dash/dash.css": { reason: "the dashboard's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/dash.css" }] },
   "GET /dash/dash.js": { reason: "the dashboard's shared script, fixed text", samples: () => [{ method: "GET", path: "/dash/dash.js" }] },
+  "GET /dash/theme.js": { reason: "the dashboard's script that applies the appearance chosen in its account menu, fixed text", samples: () => [{ method: "GET", path: "/dash/theme.js" }] },
   "GET /dash/mark.svg": { reason: "the product's mark beside the name on the dashboard and the sign-in pages, a fixed file", samples: () => [{ method: "GET", path: "/dash/mark.svg" }] },
   "GET /dash/wordmark-dark.png": { reason: "the product's name beside the mark, drawn for dark grounds, a fixed picture", samples: () => [{ method: "GET", path: "/dash/wordmark-dark.png" }] },
   "GET /dash/wordmark-light.png": { reason: "the product's name beside the mark, drawn for light grounds, a fixed picture", samples: () => [{ method: "GET", path: "/dash/wordmark-light.png" }] },

@@ -31,7 +31,7 @@ const APP = "https://app.example.com";
 const NOT_FOUND = '{"error":"not_found"}';
 const BROWSER = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
 const BASE_POLICY = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const TIGHT = `default-src 'none'; img-src https://app.example.com/dash/mark.svg https://app.example.com/dash/wordmark-dark.png https://app.example.com/dash/wordmark-light.png https://app.example.com/favicon.svg https://app.example.com/favicon.ico; style-src https://app.example.com/dash/dash.css https://app.example.com${IMAGE_STYLE_PATH}; font-src https://app.example.com/fonts/ https://app.example.com${ANNOTATION_FONT_PATH}; script-src https://app.example.com/dash/dash.js https://app.example.com${IMAGE_SCRIPT_PATH} https://app.example.com/dash/billing.js; connect-src https://app.example.com/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const TIGHT = `default-src 'none'; img-src https://app.example.com/dash/mark.svg https://app.example.com/dash/wordmark-dark.png https://app.example.com/dash/wordmark-light.png https://app.example.com/favicon.svg https://app.example.com/favicon.ico; style-src https://app.example.com/dash/dash.css https://app.example.com${IMAGE_STYLE_PATH}; font-src https://app.example.com/fonts/ https://app.example.com${ANNOTATION_FONT_PATH}; script-src https://app.example.com/dash/theme.js https://app.example.com/dash/dash.js https://app.example.com${IMAGE_SCRIPT_PATH} https://app.example.com/dash/billing.js; connect-src https://app.example.com/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const OTHER_HEADERS = { "x-frame-options": "DENY", "referrer-policy": "no-referrer", "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-opener-policy": "same-origin" };
 const ACCOUNT_CSP = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ID = (c: string) => `med_${c.repeat(24)}`;
@@ -179,7 +179,7 @@ describe("the image editor page with Replace text offered: its words and its mar
     const texts = textNodes(doc.body).filter((t) => t.trim() !== "").map((t) => t.trim());
     const allowed = new Set<string>([
       // The shared shell, with its account menu.
-      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Help", "Sign out", "This page needs JavaScript.",
+      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Help", "Appearance", "System", "Light", "Dark", "Sign out", "This page needs JavaScript.",
       ...Object.values(IMAGE_WORDS), TEXT.groupDraw, TEXT.groupShapes, TEXT.groupMore, TEXT.groupTouch, TEXT.fitTo, ...TEXT.resizes, ...TEXT.effects, TEXT.hue, TEXT.opacity, TEXT.code,
       ...["25%", "50%", "75%", "100%", "150%", "200%", "400%"],
       // The rail's key letters, and the digits drawn in two icons (the Step tool's "1", Actual size's "1:1").

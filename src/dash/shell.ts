@@ -45,22 +45,41 @@
 //
 // The username at the top right is the button of the account menu (a menu button, aria-haspopup
 // "menu", shown by the shared script once the session is read), whose menu holds Account, Help
-// (only on a site with HELP_URL, opening in a new tab) and Sign out (the Account page's request).
+// (only on a site with HELP_URL, opening in a new tab), the Appearance group (System, Light, Dark:
+// menuitemradio items in a group, the current choice checked; src/dash/theme.ts keeps it) and Sign
+// out (the Account page's request).
+//
+// The head's first script is /dash/theme.js, the one not deferred: it puts a chosen Light or Dark
+// on the root element before the first paint (src/dash/theme.ts). Every other script is deferred.
 import { BRAND_PLAIN, FAVICON_LINKS } from "../brand.ts";
 import { SOURCE_FOOTER } from "../source.ts";
 import { escapeHtml } from "../signin/invite.ts";
+import { THEME_SCRIPT_PATH } from "./theme.ts";
 
 /**
  * The account menu's words (the name at the top right is its button): its items in order, and the
  * Sign out item's busy label, as the Account page and the terms screen word signing out. Help is
- * shown only on a site with HELP_URL (src/https-address.ts).
+ * shown only on a site with HELP_URL (src/https-address.ts). The Appearance group's label and its
+ * three choices are the owner's approved words, word for word (2026-12-18).
  */
 export const MENU_WORDS = {
   account: "Account",
   help: "Help",
+  appearance: "Appearance",
+  system: "System",
+  light: "Light",
+  dark: "Dark",
   signOut: "Sign out",
   signingOut: "Signing out…",
 } as const;
+
+/**
+ * The Appearance group's three items, System first and checked as the page is served (the default);
+ * the shared script marks the browser's own choice once the menu is shown.
+ */
+const APPEARANCE_ITEMS = (["system", "light", "dark"] as const)
+  .map((v) => `        <li role="none"><button type="button" role="menuitemradio" aria-checked="${v === "system"}" tabindex="-1" id="dash-theme-${v}" data-theme-choice="${v}">${MENU_WORDS[v]}</button></li>`)
+  .join("\n");
 
 /** The tabs of this version, in order: what each is called and where it leads. */
 export const DASH_TABS = [
@@ -108,6 +127,7 @@ export function dashHtml(opts: { title: string; active: DashTab; main: string; s
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
+<script src="${THEME_SCRIPT_PATH}"></script>
 <title>${escapeHtml(opts.title)}</title>
 ${FAVICON_LINKS}
 <link rel="stylesheet" href="/dash/dash.css">${style}
@@ -123,6 +143,9 @@ ${FAVICON_LINKS}
     <ul class="who-menu" id="dash-menu" role="menu" aria-labelledby="dash-user-button" hidden>
       <li role="none"><a role="menuitem" tabindex="-1" id="dash-menu-account" href="/account">${MENU_WORDS.account}</a></li>
       <li role="none" id="dash-menu-help-item" hidden><a role="menuitem" tabindex="-1" id="dash-menu-help" target="_blank" rel="noopener noreferrer">${MENU_WORDS.help}</a></li>
+      <li role="none" class="who-group" id="dash-menu-appearance-item"><span class="who-label" id="dash-menu-appearance" aria-hidden="true">${MENU_WORDS.appearance}</span><ul role="group" aria-labelledby="dash-menu-appearance">
+${APPEARANCE_ITEMS}
+      </ul></li>
       <li role="none"><button type="button" role="menuitem" tabindex="-1" id="dash-menu-signout">${MENU_WORDS.signOut}</button></li>
     </ul>
   </div>

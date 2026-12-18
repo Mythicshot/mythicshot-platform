@@ -87,6 +87,7 @@ import { cachedPrices, isBeforePaid, lastKnownPrices, plansKnown, pricesOf, prod
 import { DOWN_CLAIMS_SQL, DOWN_CLAIM_STALE_MS, DOWN_CLOSE_MS, DOWN_OPEN_STATES, DROPPED_KEEP_MS, attachedOf, blocksMoves, checkingOf, downNext, downNonce, downOf, downOutcomeRow, droppedOf, heldOf, releaseKey, releaseSchedule, scheduledOf, writeDown } from "./plan-change-down-rules.ts";
 import { OPEN_CHANGES_SQL, OPEN_STATES, CLEAR_DECIDED_SQL, DECIDED_KEEP_MS, RECHECK_MS, isBeforePlanChange, movesOffered, readChange, recordOf, settleAfterNotice, voidChangeInvoice, type SubFacts } from "./plan-change-rules.ts";
 import { usageOf } from "./usage.ts";
+import { COLOR_TOKENS } from "./brand-tokens.ts";
 
 /** The paths of billing's routes. */
 export const BILLING_PATHS = {
@@ -1205,7 +1206,37 @@ export async function refusedNoticeRows(deps: Deps, base: { call: string; field:
   }
 }
 
-type CheckoutNow = { status: "open"; secret: string | null } | { status: "complete"; body: Obj } | { status: "expired" };
+/**
+ * What Stripe says of a checkout. An open one also says whether it was made dark (d1): its metadata
+ * carries the mark a dark checkout is made with (CHECKOUT_DARK_FORM), and nothing else makes one dark.
+ */
+type CheckoutNow = { status: "open"; secret: string | null; dark: boolean } | { status: "complete"; body: Obj } | { status: "expired" };
+
+/** The dark value of a brand token (src/brand-tokens.ts). */
+function darkToken(name: string): string {
+  const t = COLOR_TOKENS.find((c) => c.name === name);
+  if (t === undefined || !/^#[0-9a-f]{6}$/.test(t.dark)) throw new Error(`no hex dark value for ${name}`);
+  return t.dark;
+}
+
+/**
+ * What a checkout made for a page in its dark scheme has more than a light one (d1), at the end of
+ * its form: Stripe paints its form with the brand's dark ground and its button in the brand's dark
+ * primary (both fixed, from the token table, never from the request), overriding the account's
+ * Branding settings for that checkout only; and the mark its read finds it by, so an open checkout is
+ * never handed back to a page in the other scheme. A light checkout sends none of it: its form is
+ * the one of before, byte for byte, in the account's own Branding.
+ */
+export const CHECKOUT_DARK_FORM: readonly (readonly [string, string])[] = [
+  ["branding_settings[background_color]", darkToken("ground")],
+  ["branding_settings[button_color]", darkToken("primary")],
+  ["metadata[appearance]", "dark"],
+];
+
+/** Whether a checkout Stripe gives back was made dark: the mark of CHECKOUT_DARK_FORM in its metadata. */
+function madeDark(body: Obj): boolean {
+  return isObj(body.metadata) && body.metadata.appearance === "dark";
+}
 
 /**
  * What Stripe says of a checkout now (GET), or null when it gave no definite answer. `note` false (p5 review M1): the
@@ -1220,10 +1251,11 @@ async function checkoutNow(deps: Deps, sessionId: string, opts: { note?: boolean
     if (a.body.status === "complete") return { status: "complete", body: a.body };
     if (a.body.status === "expired") return { status: "expired" };
     if (a.body.status === "open") {
-      if (clientSecret(a.body.client_secret)) return { status: "open", secret: a.body.client_secret };
+      const dark = madeDark(a.body);
+      if (clientSecret(a.body.client_secret)) return { status: "open", secret: a.body.client_secret, dark };
       // None given is Stripe's own choice; one of a shape refused is noted.
       if (opts.note !== false && a.body.client_secret !== null && a.body.client_secret !== undefined) await refused(deps, "checkout_read", "client_secret");
-      return { status: "open", secret: null };
+      return { status: "open", secret: null, dark };
     }
     return null;
   } catch {
@@ -1486,12 +1518,14 @@ const CHECKOUT_BODY = 'the body must name the plan and the price the Subscribe p
 
 /**
  * The plan and the price a checkout request names: `{"plan": "<plan>", "price": "<price id>"}`,
- * the price the Subscribe page showed for that plan. Anything else (no body, another key, a plan
- * that is none, a price not of a price id's shape, a body too large or not JSON) is null, refused
- * with 400 before Stripe is asked for a checkout. The price is only ever compared with the site's
- * own price for the plan: a checkout is never made with a price the request names that is not it.
+ * the price the Subscribe page showed for that plan, and since d1 maybe a third key, `"scheme"`, the
+ * colour scheme the page is in: exactly "dark" is dark, anything else (or none) light. Anything else
+ * (no body, another key, a plan that is none, a price not of a price id's shape, a body too large or
+ * not JSON) is null, refused with 400 before Stripe is asked for a checkout. The price is only ever
+ * compared with the site's own price for the plan: a checkout is never made with a price the request
+ * names that is not it; and the scheme only picks between two fixed forms, never a colour of its own.
  */
-async function askedOf(req: Request): Promise<{ plan: Plan; price: string } | null> {
+async function askedOf(req: Request): Promise<{ plan: Plan; price: string; dark: boolean } | null> {
   const raw = await readCapped(req, CHECKOUT_BODY_MAX);
   if (raw === "too_large" || raw.byteLength === 0) return null;
   let body: unknown;
@@ -1500,9 +1534,12 @@ async function askedOf(req: Request): Promise<{ plan: Plan; price: string } | nu
   } catch {
     return null;
   }
-  if (!isObj(body) || Object.keys(body).length !== 2 || typeof body.plan !== "string" || !(PLANS as readonly string[]).includes(body.plan)) return null;
+  if (!isObj(body)) return null;
+  const keys = Object.keys(body);
+  if (!(keys.length === 2 || (keys.length === 3 && Object.hasOwn(body, "scheme")))) return null;
+  if (typeof body.plan !== "string" || !(PLANS as readonly string[]).includes(body.plan)) return null;
   const price = idOf(body.price, "price");
-  return price === null ? null : { plan: body.plan as Plan, price };
+  return price === null ? null : { plan: body.plan as Plan, price, dark: body.scheme === "dark" };
 }
 
 /** Whether this checkout id is one this site made for this workspace (one call). */
@@ -1598,8 +1635,12 @@ export function billingRoutes(app: Hono, deps: Deps): void {
    * on sale now, or a price that is not the one sold for it now, is refused 409 prices_changed, so
    * the amount charged is always the amount the person saw. The checkout is made with that price.
    *
-   * The checkout stored last is offered again while Stripe holds it open with a client secret
-   * and CHECKOUT_REUSE_MARGIN_MS of its life is left. Otherwise it is closed first
+   * The body may also name the page's colour scheme (d1, askedOf): a dark page's checkout is made
+   * with CHECKOUT_DARK_FORM (the brand's fixed dark colours), a light page's exactly as before.
+   *
+   * The checkout stored last is offered again while Stripe holds it open with a client secret, in
+   * the page's scheme (the read says whether it was made dark), and CHECKOUT_REUSE_MARGIN_MS of its
+   * life is left. Otherwise (one of the other scheme too, as a switch of plan) it is closed first
    * (closeCheckout): only when Stripe confirms it expired is a new one made; one Stripe says is
    * paid is linked and answered already_subscribed; anything else answers 502 and makes none.
    * Two presses at the same moment send the same Idempotency-Key and get the same checkout. A
@@ -1658,7 +1699,8 @@ export function billingRoutes(app: Hono, deps: Deps): void {
         const reuse = await hitLimit(deps, LIMITS_BILLING.checkoutReuse, await workspaceKey(auth.workspaceId));
         if (reuse.over) return tooMany(reuse.retryAfterSeconds);
         read = await checkoutNow(deps, row.checkout_session);
-        if (read?.status === "open" && read.secret !== null) return json(200, { client_secret: read.secret, publishable_key: settings.publishableKey });
+        // d1: only in the page's own scheme; one of the other is closed below and made again.
+        if (read?.status === "open" && read.secret !== null && read.dark === asked.dark) return json(200, { client_secret: read.secret, publishable_key: settings.publishableKey });
       }
     }
 
@@ -1692,6 +1734,8 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       ];
       if (row.customer !== null) form.push(["customer", row.customer]);
       else if (typeof row.email === "string" && row.email !== "") form.push(["customer_email", row.email]);
+      // d1: a page in its dark scheme gets Stripe's form in the brand's dark colours; a light one the form of before.
+      if (asked.dark) for (const [k, v] of CHECKOUT_DARK_FORM) form.push([k, v]);
       const key = `checkout_${auth.workspaceId}_${row.checkout_session ?? "none"}_${(await sha256Hex(JSON.stringify(form))).slice(0, 32)}`;
       return stripe.call("POST", "/v1/checkout/sessions", form as StripeForm, key);
     };

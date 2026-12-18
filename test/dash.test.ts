@@ -5,11 +5,12 @@
 // may not do. What the scripts do when they run is tested under Node in
 // test/node-dash-pages.test.ts, against a stand-in document.
 import { describe, expect, it } from "vitest";
-import { MANROPE_FACE } from "../src/brand-css.ts";
+import { CHOSEN_WORDMARK_CSS, MANROPE_FACE } from "../src/brand-css.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { DASH_LINK_PAGES, DASH_PAGES } from "../src/dash/routes.ts";
 import { CONNECTIONS_JS } from "../src/dash/connections.ts";
 import { DASH_JS } from "../src/dash/script.ts";
+import { THEME_JS } from "../src/dash/theme.ts";
 import { DASH_TABS, dashHtml } from "../src/dash/shell.ts";
 import { SETTINGS_JS } from "../src/dash/settings.ts";
 import { DASH_CSS } from "../src/dash/style.ts";
@@ -45,6 +46,7 @@ const PAGES: (Served & { script: string })[] = DASH_PAGES.map((p) => ({ path: p.
 const FILES: Served[] = [
   { path: "/dash/dash.css", body: DASH_CSS, type: "text/css; charset=utf-8" },
   { path: "/dash/dash.js", body: DASH_JS, type: "text/javascript; charset=utf-8" },
+  { path: "/dash/theme.js", body: THEME_JS, type: "text/javascript; charset=utf-8" },
   ...DASH_PAGES.map((p) => ({ path: p.script.path, body: p.script.body, type: "text/javascript; charset=utf-8" })),
 ];
 const ALL = [...PAGES, ...FILES];
@@ -83,7 +85,7 @@ const BRAND = "Mythicshot";
 const NOSCRIPT = "This page needs JavaScript.";
 const TABS = ["Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin"];
 /** The account menu under the username (src/dash/shell.ts MENU_WORDS), in order; Help is hidden without HELP_URL. */
-const MENU = ["Account", "Help", "Sign out"];
+const MENU = ["Account", "Help", "Appearance", "System", "Light", "Dark", "Sign out"];
 
 /** Every text of the Tours page's body, in order, hidden parts included. Nothing else may be in it. */
 const TOURS_WORDING = [
@@ -538,6 +540,7 @@ describe("the dashboard's pages and files", () => {
       const doc = new FakeDocument(withoutSourceLine(s.body));
       const all = doc.root.all();
       expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent]), s.path).toEqual([
+        ["/dash/theme.js", false, ""],
         ["/dash/dash.js", true, ""],
         [s.script, true, ""],
       ]);
@@ -553,7 +556,7 @@ describe("the dashboard's pages and files", () => {
       expect(all.some((e) => e.tagName === "meta" && e.getAttribute("name") === "referrer" && e.getAttribute("content") === "no-referrer"), s.path).toBe(true);
       expect(all.filter((e) => e.tagName === "form"), s.path).toEqual([]);
     }
-    expect(DASH_CSS.replace(MANROPE_FACE, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
+    expect(DASH_CSS.replace(MANROPE_FACE, "").replace(CHOSEN_WORDMARK_CSS, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
     // The scripts set no style attribute and add no handler attribute. The one style a page's
     // script may touch is a bar's width through the CSSOM, `.style.width = `, which the policy
     // allows (the account page sizes its bar the same way); only the Storage and Admin pages

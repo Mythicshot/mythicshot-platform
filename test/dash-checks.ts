@@ -20,12 +20,15 @@ export function withoutSourceLine(html: string): string {
 /**
  * A dashboard page with its account menu (src/dash/shell.ts: the username's button and its menu)
  * put back to the bare username line of before, for the checks that hold a page byte for byte to
- * an older pin. The page must hold the menu once.
+ * an older pin; and without the head's theme script, which came with the menu's Appearance group
+ * (d1, src/dash/theme.ts). The page must hold the menu once and the theme script once.
  */
 export function withoutAccountMenu(html: string): string {
   const menu = /  <div class="who" id="dash-who">\n[\s\S]*?\n  <\/div>/g;
   expect(html.match(menu)?.length ?? 0, "the account menu, once").toBe(1);
-  return html.replace(menu, '  <p class="who" id="dash-user"></p>');
+  const theme = '<script src="/dash/theme.js"></script>\n';
+  expect(html.split(theme).length - 1, "the theme script, once").toBe(1);
+  return html.replace(theme, "").replace(menu, '  <p class="who" id="dash-user"></p>');
 }
 
 /**

@@ -27,6 +27,7 @@ import { ACCOUNT_PAGE_HEADERS } from "../pages.ts";
 import type { Config, Deps } from "../ports.ts";
 import { sessionCookiePresent } from "../sessions.ts";
 import { DASH_JS } from "./script.ts";
+import { THEME_JS, THEME_SCRIPT_PATH } from "./theme.ts";
 import { DASH_CSS } from "./style.ts";
 import { TOURS_HTML, TOURS_HTML_NO_EMBED, TOURS_JS, TOURS_JS_NO_EMBED, toursCsp } from "./tours.ts";
 import { EDITOR_HTML, EDITOR_PATH, EDITOR_SCRIPT_PATH, EDITOR_STYLE_PATH, editorCsp } from "./editor.ts";
@@ -151,6 +152,8 @@ export function dashRoutes(app: Hono, deps: Deps): void {
   app.get(EDITOR_STYLE_PATH, serve(EDITOR_CSS, CSS));
   app.get("/dash/dash.css", serve(DASH_CSS, CSS));
   app.get("/dash/dash.js", serve(DASH_JS, JS));
+  // The appearance chosen in the account menu: the one script of a dashboard page not deferred (src/dash/theme.ts).
+  app.get(THEME_SCRIPT_PATH, serve(THEME_JS, JS));
   // The terms screen: its brand as every dashboard page's, through withHome.
   app.get(TERMS_PAGE.path, page(TERMS_PAGE.html));
   // With SIGNUP_NEXT_URL, its script also follows a new account's first landing (src/signup.ts).

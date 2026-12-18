@@ -116,6 +116,17 @@ export const REAL = {
   paymentIntent: "pi_3Uf7520x7W4K5JLa1n6RkC2d",
   charge: "ch_3Uf7520x7W4K5JLa1q4EwP0m",
 } as const;
+/** A checkout's metadata as Stripe gives it back: the form's metadata[key] fields as an object, {} when none (d1). */
+function metadataOf(form: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (form === null || typeof form !== "object") return out;
+  for (const [k, v] of Object.entries(form as Record<string, unknown>)) {
+    const m = /^metadata\[([^\]]+)\]$/.exec(k);
+    if (m !== null && typeof v === "string") out[m[1]] = v;
+  }
+  return out;
+}
+
 export type StripeCall = { method: string; path: string; form: [string, string][] | null; key: string | undefined };
 
 export class FakeStripe implements Stripe {
@@ -248,7 +259,7 @@ export class FakeStripe implements Stripe {
       const s = this.sessions.get(parts[4]);
       return s === undefined
         ? { status: 404, body: { error: { code: "resource_missing" } } }
-        : { status: 200, body: { id: s.id, object: "checkout.session", ui_mode: "embedded_page", managed_payments: { enabled: true }, status: s.status, client_secret: s.status === "open" && !s.noSecret ? s.client_secret : null, customer: s.customer ?? null, subscription: s.subscription ?? null, client_reference_id: s.form?.client_reference_id ?? null } };
+        : { status: 200, body: { id: s.id, object: "checkout.session", ui_mode: "embedded_page", managed_payments: { enabled: true }, status: s.status, client_secret: s.status === "open" && !s.noSecret ? s.client_secret : null, customer: s.customer ?? null, subscription: s.subscription ?? null, client_reference_id: s.form?.client_reference_id ?? null, metadata: metadataOf(s.form) } };
     }
     if (method === "POST" && parts[3] === "sessions" && parts[5] === "expire") {
       const s = this.sessions.get(parts[4]);

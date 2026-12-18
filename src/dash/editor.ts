@@ -24,6 +24,7 @@ import { originOf, type Hosts } from "../hosts.ts";
 import { normaliseHost } from "../hosts.ts";
 import { escapeHtml } from "../signin/invite.ts";
 import { dashHtml } from "./shell.ts";
+import { THEME_SCRIPT_PATH } from "./theme.ts";
 import { GO_BACK } from "../editor/words.ts";
 
 /** The page's path pattern: one tour, by the API's own id shape. */
@@ -323,8 +324,8 @@ export const EDITOR_HTML = dashHtml({ title: W.tour, active: "tours", main: EDIT
  * the app's origin is known from the configuration (the app address, or SITE_HOST in one-address
  * mode; never from a request, whose Host a client chooses): pictures only from the tour routes
  * (the draft pictures, GET /api/v1/tours/{id}/steps/{step_id}/image, and the tour's logo, each
- * checked on every request) and the brand's own marks, scripts only the shared script, this
- * page's and billing's, its two stylesheets, the brand's fonts, and requests only to the API.
+ * checked on every request) and the brand's own marks, scripts only the theme script (src/dash/theme.ts),
+ * the shared script, this page's and billing's, its two stylesheets, the brand's fonts, and requests only to the API.
  * Otherwise 'self', as every dashboard page has it. Never unsafe-inline or unsafe-eval, no other
  * origin, no frame, no form, no base.
  */
@@ -337,6 +338,6 @@ export function editorCsp(config: { hosts?: Hosts | null; siteHost?: string | nu
   const o = originOf(site);
   const img = [`${o}/api/v1/tours/`, `${o}/dash/mark.svg`, `${o}/dash/wordmark-dark.png`, `${o}/dash/wordmark-light.png`, `${o}/favicon.svg`, `${o}/favicon.ico`].join(" ");
   const style = [`${o}/dash/dash.css`, `${o}${EDITOR_STYLE_PATH}`].join(" ");
-  const script = [`${o}/dash/dash.js`, `${o}${EDITOR_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
+  const script = [`${o}${THEME_SCRIPT_PATH}`, `${o}/dash/dash.js`, `${o}${EDITOR_SCRIPT_PATH}`, `${o}/dash/billing.js`].join(" ");
   return `default-src 'none'; img-src ${img}; style-src ${style}; font-src ${o}/fonts/; script-src ${script}; connect-src ${o}/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }

@@ -171,7 +171,8 @@ describe("the font", () => {
     for (const [what, css] of [["dash", DASH_CSS], ["signin", SIGNIN_CSS], ["view", VIEW_CSS], ["share", SHARE_CSS], ["setup", SETUP_CSS], ["docs", DOCS_CSS], ["player", PLAYER_CSS]] as const) {
       expect(css, what).toContain(`src: url("${MANROPE_PATH}") format("truetype");`);
       expect(css, what).toContain("font-display: swap;");
-      expect([...css.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]), what).toEqual([MANROPE_PATH]);
+      // The dashboard's also draws the wordmark's two pictures under a scheme chosen in its account menu (CHOSEN_WORDMARK_CSS): pictures, not fonts.
+      expect([...css.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]), what).toEqual(what === "dash" ? [MANROPE_PATH, "/dash/wordmark-light.png", "/dash/wordmark-dark.png"] : [MANROPE_PATH]);
       expect(css.match(/@font-face/g), what).toHaveLength(1);
       expect(css, what).not.toMatch(/cinzel|--font-display/i);
     }

@@ -86,7 +86,7 @@ describe("the Subscribe page with the yearly price", () => {
   });
 
   it("its one script asks for the plan chosen and the price the page shows for it, and writes no text but the page's sentence for prices not known", () => {
-    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price })');
+    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price, scheme: c.scheme })');
     expect(SUBSCRIBE_JS).toContain('input.getAttribute("data-price")');
     expect(SUBSCRIBE_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
     expect(SUBSCRIBE_JS).toContain('checkout.mount("#checkout")');

@@ -88,6 +88,30 @@ ${declarations("dark", "    ")}
 `;
 }
 
+/** The attribute on the root element that carries a scheme chosen in the dashboard's account menu (src/dash/theme.ts). */
+export const CHOSEN_SCHEME_ATTR = "data-theme";
+
+/**
+ * The colours again for a page of the signed-in area whose person chose a scheme in the account
+ * menu: the root element's data-theme, "light" or "dark", set by /dash/theme.js before the first
+ * paint (absent for System). Each block's selector (:root with the attribute) outranks :root,
+ * inside the system's dark scheme or not, so the choice wins both ways, form controls and
+ * scrollbars too (color-scheme). Without the attribute nothing here applies and the page follows
+ * the system exactly as tokensCss writes it. Only the dashboard's stylesheet carries it: the pages
+ * outside the signed-in area keep tokensCss alone.
+ */
+export function chosenSchemeCss(): string {
+  return `:root[${CHOSEN_SCHEME_ATTR}="light"] {
+  color-scheme: light;
+${declarations("light", "  ")}
+}
+:root[${CHOSEN_SCHEME_ATTR}="dark"] {
+  color-scheme: dark;
+${declarations("dark", "  ")}
+}
+`;
+}
+
 /**
  * The colours again for an element whose scheme is chosen by something other than the
  * system: the tour player's chrome follows the tour's card style (data-scheme on .dp).

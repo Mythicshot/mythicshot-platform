@@ -855,7 +855,7 @@ describe("the Connections page: the question names the account", () => {
       }
     }
     // No element made from them: no image but the brand's, no script but the page's own two, no bold but the facts' computer.
-    expect(tab.doc.root.all().filter((e) => (e.tagName === "img" && !isBrandMark(e)) || (e.tagName === "script" && !["/dash/dash.js", "/dash/connections.js"].includes(e.getAttribute("src") ?? "")) || (e.tagName === "b" && e.id !== "confirm-device"))).toEqual([]);
+    expect(tab.doc.root.all().filter((e) => (e.tagName === "img" && !isBrandMark(e)) || (e.tagName === "script" && !["/dash/theme.js", "/dash/dash.js", "/dash/connections.js"].includes(e.getAttribute("src") ?? "")) || (e.tagName === "b" && e.id !== "confirm-device"))).toEqual([]);
   });
 
   it("uses only what the page's own session says: an answer to the lookup that names another account or workspace changes nothing", async () => {

@@ -78,6 +78,10 @@ const SETTINGS_WORDING = [
   // The account menu under the username (Help is there, hidden, without HELP_URL).
   "Account",
   "Help",
+  "Appearance",
+  "System",
+  "Light",
+  "Dark",
   "Sign out",
   "This page needs JavaScript.",
   "Settings",
@@ -245,6 +249,7 @@ describe("the Settings page", () => {
     const doc = new FakeDocument(withoutSourceLine(SETTINGS_HTML));
     const all = doc.root.all();
     expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent])).toEqual([
+      ["/dash/theme.js", false, ""],
       ["/dash/dash.js", true, ""],
       ["/dash/settings.js", true, ""],
     ]);

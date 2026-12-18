@@ -6,7 +6,7 @@
 // above all with the code a link carries. What the scripts do when they run is tested under
 // Node in test/node-dash-account.test.ts.
 import { describe, expect, it } from "vitest";
-import { MANROPE_FACE } from "../src/brand-css.ts";
+import { CHOSEN_WORDMARK_CSS, MANROPE_FACE } from "../src/brand-css.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "../src/dash/account-email.ts";
 import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
@@ -71,7 +71,7 @@ async function signedIn(deps: Parameters<typeof seedAccount>[0], opts: { admin?:
 
 // ---- The wording ----
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Appearance", "System", "Light", "Dark", "Sign out", "This page needs JavaScript."];
 
 /** Not in the mockups: the line under the address when the site cannot send mail, the server's own sentence (review follow-up L6). */
 const MAIL_OFF_LINE = "This site cannot send mail, so an email address cannot be changed here.";
@@ -408,6 +408,7 @@ describe("the Account page and the page an email-change link opens", () => {
       const doc = new FakeDocument(withoutSourceLine(p.html));
       const all = doc.root.all();
       expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent]), p.path).toEqual([
+        ["/dash/theme.js", false, ""],
         ["/dash/dash.js", true, ""],
         [p.script, true, ""],
       ]);
@@ -453,7 +454,7 @@ describe("the Account page and the page an email-change link opens", () => {
     expect([field.getAttribute("type"), field.getAttribute("autocomplete"), field.getAttribute("maxlength"), field.getAttribute("aria-describedby")]).toEqual(["email", "off", "254", "change-hint change-message"]);
     // The stylesheet has the pages' own part.
     expect(DASH_CSS).toContain("/* The Account page. */");
-    expect(DASH_CSS.replace(MANROPE_FACE, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
+    expect(DASH_CSS.replace(MANROPE_FACE, "").replace(CHOSEN_WORDMARK_CSS, "")).not.toMatch(/url\(|@import|https?:|\/\/|expression\(/i);
     expect(DASH_CSS).not.toMatch(/overflow-x|100vw/);
   });
 });

@@ -1184,8 +1184,13 @@ export const CHECKOUT_LOADING = "Loading the payment form…";
 /**
  * The Subscribe page's one script, for every page it serves: it works from the page itself. The plan
  * and the price are those of the checked option (by its id, never its value), or, on a page of one
- * plan, those the box carries; it asks for that plan's checkout naming the price the page showed,
- * `{ plan, price }`, and the server charges exactly that price or refuses. A change of the choice
+ * plan, those the box carries; it asks for that plan's checkout naming the price the page showed and
+ * the page's colour scheme, `{ plan, price, scheme }` (d1: "dark" or "light", from /dash/theme.js),
+ * and the server charges exactly that price or refuses, and makes Stripe's form dark for a dark page.
+ * A change of the page's scheme is followed as a change of plan is (the form taken out at once, the
+ * loading line, then the checkout of the new scheme) while a form is on its way, whatever changed it;
+ * a mounted form only for this page's own Appearance switch, never for the system's scheme or another
+ * tab; while nothing was started, or after a failure, it starts nothing. A change of the choice
  * takes the form out of the box at once and asks for the other plan's checkout once the choice has
  * rested SETTLE_MS (moving with the arrow keys makes one checkout, not one per key). One request at
  * a time: a change made meanwhile is asked for once it is answered, and a form for a plan no longer
@@ -1256,6 +1261,15 @@ ${UNKNOWN_PART}
     line.textContent = sentenceOf(res);
     line.hidden = false;
   }
+  // The colour scheme the page is in now (d1): "dark" or "light", as /dash/theme.js says (the
+  // account menu's Appearance, or the system's scheme under System); without it, light.
+  function scheme() {
+    try {
+      return typeof DashTheme === "object" && DashTheme !== null && typeof DashTheme.scheme === "function" && DashTheme.scheme() === "dark" ? "dark" : "light";
+    } catch (e) {
+      return "light";
+    }
+  }
   // The plan chosen and the price the page shows for it: the checked option's, else the box's own.
   var OPTIONS = [["plan-personal", "personal"], ["plan-yearly", "yearly"], ["plan-monthly", "monthly"]];
   function chosen() {
@@ -1267,7 +1281,13 @@ ${UNKNOWN_PART}
     var plan = box === null ? null : box.getAttribute("data-plan");
     return plan === null || plan === "" ? null : { plan: plan, price: box.getAttribute("data-price") };
   }
-  function keyOf(c) { return c === null ? null : c.plan + " " + c.price; }
+  // What the page wants now: the plan chosen, its price, and the page's scheme (d1).
+  function wanted() {
+    var c = chosen();
+    if (c !== null) c.scheme = scheme();
+    return c;
+  }
+  function keyOf(c) { return c === null ? null : c.plan + " " + c.price + " " + c.scheme; }
   var stripe = null;
   var current = null;
   var shown = null;
@@ -1286,14 +1306,27 @@ ${UNKNOWN_PART}
   }
   function done(key) {
     busy = false;
-    if (keyOf(chosen()) !== key) later();
+    if (keyOf(wanted()) !== key) later();
   }
   function changed() {
-    if (keyOf(chosen()) !== shown) {
+    if (keyOf(wanted()) !== shown) {
       clear();
       loading(true);
     }
     later();
+  }
+  // The page's scheme changed (d1). A form mounted, which someone may be typing in, is replaced only
+  // when the change is this page's own Appearance switch (cause "choice", told on every use of it),
+  // and only when its scheme is not the page's now (changed() compares): the system's scheme under
+  // System and a choice from another tab leave it as it is, in its colours until the next checkout
+  // request. A form on its way (nothing mounted) follows every change, as a change of plan does (taken
+  // out at once, asked again once it rests). With none started, or after a failure, nothing starts.
+  function schemeChanged(now, cause) {
+    if (shown === null && !busy && timer === null) return;
+    // A pick that leaves the mounted form right starts nothing, not even the settle timer, which a
+    // system or storage change could otherwise turn into a replacement.
+    if (shown !== null && (cause !== "choice" || keyOf(wanted()) === shown)) return;
+    changed();
   }
   var timer = null;
   function later() {
@@ -1301,14 +1334,14 @@ ${UNKNOWN_PART}
     timer = setTimeout(function () { timer = null; load(); }, ${SETTLE_MS});
   }
   function load() {
-    var c = chosen();
+    var c = wanted();
     var key = keyOf(c);
     if (busy || c === null || key === shown) return;
     busy = true;
     clear();
     $("subscribe-message").hidden = true;
     loading(true);
-    Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price }).then(function (res) {
+    Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price, scheme: c.scheme }).then(function (res) {
       var d = res.data;
       var error = d !== null && typeof d === "object" ? d.error : null;
       if (res.status === 409 && error === "already_subscribed") {
@@ -1332,7 +1365,7 @@ ${UNKNOWN_PART}
         return;
       }
       // Chosen otherwise meanwhile: this form is never shown.
-      if (keyOf(chosen()) !== key) {
+      if (keyOf(wanted()) !== key) {
         done(key);
         return;
       }
@@ -1340,7 +1373,7 @@ ${UNKNOWN_PART}
       try {
         if (stripe === null) stripe = window.Stripe(d.publishable_key);
         Promise.resolve(stripe.createEmbeddedCheckoutPage({ clientSecret: secret })).then(function (checkout) {
-          if (keyOf(chosen()) !== key) {
+          if (keyOf(wanted()) !== key) {
             try { if (typeof checkout.destroy === "function") checkout.destroy(); } catch (e) {}
             done(key);
             return;
@@ -1356,6 +1389,13 @@ ${UNKNOWN_PART}
           }
           current = checkout;
           shown = key;
+          // Mounted for what the page wants now (checked just above): a settle timer still pending is
+          // spent, so it can never replace this form after a change of the system's scheme or another
+          // tab's choice. A plan or a switch used after this schedules its own.
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
           loading(false);
           framed(true);
           done(key);
@@ -1382,6 +1422,9 @@ ${UNKNOWN_PART}
       var input = $(o[0]);
       if (input !== null) input.addEventListener("change", changed);
     });
+    try {
+      if (typeof DashTheme === "object" && DashTheme !== null && typeof DashTheme.onChange === "function") DashTheme.onChange(schemeChanged);
+    } catch (e) {}
     load();
   });
 })();

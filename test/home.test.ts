@@ -186,8 +186,12 @@ describe("the brand", () => {
       // The link's focus ring is the brand's one every control has; nothing takes it away.
       expect(css, what).toContain("\n:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }");
       expect(css, what).not.toMatch(/\.brand[^{]*:focus/);
-      // The only address in the stylesheets is the text font's, on the same address.
-      expect([...css.matchAll(/url\("([^"]+)"\)/g)].every((m) => m[1].startsWith("/fonts/manrope.")), what).toBe(true);
+      // The only address in the stylesheets is the text font's, on the same address; the dashboard's also draws the
+      // wordmark's two pictures, of this address too, under a scheme chosen in its account menu (CHOSEN_WORDMARK_CSS, d1).
+      const urls = [...css.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1]);
+      const fonts = urls.filter((u) => /^"\/fonts\/manrope\.[^"]+"$/.test(u));
+      expect(fonts.length, what).toBeGreaterThan(0);
+      expect(urls.filter((u) => !fonts.includes(u)), what).toEqual(what === "dash.css" ? ['"/dash/wordmark-light.png"', '"/dash/wordmark-dark.png"'] : []);
       // The name is the wordmark's picture at its own size; should it fail to load, its alt shows in the wordmark's colour.
       expect(css, what).toContain("\n.brand { font-size: 20px; line-height: 24px; font-weight: 700; color: var(--wordmark); }\n.brand picture { display: block; flex: none; }\n");
     }

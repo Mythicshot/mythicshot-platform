@@ -22,7 +22,8 @@
 // refused with 403 terms_required (src/auth.ts); Dash.api then sends the browser to the terms
 // screen, /terms, with the page it came from in ?next=, and Dash.start does nothing more.
 // Dash.reload() loads the page where it is again, for a tab whose session changed under it.
-// Nothing here writes to storage, to a cookie or to an address.
+// Nothing here writes to storage, to a cookie or to an address: the Appearance choice of the
+// account menu is kept by /dash/theme.js (src/dash/theme.ts), which this script only asks.
 import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
 import { MENU_WORDS } from "./shell.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
@@ -209,7 +210,13 @@ export const DASH_JS = `var Dash = (function () {
   // ArrowUp and ArrowDown go round its items, Home and End go to the first and the last, Escape
   // closes it and gives the focus back to the button, and Tab closes it and lets the focus go on.
   // A click anywhere outside it closes it. Its items are Account, Help (only with a usable help
-  // address) and Sign out, which sends the Account page's request and lands where it does.
+  // address), the Appearance group's System, Light and Dark, and Sign out, which sends the Account
+  // page's request and lands where it does. The group is the choice /dash/theme.js keeps (its
+  // DashTheme, src/dash/theme.ts; this script touches no storage): the current choice is marked
+  // (aria-checked) each time the menu opens, and choosing one applies it at once and marks it, the
+  // menu left open with the focus on it, with no request and no navigation. Without DashTheme (its
+  // script did not load) the group is hidden and the menu is Account, Help and Sign out.
+  var THEMES = ["system", "light", "dark"];
   function menu(help) {
     var button = $("dash-user-button");
     var list = $("dash-menu");
@@ -222,16 +229,31 @@ export const DASH_JS = `var Dash = (function () {
     }
     var signout = $("dash-menu-signout");
     var working = false;
+    var group = $("dash-menu-appearance-item");
+    var themed = typeof DashTheme === "object" && DashTheme !== null && typeof DashTheme.set === "function" && typeof DashTheme.choice === "function";
+    if (group !== null && !themed) group.hidden = true;
+    function marks() {
+      if (!themed) return;
+      var now = DashTheme.choice();
+      THEMES.forEach(function (v) {
+        var b = $("dash-theme-" + v);
+        if (b !== null) b.setAttribute("aria-checked", v === now ? "true" : "false");
+      });
+    }
 
     function items() {
-      return ["dash-menu-account", "dash-menu-help", "dash-menu-signout"].map($).filter(function (e) {
-        return e !== null && !(e.id === "dash-menu-help" && helpItem !== null && helpItem.hidden);
+      return ["dash-menu-account", "dash-menu-help", "dash-theme-system", "dash-theme-light", "dash-theme-dark", "dash-menu-signout"].map($).filter(function (e) {
+        if (e === null) return false;
+        if (e.id === "dash-menu-help" && helpItem !== null && helpItem.hidden) return false;
+        if (e.id.indexOf("dash-theme-") === 0 && (group === null || group.hidden)) return false;
+        return true;
       });
     }
 
     function isOpen() { return !list.hidden; }
 
     function open(at) {
+      marks();
       list.hidden = false;
       button.setAttribute("aria-expanded", "true");
       var all = items();
@@ -281,6 +303,17 @@ export const DASH_JS = `var Dash = (function () {
         close(false);
       }
     });
+    if (themed) {
+      THEMES.forEach(function (v) {
+        var b = $("dash-theme-" + v);
+        if (b === null) return;
+        b.addEventListener("click", function () {
+          DashTheme.set(v);
+          marks();
+          b.focus();
+        });
+      });
+    }
     document.addEventListener("click", function (ev) {
       var who = $("dash-who");
       if (isOpen() && who !== null && !who.contains(ev.target)) close(false);
