@@ -1323,7 +1323,9 @@ ${UNKNOWN_PART}
   // out at once, asked again once it rests). With none started, or after a failure, nothing starts.
   function schemeChanged(now, cause) {
     if (shown === null && !busy && timer === null) return;
-    if (shown !== null && cause !== "choice") return;
+    // A pick that leaves the mounted form right starts nothing, not even the settle timer, which a
+    // system or storage change could otherwise turn into a replacement.
+    if (shown !== null && (cause !== "choice" || keyOf(wanted()) === shown)) return;
     changed();
   }
   var timer = null;

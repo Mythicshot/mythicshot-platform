@@ -286,6 +286,43 @@ describe("the Subscribe page asks in the page's scheme", () => {
     }
   });
 
+  it("(real theme script) A: a pick of the same scheme starts no settle timer, so the system turning dark just after leaves the form as it is", async () => {
+    for (const pick of ["system", "light"] as const) {
+      const p = page({ real: { systemDark: false } });
+      await p.answerNext();
+      await p.pick(pick);
+      await p.wait(100);
+      await p.system(true);
+      await p.wait(1000);
+      expect([p.bodies.map((b) => b.scheme), p.live(), p.log.filter((l) => l.startsWith("destroy "))], pick).toEqual([["light"], ["secret_1_light"], []]);
+    }
+  });
+
+  it("(real theme script) B: a pick of Light on a light form, then another tab choosing Dark within the settle time: the form stays", async () => {
+    const p = page({ real: { systemDark: false } });
+    await p.answerNext();
+    await p.pick("light");
+    await p.wait(100);
+    await p.otherTab("dark");
+    await p.wait(1000);
+    expect([p.root(), p.bodies.map((b) => b.scheme), p.live(), p.log.filter((l) => l.startsWith("destroy "))]).toEqual(["dark", ["light"], ["secret_1_light"], []]);
+  });
+
+  it("(real theme script) repeated picks make no extra request; the one that differs from the form replaces it once", async () => {
+    const p = page({ real: { systemDark: false } });
+    await p.answerNext();
+    for (const v of ["light", "system", "light", "system"] as const) await p.pick(v);
+    await p.wait(1000);
+    expect(p.bodies).toHaveLength(1);
+    await p.pick("dark");
+    await p.pick("dark");
+    await p.wait(400);
+    await p.answerNext();
+    await p.pick("dark");
+    await p.wait(1000);
+    expect([p.bodies.map((b) => b.scheme), p.live(), p.log.filter((l) => l.startsWith("destroy "))]).toEqual([["light", "dark"], ["secret_2_dark"], ["destroy secret_1_light"]]);
+  });
+
   it("(real theme script) another tab's choice and the system's scheme leave a mounted form as it is", async () => {
     const p = page({ real: { systemDark: false } });
     await p.answerNext();
