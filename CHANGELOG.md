@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.126 (2026-12-18)
+
+- An Appearance choice in the account menu: System, Light or Dark. It is remembered in this browser and applies to every signed-in page from the first moment the page shows.
+- On a dark page, the payment form on the Subscribe page now uses the page's dark background. The payment card inside it, which belongs to the seller, keeps its own colours.
+- An open payment form is replaced only when you use the Appearance choice on that page and its colours no longer match, never because the system setting changed or another tab chose.
+
 ## 0.1.125 (2026-12-14)
 
 - Subscribe page: the payment box says "Loading the payment form…" from the moment a plan is chosen until Stripe's form is in place, so it never looks empty.
