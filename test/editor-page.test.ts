@@ -23,7 +23,7 @@ const NOT_FOUND = '{"error":"not_found"}';
 const BROWSER = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
 const BASE_POLICY = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const TIGHT =
-  "default-src 'none'; img-src https://app.example.com/api/v1/tours/ https://app.example.com/dash/mark.svg https://app.example.com/dash/wordmark-dark.png https://app.example.com/dash/wordmark-light.png https://app.example.com/favicon.svg https://app.example.com/favicon.ico; style-src https://app.example.com/dash/dash.css https://app.example.com/dash/editor.css; font-src https://app.example.com/fonts/; script-src https://app.example.com/dash/dash.js https://app.example.com/dash/editor.js https://app.example.com/dash/billing.js; connect-src https://app.example.com/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; img-src https://app.example.com/api/v1/tours/ https://app.example.com/dash/mark.svg https://app.example.com/dash/wordmark-dark.png https://app.example.com/dash/wordmark-light.png https://app.example.com/favicon.svg https://app.example.com/favicon.ico; style-src https://app.example.com/dash/dash.css https://app.example.com/dash/editor.css; font-src https://app.example.com/fonts/; script-src https://app.example.com/dash/theme.js https://app.example.com/dash/dash.js https://app.example.com/dash/editor.js https://app.example.com/dash/billing.js; connect-src https://app.example.com/api/v1/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const OTHER_HEADERS = { "x-frame-options": "DENY", "referrer-policy": "no-referrer", "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-opener-policy": "same-origin" };
 const ID = (c: string) => `tour_${c.repeat(24)}`;
 
@@ -117,7 +117,7 @@ describe("the editor page: its words and its markup", () => {
     expectPageShape(EDITOR_HTML, "editor");
     const texts = textNodes(doc.body).filter((t) => t.trim() !== "");
     const allowed = new Set<string>([
-      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript.",
+      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Appearance", "System", "Light", "Dark", "Sign out", "This page needs JavaScript.",
       ...Object.values(EDITOR_WORDS),
     ]);
     for (const t of texts) expect(allowed.has(t.trim()), t).toBe(true);

@@ -1,11 +1,13 @@
 // The account menu in the dashboard's bar (src/dash/shell.ts, src/dash/script.ts): the name at the
-// top right is a menu button with Account, Help (only with HELP_URL) and Sign out. Run in a fresh
+// top right is a menu button with Account, Help (only with HELP_URL), the Appearance group (System,
+// Light, Dark: menuitemradio, the current one checked; src/dash/theme.ts keeps the choice, here a
+// stand-in DashTheme) and Sign out. Run in a fresh
 // Node `vm` context against the stand-in document (test/pages-dom.ts), with a fetch that answers
 // from the test. What this leaves unproven, for docs/dashboard-browser-check.md: real focus rings,
 // the menu's place on a real screen, and a screen reader. Node only.
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
-import { dashHtml } from "../src/dash/shell.ts";
+import { MENU_WORDS, dashHtml } from "../src/dash/shell.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { FakeDocument, FakeElement } from "./pages-dom.ts";
 
@@ -26,7 +28,22 @@ function session(more: Record<string, unknown> = {}): Answer {
   return { status: 200, json: { account: { id: "usr_" + "1".repeat(24), username: "mara", email: "mara@example.com", admin: false }, workspace: { id: "ws_" + "1".repeat(24), name: "Mara" }, session: { id: "ses_" + "1".repeat(24), created_at: 1, expires_at: 2 }, csrf: "c".repeat(64), email_change: true, download_url: null, limits: {}, ...more } };
 }
 
-function openPage(table: Record<string, Answer | Answer[]>) {
+/** A stand-in for /dash/theme.js's DashTheme: the choice, and every set it is asked for. */
+function fakeTheme(choice = "system") {
+  const sets: unknown[] = [];
+  return {
+    sets,
+    choice: () => choice,
+    scheme: () => (choice === "dark" ? "dark" : "light"),
+    set: (v: unknown) => {
+      sets.push(v);
+      choice = v === "light" || v === "dark" ? v : "system";
+    },
+    onChange: () => {},
+  };
+}
+
+function openPage(table: Record<string, Answer | Answer[]>, theme: ReturnType<typeof fakeTheme> | null = fakeTheme()) {
   const doc = new FakeDocument(PAGE);
   let left: string | null = null;
   const fetched: Fetched[] = [];
@@ -54,6 +71,7 @@ function openPage(table: Record<string, Answer | Answer[]>) {
     return p;
   };
   const context: Record<string, unknown> = { document: doc, location, fetch, addEventListener: () => {} };
+  if (theme !== null) context.DashTheme = theme;
   for (const name of ["localStorage", "sessionStorage", "indexedDB", "XMLHttpRequest", "WebSocket", "navigator", "window", "setTimeout", "setInterval", "console", "alert", "open", "history"]) {
     Object.defineProperty(context, name, { get() { used.push(name); throw new Error(`${name} is not for these scripts`); } });
   }
@@ -71,7 +89,8 @@ function openPage(table: Record<string, Answer | Answer[]>) {
     fetched,
     left: () => left,
     open: () => $("dash-user-button").getAttribute("aria-expanded") === "true" && $("dash-menu").shown,
-    items: () => $("dash-menu").all().filter((e) => e.getAttribute("role") === "menuitem" && e.shown),
+    items: () => $("dash-menu").all().filter((e) => (e.getAttribute("role") === "menuitem" || e.getAttribute("role") === "menuitemradio") && e.shown),
+    radios: () => $("dash-menu").all().filter((e) => e.getAttribute("role") === "menuitemradio"),
     async settle() {
       for (let i = 0; i < 30; i++) {
         await Promise.race([Promise.all(pending), new Promise((r) => globalThis.setTimeout(r, 1))]);
@@ -94,7 +113,7 @@ describe("the account menu in the bar", () => {
     expect(t.open()).toBe(false);
     button.click();
     expect(t.open()).toBe(true);
-    expect(t.items().map((e) => e.textContent)).toEqual(["Account", "Help", "Sign out"]);
+    expect(t.items().map((e) => e.textContent)).toEqual(["Account", "Help", "System", "Light", "Dark", "Sign out"]);
     const [account, help] = t.items();
     expect(account.getAttribute("href")).toBe("/account");
     expect([help.getAttribute("href"), help.getAttribute("target"), help.getAttribute("rel")]).toEqual([HELP, "_blank", "noopener noreferrer"]);
@@ -106,7 +125,7 @@ describe("the account menu in the bar", () => {
       const t = openPage({ "GET /api/v1/session": session(help === undefined ? {} : { help_url: help }) });
       await t.settle();
       t.$("dash-user-button").click();
-      expect(t.items().map((e) => e.textContent), String(help)).toEqual(["Account", "Sign out"]);
+      expect(t.items().map((e) => e.textContent), String(help)).toEqual(["Account", "System", "Light", "Dark", "Sign out"]);
     }
   });
 
@@ -136,8 +155,10 @@ describe("the account menu in the bar", () => {
     const at = () => t.doc.activeElement?.textContent;
     t.doc.activeElement!.dispatch("keydown", { key: "ArrowDown" });
     expect(at()).toBe("Help");
-    t.doc.activeElement!.dispatch("keydown", { key: "ArrowDown" });
-    expect(at()).toBe("Sign out");
+    for (const next of ["System", "Light", "Dark", "Sign out"]) {
+      t.doc.activeElement!.dispatch("keydown", { key: "ArrowDown" });
+      expect(at()).toBe(next);
+    }
     t.doc.activeElement!.dispatch("keydown", { key: "ArrowDown" });
     expect(at()).toBe("Account");
     t.doc.activeElement!.dispatch("keydown", { key: "ArrowUp" });
@@ -188,6 +209,65 @@ describe("the account menu in the bar", () => {
   });
 });
 
+describe("the Appearance group", () => {
+  const radiosOf = (t: ReturnType<typeof openPage>) => t.radios().map((e) => [e.textContent, e.getAttribute("aria-checked")]);
+
+  it("between Help and Sign out: a group labelled Appearance with System, Light and Dark, the current choice checked", async () => {
+    for (const [choice, checked] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const) {
+      const t = openPage({ "GET /api/v1/session": session({ help_url: HELP }) }, fakeTheme(choice));
+      await t.settle();
+      t.$("dash-user-button").click();
+      const group = t.$("dash-menu").all().find((e) => e.getAttribute("role") === "group")!;
+      expect(group.shown).toBe(true);
+      expect(t.$(group.getAttribute("aria-labelledby")!).textContent).toBe("Appearance");
+      expect(t.radios().every((r) => group.contains(r))).toBe(true);
+      expect(radiosOf(t), choice).toEqual([["System", String(checked === "System")], ["Light", String(checked === "Light")], ["Dark", String(checked === "Dark")]]);
+      // The menu's other roles stay: every item focusable by the script only.
+      for (const r of t.radios()) expect([r.tagName, r.getAttribute("type"), r.getAttribute("tabindex")]).toEqual(["button", "button", "-1"]);
+    }
+  });
+
+  it("choosing marks it, asks DashTheme for it, and keeps the menu open with the focus on it: no request, no sign-out, no navigation", async () => {
+    const theme = fakeTheme();
+    const t = openPage({ "GET /api/v1/session": session() }, theme);
+    await t.settle();
+    const sent = t.fetched.length;
+    t.$("dash-user-button").click();
+    const [system, light, dark] = t.radios();
+    dark.focus();
+    dark.click();
+    expect(theme.sets).toEqual(["dark"]);
+    expect(radiosOf(t)).toEqual([["System", "false"], ["Light", "false"], ["Dark", "true"]]);
+    expect([t.open(), t.doc.activeElement]).toEqual([true, dark]);
+    light.click();
+    system.click();
+    expect(theme.sets).toEqual(["dark", "light", "system"]);
+    expect(radiosOf(t)).toEqual([["System", "true"], ["Light", "false"], ["Dark", "false"]]);
+    expect([t.fetched.length, t.left(), t.open()]).toEqual([sent, null, true]);
+    expect(t.$("dash-menu-signout").getAttribute("aria-busy")).toBe(null);
+  });
+
+  it("the marks are read again each time the menu opens (a choice made in another tab)", async () => {
+    const theme = fakeTheme();
+    const t = openPage({ "GET /api/v1/session": session() }, theme);
+    await t.settle();
+    t.$("dash-user-button").click();
+    t.$("dash-user-button").click();
+    theme.set("light");
+    t.$("dash-user-button").click();
+    expect(radiosOf(t)).toEqual([["System", "false"], ["Light", "true"], ["Dark", "false"]]);
+  });
+
+  it("without the theme script (it did not load), the group is hidden and the menu is the one of before", async () => {
+    const t = openPage({ "GET /api/v1/session": session({ help_url: HELP }) }, null);
+    await t.settle();
+    t.$("dash-user-button").click();
+    expect(t.items().map((e) => e.textContent)).toEqual(["Account", "Help", "Sign out"]);
+    t.doc.activeElement!.dispatch("keydown", { key: "End" });
+    expect(t.doc.activeElement?.textContent).toBe("Sign out");
+  });
+});
+
 describe("the account menu's markup", () => {
   it("is exactly this block in every dashboard page, between the tabs and the end of the bar", () => {
     const BLOCK = `  <div class="who" id="dash-who">
@@ -195,11 +275,20 @@ describe("the account menu's markup", () => {
     <ul class="who-menu" id="dash-menu" role="menu" aria-labelledby="dash-user-button" hidden>
       <li role="none"><a role="menuitem" tabindex="-1" id="dash-menu-account" href="/account">Account</a></li>
       <li role="none" id="dash-menu-help-item" hidden><a role="menuitem" tabindex="-1" id="dash-menu-help" target="_blank" rel="noopener noreferrer">Help</a></li>
+      <li role="none" class="who-group" id="dash-menu-appearance-item"><span class="who-label" id="dash-menu-appearance" aria-hidden="true">Appearance</span><ul role="group" aria-labelledby="dash-menu-appearance">
+        <li role="none"><button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" id="dash-theme-system" data-theme-choice="system">System</button></li>
+        <li role="none"><button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" id="dash-theme-light" data-theme-choice="light">Light</button></li>
+        <li role="none"><button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" id="dash-theme-dark" data-theme-choice="dark">Dark</button></li>
+      </ul></li>
       <li role="none"><button type="button" role="menuitem" tabindex="-1" id="dash-menu-signout">Sign out</button></li>
     </ul>
   </div>
 </header>`;
     expect(PAGE.split(BLOCK)).toHaveLength(2);
     expect(PAGE.indexOf("</nav>")).toBeLessThan(PAGE.indexOf(BLOCK));
+  });
+
+  it("the words are the approved ones, word for word, and the only new ones", () => {
+    expect(MENU_WORDS).toEqual({ account: "Account", help: "Help", appearance: "Appearance", system: "System", light: "Light", dark: "Dark", signOut: "Sign out", signingOut: "Signing out…" });
   });
 });

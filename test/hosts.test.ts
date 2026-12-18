@@ -262,6 +262,7 @@ const ROWS: Record<string, Row> = {
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
+  "GET /dash/theme.js": page("/dash/theme.js"),
   "GET /dash/mark.svg": page("/dash/mark.svg"),
   "GET /dash/wordmark-dark.png": page("/dash/wordmark-dark.png"),
   "GET /dash/wordmark-light.png": page("/dash/wordmark-light.png"),
@@ -484,8 +485,8 @@ describe("the host-routing matrix", () => {
     for (const key of DASH_KEYS) expect(HOST_RULES[key], key).toBe("app");
     expect(HOST_RULES[ROOT_KEY]).toBe("app-redirect");
     expect(PAGE_KEYS.length).toBe(9);
-    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts); 28: the clip editor's page, script, stylesheet and worker (src/dash/clip-routes.ts); 30: the image editor's page and its static files (src/dash/image-editor-routes.ts).
-    expect(DASH_KEYS.length).toBe(30);
+    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts); 28: the clip editor's page, script, stylesheet and worker (src/dash/clip-routes.ts); 30: the image editor's page and its static files (src/dash/image-editor-routes.ts); 31: the theme script (src/dash/theme.ts).
+    expect(DASH_KEYS.length).toBe(31);
     expect(HOST_RULES[PREVIEW_KEY]).toBe("app");
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);

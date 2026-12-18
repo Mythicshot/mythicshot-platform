@@ -42,7 +42,7 @@ const JS = "text/javascript; charset=utf-8";
 
 // ---- The wording ----
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Appearance", "System", "Light", "Dark", "Sign out", "This page needs JavaScript."];
 /** Proposed beside the mockups (not in them): the delete question's sentence, and the two empty states. */
 const QUESTION = "Its link stops working for everyone and it is removed. The copy on your computer is not touched.";
 /** Approved with the multi-select mockup: the question before deleting several, and the red line under every delete question. */
@@ -397,6 +397,7 @@ describe("the Images and GIFs pages", () => {
       const doc = new FakeDocument(withoutSourceLine(p.html));
       const all = doc.root.all();
       expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent]), p.path).toEqual([
+        ["/dash/theme.js", false, ""],
         ["/dash/dash.js", true, ""],
         [p.script, true, ""],
       ]);
@@ -416,8 +417,8 @@ describe("the Images and GIFs pages", () => {
     // The play mark is drawn by the stylesheet, on a GIF's box only.
     expect(DASH_CSS).toMatch(/\.thumb\.play::after \{[^}]*content: "";/);
     expect(DASH_CSS).not.toMatch(/@import|https?:|\/\/|expression\(/i);
-    // The only url()s are the brand's two fonts, served by this address.
-    expect([...DASH_CSS.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1])).toEqual([`"${MANROPE_PATH}"`]);
+    // The only url()s are the brand's font and, under a scheme chosen in the account menu, the wordmark's two pictures, all served by this address.
+    expect([...DASH_CSS.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1])).toEqual([`"${MANROPE_PATH}"`, '"/dash/wordmark-light.png"', '"/dash/wordmark-dark.png"']);
   });
 
   it("keep to this site: every request through Dash.api, the routes they may call, and leaving only for /signin", () => {

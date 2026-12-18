@@ -3,8 +3,8 @@
 // the token values are the brand's; every pair of colours the stylesheets put together reaches
 // its contrast in both schemes; and the type, corners and focus ring follow the brand.
 import { describe, expect, it } from "vitest";
-import { MANROPE_FACE, PAGE_BASE_CSS, PLAYER_BASE_CSS } from "../src/brand-css.ts";
-import { COLOR_TOKENS, FIXED_TOKENS, schemeTokensCss, tokensCss } from "../src/brand-tokens.ts";
+import { CHOSEN_WORDMARK_CSS, DASH_BASE_CSS, MANROPE_FACE, PAGE_BASE_CSS, PLAYER_BASE_CSS } from "../src/brand-css.ts";
+import { COLOR_TOKENS, FIXED_TOKENS, chosenSchemeCss, schemeTokensCss, tokensCss } from "../src/brand-tokens.ts";
 import { DASH_CSS, SETTINGS_SKETCH_CSS } from "../src/dash/style.ts";
 import { DOCS_CSS } from "../src/docs/site-assets.ts";
 import { SHARE_CSS } from "../src/media-assets.ts";
@@ -46,10 +46,8 @@ const BRAND: Record<string, [string, string]> = {
   "danger-fill": ["#b42323", "#b42323"],
 };
 
-/** Every stylesheet of the pages named in the restyle, as served. */
+/** Every stylesheet of the pages named in the restyle, as served, but the dashboard's (DASH_SHEET). */
 const PAGE_SHEETS: [string, string][] = [
-  // Less the Settings page's preview, a sketch of a tour page in a tour's own colours (checked on its own below).
-  ["/dash/dash.css (dashboard, terms screen)", DASH_CSS.replace(SETTINGS_SKETCH_CSS, "")],
   ["/signin/signin.css (sign-in, link, invite)", SIGNIN_CSS],
   ["/view/view.css (a restricted tour's gate)", VIEW_CSS],
   ["/s/view.css (a restricted item's gate)", MEDIA_VIEW_CSS],
@@ -57,6 +55,13 @@ const PAGE_SHEETS: [string, string][] = [
   ["/setup/setup.css (setup wizard)", SETUP_CSS],
   ["the API documentation page's own stylesheet", DOCS_CSS],
 ];
+
+/**
+ * The dashboard's stylesheet, less the Settings page's preview (a sketch of a tour page in a tour's
+ * own colours, checked on its own below). It starts with DASH_BASE_CSS: the tokens, Manrope and the
+ * colours of a scheme chosen in the account menu.
+ */
+const DASH_SHEET: [string, string] = ["/dash/dash.css (dashboard, terms screen)", DASH_CSS.replace(SETTINGS_SKETCH_CSS, "")];
 
 /** A colour written as a value: hex, a colour function, or a colour keyword (transparent and currentColor are not colours of their own). */
 const LITERAL = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(|(?<![-\w])(?:white|black|red|green|blue|gr[ae]y|silver|orange|yellow|purple|navy|teal|maroon|olive|lime|aqua|fuchsia|gold|tomato|crimson)\b/i;
@@ -122,6 +127,11 @@ describe("every stylesheet uses the one token set", () => {
   it("each page stylesheet starts with the tokens and Manrope, and writes no colour of its own", () => {
     expect(PAGE_BASE_CSS).toBe(tokensCss() + MANROPE_FACE);
     for (const [what, css] of PAGE_SHEETS) expect(literalsAfter(css, PAGE_BASE_CSS), what).toEqual([]);
+    // The dashboard's: the same, then the chosen scheme's colours, from the same table; nothing after them.
+    expect(DASH_BASE_CSS).toBe(PAGE_BASE_CSS + chosenSchemeCss());
+    expect(literalsAfter(DASH_SHEET[1], DASH_BASE_CSS), DASH_SHEET[0]).toEqual([]);
+    // No page outside the signed-in area carries the chosen scheme's colours.
+    for (const [what, css] of [...PAGE_SHEETS, ["player", PLAYER_CSS] as [string, string]]) expect(css, what).not.toContain("data-theme");
   });
 
   it("the Settings page's preview is one block of the dashboard's stylesheet, the only one with colours of its own, each in a rule of the sketch", () => {
@@ -164,7 +174,7 @@ describe("every stylesheet uses the one token set", () => {
   });
 
   it("no stylesheet declares or uses Cinzel: the name beside the mark is a picture", () => {
-    for (const [what, css] of [...PAGE_SHEETS, ["player", PLAYER_CSS] as [string, string]]) {
+    for (const [what, css] of [...PAGE_SHEETS, DASH_SHEET, ["player", PLAYER_CSS] as [string, string]]) {
       expect(css, what).not.toMatch(/cinzel/i);
       expect(css, what).not.toContain("--font-display");
     }
@@ -227,5 +237,94 @@ describe("the brand's components", () => {
 
   it("motion stops under reduced motion wherever something moves", () => {
     for (const [what, css] of sheets) if (/transition:|animation:/.test(css.replace(/transition: none/g, ""))) expect(css, what).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+});
+
+/**
+ * The value each custom property and color-scheme take on the root element, for a stylesheet's
+ * top-level rules on :root (with or without an attribute) and its prefers-color-scheme blocks: the
+ * cascade's own rule, the more specific selector first, then the later one.
+ */
+function resolved(css: string, opts: { systemDark: boolean; theme: string | null }): Record<string, string> {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  // In the stylesheet's order: a media block (its rules kept only when it matches the system's scheme), a rule, or an at-rule's block.
+  const rules: { selector: string; body: string }[] = [];
+  for (const m of plain.matchAll(/@media ([^{]+)\{((?:[^{}]*\{[^{}]*\})*)\s*\}|([^{}]+)\{([^{}]*)\}/g)) {
+    if (m[1] !== undefined) {
+      const q = m[1].trim();
+      const matches = q === "(prefers-color-scheme: dark)" ? opts.systemDark : q === "not all and (prefers-color-scheme: dark)" ? !opts.systemDark : false;
+      if (matches) for (const r of m[2].matchAll(/([^{}]+)\{([^{}]*)\}/g)) rules.push({ selector: r[1].trim(), body: r[2] });
+    } else rules.push({ selector: m[3].trim(), body: m[4] });
+  }
+  const applies = (sel: string) => {
+    if (sel === ":root") return 1;
+    const m = /^:root\[data-theme="(light|dark)"\]$/.exec(sel);
+    return m !== null && m[1] === opts.theme ? 2 : 0;
+  };
+  const out: Record<string, { value: string; spec: number; order: number }> = {};
+  for (const [order, r] of rules.entries()) {
+    const spec = applies(r.selector);
+    if (spec === 0) continue;
+    for (const d of r.body.split(";")) {
+      const at = d.indexOf(":");
+      if (at < 0) continue;
+      const name = d.slice(0, at).trim();
+      const value = d.slice(at + 1).trim();
+      const was = out[name];
+      if (was === undefined || spec > was.spec || (spec === was.spec && order > was.order)) out[name] = { value, spec, order };
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.value]));
+}
+
+describe("a scheme chosen in the account menu (data-theme on the root element)", () => {
+  const SHEET = DASH_BASE_CSS;
+  const values = (scheme: "light" | "dark") => Object.fromEntries(COLOR_TOKENS.map((t) => [`--${t.name}`, t[scheme]]));
+
+  it("System, no attribute: exactly the system's scheme, as the token CSS of before has it (light dark), in both system schemes", () => {
+    for (const systemDark of [false, true]) {
+      const got = resolved(SHEET, { systemDark, theme: null });
+      expect(got, String(systemDark)).toMatchObject(values(systemDark ? "dark" : "light"));
+      expect(got["color-scheme"]).toBe("light dark");
+      // The same as the stylesheet without the chosen blocks.
+      expect(got).toEqual(resolved(PAGE_BASE_CSS, { systemDark, theme: null }));
+    }
+  });
+
+  it("Light chosen: every light value and color-scheme light, whatever the system's scheme", () => {
+    for (const systemDark of [false, true]) {
+      const got = resolved(SHEET, { systemDark, theme: "light" });
+      expect(got, String(systemDark)).toMatchObject(values("light"));
+      expect(got["color-scheme"], String(systemDark)).toBe("light");
+    }
+  });
+
+  it("Dark chosen: every dark value and color-scheme dark, whatever the system's scheme", () => {
+    for (const systemDark of [false, true]) {
+      const got = resolved(SHEET, { systemDark, theme: "dark" });
+      expect(got, String(systemDark)).toMatchObject(values("dark"));
+      expect(got["color-scheme"], String(systemDark)).toBe("dark");
+    }
+  });
+
+  it("any other attribute value is System", () => {
+    for (const systemDark of [false, true]) expect(resolved(SHEET, { systemDark, theme: "blue" })).toEqual(resolved(PAGE_BASE_CSS, { systemDark, theme: null }));
+  });
+
+  it("the token CSS of every other page is the one of before, byte for byte: the chosen blocks are apart", () => {
+    expect(tokensCss()).not.toContain("data-theme");
+    expect(chosenSchemeCss().startsWith(':root[data-theme="light"] {\n  color-scheme: light;\n')).toBe(true);
+    expect(chosenSchemeCss()).toContain(':root[data-theme="dark"] {\n  color-scheme: dark;\n');
+    expect(chosenSchemeCss().match(/\{/g)).toHaveLength(2);
+  });
+
+  it("the wordmark follows the choice: its picture of the chosen scheme behind the <picture> (the app's own two files), the img kept for its alt", () => {
+    expect(DASH_CSS).toContain(CHOSEN_WORDMARK_CSS);
+    expect([...CHOSEN_WORDMARK_CSS.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"/dash/wordmark-light.png"', '"/dash/wordmark-dark.png"']);
+    expect(CHOSEN_WORDMARK_CSS).toContain(':root[data-theme="light"] .brand picture { background-image: url("/dash/wordmark-light.png"); }');
+    expect(CHOSEN_WORDMARK_CSS).toContain(':root[data-theme="dark"] .brand picture { background-image: url("/dash/wordmark-dark.png"); }');
+    expect(CHOSEN_WORDMARK_CSS).toContain(":root[data-theme] .brand picture img { opacity: 0; }");
+    // Every rule of it needs the attribute: without it, nothing changes.
+    for (const m of CHOSEN_WORDMARK_CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(^|\n)([^{\n]+)\{/g)) for (const sel of m[2].split(",")) expect(sel.trim()).toMatch(/^:root\[data-theme(?:="(?:light|dark)")?\] /);
   });
 });

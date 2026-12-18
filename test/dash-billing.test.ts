@@ -109,7 +109,7 @@ describe("the billing pages", () => {
       expect(html).not.toMatch(/style="/);
     }
     // The page asks the server for the client secret and the publishable key, and mounts Stripe's form in its box.
-    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price })');
+    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price, scheme: c.scheme })');
     expect(SUBSCRIBE_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
     expect(SUBSCRIBE_JS).toContain('checkout.mount("#checkout")');
     expect(SUBSCRIBE_HTML).toContain('<div class="checkout" id="checkout" data-plan="monthly" data-price="price_FAKE"></div>');
@@ -129,9 +129,10 @@ describe("the billing pages", () => {
     expect(digest).toBe("5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9");
     // Every string the script holds: ids, attributes, types, the request, the answers it acts on, the
     // frame's class and the two addresses, none of them shown, and the one sentence it may write,
-    // the page's own for a checkout refused while the prices are not known; and (p5) the box's loading line, the owner's words.
+    // the page's own for a checkout refused while the prices are not known; and (p5) the box's loading line, the owner's words;
+    // and (d1) the two words of the page's scheme, sent with the checkout, never shown.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', '"checkout-loading"', JSON.stringify(CHECKOUT_LOADING), JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', '"checkout-loading"', '"dark"', '"light"', JSON.stringify(CHECKOUT_LOADING), JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });

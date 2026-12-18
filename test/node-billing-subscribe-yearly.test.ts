@@ -103,7 +103,7 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
 describe("the Subscribe page's choice of plan", () => {
   it("asks for the yearly plan at the start, by name only, and frames the box once its form is mounted", async () => {
     const p = page();
-    expect(p.asked).toEqual([["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly" }]]);
+    expect(p.asked).toEqual([["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly", scheme: "light" }]]);
     await p.answerNext();
     expect(p.events).toEqual(["mount secret_yearly_1 #checkout", "add mounted"]);
     expect([...p.box.classes]).toEqual(["checkout", "mounted"]);
@@ -113,7 +113,7 @@ describe("the Subscribe page's choice of plan", () => {
     const p = page();
     await p.answerNext();
     await p.choose("monthly");
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly", scheme: "light" }]);
     expect(p.events.at(-1)).toBe("destroy secret_yearly_1");
     expect([...p.box.classes]).toEqual(["checkout"]);
     await p.answerNext();
@@ -133,7 +133,7 @@ describe("the Subscribe page's choice of plan", () => {
     // The yearly answer comes: monthly is chosen now, so it is not mounted and monthly is asked for.
     await p.answerNext();
     expect(p.events).toEqual([]);
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly", scheme: "light" }]);
     await p.answerNext();
     expect(p.events).toEqual(["mount secret_monthly_2 #checkout", "add mounted"]);
     expect(p.asked).toHaveLength(2);
@@ -159,7 +159,7 @@ describe("the Subscribe page's choice of plan", () => {
     expect(p.asked).toHaveLength(1);
     expect(p.timers()).toEqual([400]);
     await p.settle();
-    expect(p.asked.slice(1)).toEqual([["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]]);
+    expect(p.asked.slice(1)).toEqual([["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly", scheme: "light" }]]);
   });
 
   it("when the server says the workspace is subscribed already (a payment completed just before a change) it goes to the Account page, with no failure sentence", async () => {
@@ -186,7 +186,7 @@ describe("the Subscribe page's choice of plan", () => {
     await p.choose("yearly", false);
     expect(p.events.filter((e) => e.startsWith("mount"))).toHaveLength(1);
     await p.settle();
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly", scheme: "light" }]);
     await p.answerNext();
     expect(p.events.slice(-2)).toEqual(["mount secret_yearly_2 #checkout", "add mounted"]);
   });

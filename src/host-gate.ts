@@ -269,6 +269,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /dash/preview.css": "app",
   "GET /dash/dash.css": "app",
   "GET /dash/dash.js": "app",
+  // The appearance chosen in the account menu, the one blocking script of a dashboard page (src/dash/theme.ts).
+  "GET /dash/theme.js": "app",
   // The product's mark, shown by the dashboard's pages and the sign-in and invite pages.
   "GET /dash/mark.svg": "app",
   "GET /dash/wordmark-dark.png": "app",

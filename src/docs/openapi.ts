@@ -101,6 +101,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /dash/tours.js": "the Tours page's own script",
   "GET /dash/dash.css": "the dashboard's own stylesheet",
   "GET /dash/dash.js": "the dashboard's shared script",
+  "GET /dash/theme.js": "the dashboard's script that applies the appearance chosen in its account menu",
   "GET /dash/mark.svg": "the product's mark beside the name on the dashboard and the sign-in pages",
   "GET /dash/wordmark-dark.png": "the product's name beside the mark, drawn as a picture for dark grounds",
   "GET /dash/wordmark-light.png": "the product's name beside the mark, drawn as a picture for light grounds",

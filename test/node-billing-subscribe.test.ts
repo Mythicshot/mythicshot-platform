@@ -96,7 +96,7 @@ describe("the Subscribe page's box for Stripe's form", () => {
 
   it("asks for the checkout of the plan and the price the page carries", async () => {
     const { bodies } = await run({ stripe: "mounts", answer: "ok" });
-    expect(bodies).toEqual([{ plan: "monthly", price: "price_FAKE" }]);
+    expect(bodies).toEqual([{ plan: "monthly", price: "price_FAKE", scheme: "light" }]);
   });
 
   it("stays unframed when the failure sentence shows instead of the form", async () => {
