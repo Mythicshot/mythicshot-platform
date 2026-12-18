@@ -96,24 +96,44 @@ const ID_PARAM = ":id{idea_[0-9a-f]{24}}";
 /**
  * Characters an idea's text refuses beyond the workspace name's hidden set (hasHidden, src/workspace-name.ts, which
  * is left as it is so existing names keep validating): the tag characters (U+E0000 to U+E007F), the variation
- * selectors (U+FE00 to U+FE0F and U+E0100 to U+E01EF), the interlinear annotation characters (U+FFF9 to U+FFFB) and
+ * selectors U+FE00 to U+FE0D and U+E0100 to U+E01EF, the interlinear annotation characters (U+FFF9 to U+FFFB) and
  * the musical formatting characters that show as nothing (U+1D173 to U+1D17A). Text shown to everyone on the board
- * may hold nothing a reader cannot see.
+ * may hold nothing a reader cannot see. The text and emoji selectors (U+FE0E, U+FE0F) are kept apart: see
+ * ideaTextHidden.
  */
 const IDEA_HIDDEN_RANGES: readonly [number, number][] = [
   [0xe0000, 0xe007f],
-  [0xfe00, 0xfe0f],
+  [0xfe00, 0xfe0d],
   [0xe0100, 0xe01ef],
   [0xfff9, 0xfffb],
   [0x1d173, 0x1d17a],
 ];
 
-/** True when the text holds a character hasHidden refuses, or one of IDEA_HIDDEN_RANGES. */
-export function ideaTextHidden(s: string): boolean {
-  if (hasHidden(s)) return true;
+/** True for one character the board refuses wherever it stands: hasHidden's set, or IDEA_HIDDEN_RANGES. */
+function boardHidden(ch: string): boolean {
+  if (hasHidden(ch)) return true;
+  const c = ch.codePointAt(0) as number;
+  for (const [lo, hi] of IDEA_HIDDEN_RANGES) if (c >= lo && c <= hi) return true;
+  return false;
+}
+
+/**
+ * True when the text holds a character the board refuses. The text and emoji selectors (U+FE0E, U+FE0F), which a
+ * keyboard writes by itself after an ordinary emoji ("❤️", "©️", "1️⃣"), are taken only directly after a visible
+ * character: never first, never after white space, another selector or a refused character, never two in a row.
+ * `lineBreaks`: a description, where a line break (\n) is taken too.
+ */
+export function ideaTextHidden(s: string, lineBreaks = false): boolean {
+  let prev: string | null = null;
   for (const ch of s) {
-    const c = ch.codePointAt(0) as number;
-    for (const [lo, hi] of IDEA_HIDDEN_RANGES) if (c >= lo && c <= hi) return true;
+    if (lineBreaks && ch === "\n") {
+      // A line break, in a description only: white space, so no selector may follow it.
+    } else if (ch === "\ufe0e" || ch === "\ufe0f") {
+      if (prev === null || prev === "\ufe0e" || prev === "\ufe0f" || /\s/u.test(prev) || boardHidden(prev)) return true;
+    } else if (boardHidden(ch)) {
+      return true;
+    }
+    prev = ch;
   }
   return false;
 }
@@ -130,7 +150,7 @@ export function titleOk(v: unknown): v is string {
 
 /** A description: text of 1 to BODY_MAX characters, not blank, nothing hidden but line breaks (\n). */
 export function bodyOk(v: unknown): v is string {
-  return typeof v === "string" && v.length >= 1 && v.length <= BODY_MAX && !ideaTextBlank(v) && !ideaTextHidden(v.replaceAll("\n", ""));
+  return typeof v === "string" && v.length >= 1 && v.length <= BODY_MAX && !ideaTextBlank(v) && !ideaTextHidden(v, true);
 }
 
 /** A decline reason as sent: null or "" for none; else one line of at most REASON_MAX characters, not blank, nothing hidden. Answers the reason to store, or undefined when it is not one. */

@@ -3,6 +3,7 @@
 // test/isolation.test.ts; removing an account is in test/ideas-removal.test.ts.
 import { describe, expect, it } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
+import { auditStatement } from "../src/audit.ts";
 import { auditTrim } from "../src/audit-trim.ts";
 import { shownId } from "../src/audit-view.ts";
 import { createApp } from "../src/app.ts";
@@ -183,13 +184,14 @@ describe("posting an idea", () => {
       // Characters that show as nothing, refused on the board beyond a workspace name's rule (rework round 1).
       [{ ...ok, title: "\u2800\u2800" }, 400, "bad_title"],
       [{ ...ok, title: "tag\u{e0041}here" }, 400, "bad_title"],
-      [{ ...ok, title: "vs\ufe0fhere" }, 400, "bad_title"],
+      [{ ...ok, title: "vs\ufe0chere" }, 400, "bad_title"],
       [{ ...ok, title: "vs\u{e0100}here" }, 400, "bad_title"],
       [{ ...ok, title: "note\ufff9here" }, 400, "bad_title"],
       [{ ...ok, title: "music\u{1d173}here" }, 400, "bad_title"],
       [{ ...ok, body: "\u2800\n\u2800" }, 400, "bad_body"],
       [{ ...ok, body: "tag\u{e007f}here" }, 400, "bad_body"],
       [{ ...ok, body: "vs\ufe00here" }, 400, "bad_body"],
+      [{ ...ok, body: "line\n\ufe0fhere" }, 400, "bad_body"],
       [{ ...ok, body: "note\ufffbhere" }, 400, "bad_body"],
       [{ ...ok, body: "music\u{1d17a}here" }, 400, "bad_body"],
       [{ ...ok, body: "" }, 400, "bad_body"],
@@ -553,11 +555,37 @@ describe("rework round 1", () => {
     const b = await board();
     const m = await b.person("mara");
     const id = await b.post(m, "Idea");
-    for (const reason of ["\u2800", "tag\u{e0041}", "vs\ufe0f", "note\ufffa", "music\u{1d175}"]) expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${id}/decline`, { reason })).json.error, reason).toBe("bad_reason");
+    for (const reason of ["\u2800", "tag\u{e0041}", "vs\ufe0d", " \ufe0f", "note\ufffa", "music\u{1d175}"]) expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${id}/decline`, { reason })).json.error, reason).toBe("bad_reason");
     expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "\u2800", body: "B", area: "other" })).json.error).toBe("bad_title");
-    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "T", body: "x\ufe0e", area: "other" })).json.error).toBe("bad_body");
+    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "T", body: "x\ufe0e\ufe0e", area: "other" })).json.error).toBe("bad_body");
     // An ordinary emoji and accented text stay text.
     expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "Café 😀 ⠁", body: "Body", area: "other" })).status).toBe(200);
+  });
+
+  it("round 2: an emoji a keyboard writes (a selector right after a visible character, a keycap) is text, in a title, a description and a decline reason; a selector anywhere else is refused", async () => {
+    const { titleOk, bodyOk, reasonOf } = await import("../src/ideas.ts");
+    const good = ["I \u2764\ufe0f it", "1\ufe0f\u20e3 first", "\u00a9\ufe0f 2026", "\u2764\ufe0f", "text \u2764\ufe0e style", "Line one\n\u2764\ufe0f"];
+    for (const t of good) {
+      if (!t.includes("\n")) expect(titleOk(t), t).toBe(true);
+      if (!t.includes("\n")) expect(reasonOf(t), t).toBe(t);
+      expect(bodyOk(t), t).toBe(true);
+    }
+    const bad = ["\ufe0f", "\ufe0fstart", "two\u2764\ufe0f\ufe0f", "after \ufe0f space", "\ufe0f\ufe0f", "\ufe0e", "zwj\u200d\ufe0f", "tag\u{e0041}\ufe0f"];
+    for (const t of bad) {
+      expect(titleOk(t), t).toBe(false);
+      expect(bodyOk(t), t).toBe(false);
+      expect(reasonOf(t), t).toBeUndefined();
+    }
+    expect(bodyOk("line\n\ufe0f")).toBe(false);
+    // Through the API too.
+    const b = await board();
+    const m = await b.person("mara");
+    for (const [i, t] of ["I \u2764\ufe0f it", "1\ufe0f\u20e3 first", "\u00a9\ufe0f 2026"].entries()) {
+      const r = await b.ask(m, "POST", "/api/v1/ideas", { title: t, body: t, area: "other" });
+      expect([r.status, r.json.title, r.json.body], t).toEqual([201, t, t]);
+      expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${r.json.id}/decline`, { reason: t })).json.idea?.decline_reason, `reason ${i}`).toBe(t);
+    }
+    for (const t of ["\ufe0f", "a\ufe0f\ufe0f", "a \ufe0f"]) expect((await b.ask(m, "POST", "/api/v1/ideas", { title: t, body: "B", area: "other" })).json.error, t).toBe("bad_title");
   });
 
   it("the roadmap holds public ideas only: a waiting, declined, hidden or merged one with a status is never on it", async () => {
@@ -691,14 +719,40 @@ describe("rework round 1", () => {
     expect((await b.deps.db.first<{ title: string }>("SELECT title FROM idea WHERE id = ?", [id]))!.title).toBe("Third");
   });
 
-  it("on a database before migration 0052 the audit trim still deletes, without the board's table", async () => {
+  it("on a database before migration 0052 the audit trim still deletes its due rows, without the board's table", async () => {
     const before = await makeDepsBefore((name) => name < "0052");
     let now = T0;
     before.deps.now = () => now;
-    await seedAccount(before.deps, { username: "boss", admin: true });
+    const user = await seedAccount(before.deps, { username: "boss", admin: true });
+    await before.deps.db.batch([1, 2, 3].map(() => auditStatement(before.deps, { event: "signin", userId: user.userId, workspaceId: user.workspaceId })));
+    const due = (await before.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit"))!.n;
+    expect(due).toBeGreaterThanOrEqual(3);
     now += 40 * 86_400_000;
-    await seedAccount(before.deps, { username: "late" });
     const s = await auditTrim(before.deps, { keepDays: 30, adminKeepDays: 30, remove: true, allowLarge: true });
-    expect(s.mode).toBe("deleted");
+    expect([s.mode, s.deleted]).toEqual(["deleted", due]);
+    // Only the trim's own record is left.
+    expect(await before.deps.db.all("SELECT event FROM audit")).toEqual([{ event: "audit_trimmed" }]);
   });
+
+  it("a trim stopped after a few small batches deletes the idea_change rows of those batches' audit rows only", async () => {
+    const b = await board();
+    const m = await b.person("mara");
+    const id = await b.post(m, "Title 0", "Body", "tours");
+    for (let i = 1; i <= 8; i++) {
+      b.tick(1000);
+      expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: `Title ${i}`, body: "Body", area: "tours" })).status).toBe(200);
+    }
+    expect((await counts(b.deps))!.changes).toBe(8);
+    b.tick(40 * 86_400_000);
+    const s = await auditTrim(b.deps, { keepDays: 30, adminKeepDays: 30, remove: true, allowLarge: true, batch: 2, maxBatches: 2 });
+    expect([s.deleted, s.stoppedEarly]).toEqual([4, true]);
+    // Every idea_change row whose audit row is still there is still there; the gone ones belonged to deleted rows.
+    const left = await b.deps.db.all<{ audit_id: string; present: number }>("SELECT c.audit_id, EXISTS (SELECT 1 FROM audit a WHERE a.id = c.audit_id) AS present FROM idea_change c");
+    expect(left.every((r) => r.present === 1)).toBe(true);
+    const named = (await b.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE event = 'idea_edited'"))!.n;
+    expect(left.length).toBe(named);
+    expect(named).toBeGreaterThan(0);
+    expect(named).toBeLessThan(8);
+  });
+
 });
