@@ -51,6 +51,7 @@ import { beforeDirectToo, removeWorkspacePuts } from "./direct-record.ts";
 import { usageOf } from "./usage.ts";
 import { trialAddressHash, trialUsedStatement } from "./signup.ts";
 import { isBeforeOpenSignup } from "./billing-rules.ts";
+import { ideaStatements, isBeforeIdeas } from "./idea-removal.ts";
 
 /** Tours one batch of a delete removes as rows (each recorded with its files, as a tour's own delete does). */
 export const TOURS_PER_BATCH = 5;
@@ -201,7 +202,7 @@ function stopPublishes(ws: string, now: number): Stmt[] {
  * and the workspace. Everything here is named by the account's or the workspace's id, or by a
  * counter key made from them, so nothing of another workspace can be reached.
  */
-async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean, trialToo?: boolean, dormantToo?: boolean, noticeToo?: boolean) => Stmt[]> {
+async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean, trialToo?: boolean, dormantToo?: boolean, noticeToo?: boolean, ideasToo?: boolean) => Stmt[]> {
   const ws = t.workspace_id;
   const uid = t.id;
   // The rate counters keyed to the account: its own, its workspace's, and its own requests
@@ -242,7 +243,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
   // removed with its file before (removeWorkspacePuts), so none may be left. Only on a site whose files
   // are on disk, where no row can name a file of this site's, does a row left go with the workspace
   // below without a storage call. `direct` false: a database 0034 has not reached.
-  return (direct, trialToo = true, dormantToo = true, noticeToo = true) => {
+  return (direct, trialToo = true, dormantToo = true, noticeToo = true, ideasToo = true) => {
     const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && directObjectsOf(deps) !== undefined ? ["direct_put"] : [])];
     const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
     return [
@@ -263,6 +264,11 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
       // version is kept, and so do the audit rows of the agreements, ids only.
       { sql: "DELETE FROM terms_agreement WHERE user_id = ?", params: [uid] },
       { sql: "DELETE FROM signin_method WHERE user_id = ?", params: [uid] },
+      // The ideas board (migration 0052, src/ideas.ts; the owner's rule, Plan 22): the account's votes are deleted,
+      // and its ideas stay on the board with no author. Before the account's row, which both name (a foreign key on
+      // both targets, so a removal that missed either would fail, never leave an id naming nobody). `ideasToo` false
+      // on a database before 0052, which has neither table.
+      ...(ideasToo ? ideaStatements(uid) : []),
       { sql: "DELETE FROM membership WHERE user_id = ? AND workspace_id = ?", params: [uid, ws] },
       { sql: "DELETE FROM user WHERE id = ? AND status = 'disabled'", params: [uid] },
       // The checkouts this site made for it (migration 0021), which name the workspace.
@@ -468,15 +474,16 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
     // before 0047 without the dormant warnings' table, and before 0044 without the trial's record too.
     const last = await finalStatements(d, t, adminId);
     const send = async (direct: boolean) => {
-      // On a database before migration 0049 without the deletion notice's tables, before 0047 without the
-      // dormant warnings' table too, and before 0044 without the trial's record as well.
-      const tries: [boolean, boolean, boolean][] = [[true, true, true], [true, true, false], [true, false, false], [false, false, false]];
+      // On a database before migration 0052 without the ideas board's tables, before 0049 without the deletion
+      // notice's tables too, before 0047 without the dormant warnings' table as well, and before 0044 without the
+      // trial's record also.
+      const tries: [boolean, boolean, boolean, boolean][] = [[true, true, true, true], [true, true, true, false], [true, true, false, false], [true, false, false, false], [false, false, false, false]];
       for (let i = 0; ; i++) {
         try {
           await d.db.batch(last(direct, ...tries[i]!));
           return;
         } catch (err) {
-          if (i === tries.length - 1 || !(isBeforeOpenSignup(err) || isBeforeContentRemoved(err) || isBeforeDeletionNotice(err))) throw err;
+          if (i === tries.length - 1 || !(isBeforeOpenSignup(err) || isBeforeContentRemoved(err) || isBeforeDeletionNotice(err) || isBeforeIdeas(err))) throw err;
         }
       }
     };

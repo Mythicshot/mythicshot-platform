@@ -9,6 +9,7 @@ import { canonicalAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
+import { ideasBoardSetting, ideasUrlConfig } from "../ideas-settings.ts";
 import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
@@ -42,6 +43,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "DIRECT_UPLOADS",
   "EMBEDDING",
   "SIGNUP", "SIGNUP_DAILY_LIMIT", "SIGNUP_NEXT_URL",
+  "IDEAS_BOARD", "IDEAS_URL",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
 ];
@@ -102,6 +104,11 @@ export const NODE_SETTINGS: readonly string[] = [
  * unless set) new accounts a day (signupSetting, src/signup.ts); only that exact value is open.
  * Unset, empty, invite or anything else is invite-only, and the config then has no such key. It
  * never stops the start: the entry writes the one line for a value that cannot be used.
+ * IDEAS_BOARD=on (exactly) makes this install run the ideas board (ideasBoardSetting, src/ideas-settings.ts);
+ * unset, empty, off or anything else is off, and the config then has no such key. IDEAS_URL is where the
+ * dashboard's link to the board leads (ideasUrlConfig): unset or empty, the config has no such key and the link is
+ * the product's own board; off is no link, and so is a value that is not a usable https address. Neither ever stops the start: the entry writes the one
+ * line for a value that cannot be used.
  * DIRECT_UPLOADS=on (exactly) lets a site whose files are on R2 hand out upload addresses for the
  * parts of images and clips (directUploadsSetting, src/direct.ts). Unset, empty or off is off, and
  * the config has no such key; any other value is off too, and the entry writes the one line for
@@ -197,6 +204,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...signupConfig(env.SIGNUP, env.SIGNUP_DAILY_LIMIT),
     // Where a new account made by sign-up lands once (src/signup.ts): only a usable address, never a reason to stop.
     ...signupNextConfig(env.SIGNUP_NEXT_URL),
+    // The ideas board (src/ideas.ts): on only with IDEAS_BOARD=on exactly; the link as IDEAS_URL says (ideasUrlConfig).
+    ...(ideasBoardSetting(env.IDEAS_BOARD).on ? { ideasBoard: true as const } : {}),
+    ...ideasUrlConfig(env.IDEAS_URL),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };

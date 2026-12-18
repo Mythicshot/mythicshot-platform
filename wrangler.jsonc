@@ -95,6 +95,11 @@
     // with one line in the log. `npm run setup:cloudflare` keeps both the same way, and
     // SIGNUP_NEXT_URL too: optional, the https address a new account made by sign-up lands on once.
     //
+    // IDEAS_BOARD and IDEAS_URL: not listed here either. Optional: "IDEAS_BOARD": "on" makes this install run
+    // the ideas board (src/ideas.ts); unset, empty or "off": off, the default. "IDEAS_URL" is where the
+    // dashboard's link to an ideas board leads: unset or empty, the product's own board; "off", no link.
+    // `npm run setup:cloudflare` keeps both the same way.
+    //
     // OPERATOR_MAIL_TO: not listed here either. Optional: the operator's address for the
     // monitor's mails (src/monitor.ts), read by the scheduled handler only, which sends them
     // through the mail settings below. `npm run setup:cloudflare` keeps it the same way.

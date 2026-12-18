@@ -43,6 +43,7 @@ import { useViewerGate } from "../src/viewers.ts";
 import { ORIGIN, clone, fixtures, gif, jpeg, logoPng, mp4, png, send, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 import { check, deref, KEYWORDS, keywordsOf } from "./openapi-schema.ts";
 import { sessionOf, withBilling } from "./fake-stripe.ts";
+import { IDEAS_ROUTE_KEYS } from "./ideas-kit.ts";
 
 /**
  * Documented cases no test reaches, each with the reason. A case is written as the last
@@ -2258,6 +2259,16 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect([answer.status, answer.json.help_url]).toEqual([200, "https://www.example.com/help/"]);
   });
 
+  it("the session's answer on a site that runs the ideas board, with IDEAS_URL off, carries ideas_board and no ideas_url, as documented", async () => {
+    const { deps } = await makeDeps({ ideasBoard: true, ideasUrl: null });
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const answer = await api.call("GET", "/api/v1/session", { headers: { cookie: `${SESSION_COOKIE}=${made.secret}` } });
+    expect([answer.status, answer.json.ideas_board, "ideas_url" in answer.json]).toEqual([200, true, false]);
+  });
+
   it("every answer of the site's terms is as documented", async () => {
     const { deps } = await makeDeps();
     deps.now = () => 1_800_000_000_000;
@@ -3044,9 +3055,12 @@ describe("the error codes in the code", () => {
     // Changing plan (src/plan-change.ts, Plan 14): its two routes are the Billing card's own, left out of the
     // description (UNDOCUMENTED_ROUTES), and it answers no described route.
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["POST /api/v1/billing/plan-change/preview", "POST /api/v1/billing/plan-change", "POST /api/v1/billing/plan-change/undo"]));
+    // The ideas board (src/ideas.ts, Plan 22): its routes are its own pages' and the Admin page's, left out of the
+    // description (UNDOCUMENTED_ROUTES) until its pages are built, and it answers no described route.
+    expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining([...IDEAS_ROUTE_KEYS]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/admin-edit.ts", "../src/audit-view.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/plan-change.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/admin-edit.ts", "../src/audit-view.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/ideas.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/plan-change.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

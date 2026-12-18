@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.127 (2026-12-18)
+
+- The groundwork for an Ideas board, where signed-in people can suggest and vote on ideas and an admin decides what becomes public. It is switched off unless an install sets `IDEAS_BOARD=on`, and it has no pages yet.
+- Every install's session answer names where its "Suggest an idea" link leads (`IDEAS_URL`; the word `off` means no link).
+- "ideas" is now a reserved username.
+- When an account is removed, its votes on the board are deleted and its ideas stay without an author.
+
 ## 0.1.126 (2026-12-18)
 
 - An Appearance choice in the account menu: System, Light or Dark. It is remembered in this browser and applies to every signed-in page from the first moment the page shows.

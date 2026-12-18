@@ -33,6 +33,7 @@ import { parseTerms, publishTerms } from "../src/terms.ts";
 import { ORIGIN, send, type Call } from "./bundle.ts";
 import { withBilling } from "./fake-stripe.ts";
 import { EVERY_ROUTE_CONFIG, withSignup } from "./signup-kit.ts";
+import { withIdeas } from "./ideas-kit.ts";
 
 type Kind = "held" | "open" | "page" | "none";
 type Sample = { method: string; path: string; json?: unknown; body?: string };
@@ -306,6 +307,24 @@ const GATE: Record<string, Entry> = {
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": none("GET", "/fonts/manrope.ttf"),
   "GET /fonts/manrope-OFL.txt": none("GET", "/fonts/manrope-OFL.txt"),
   "GET /brand/wordmark-dark.png": none("GET", "/brand/wordmark-dark.png"),
+  // The ideas board (src/ideas.ts), with IDEAS_BOARD=on: its public reads take no session (a session that waits for
+  // the terms reads as none, and adds nothing); posting, voting and "mine" are a session's, held like the rest; the
+  // admin's review is held for the admin like every admin route.
+  "GET /api/v1/ideas": none("GET", "/api/v1/ideas"),
+  "GET /api/v1/ideas/roadmap": none("GET", "/api/v1/ideas/roadmap"),
+  "GET /api/v1/ideas/:id{idea_[0-9a-f]{24}}": none("GET", `/api/v1/ideas/idea_${Z24}`),
+  "GET /api/v1/ideas/mine": held("GET", "/api/v1/ideas/mine"),
+  "POST /api/v1/ideas": held("POST", "/api/v1/ideas", { title: "Gate", body: "Gate", area: "other" }),
+  "PUT /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": held("PUT", `/api/v1/ideas/idea_${Z24}/vote`),
+  "DELETE /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": held("DELETE", `/api/v1/ideas/idea_${Z24}/vote`),
+  "GET /api/v1/admin/ideas": heldAdmin("GET", "/api/v1/admin/ideas"),
+  "POST /api/v1/admin/ideas/:id/approve": heldAdmin("POST", `/api/v1/admin/ideas/idea_${Z24}/approve`),
+  "POST /api/v1/admin/ideas/:id/decline": heldAdmin("POST", `/api/v1/admin/ideas/idea_${Z24}/decline`, { reason: null }),
+  "POST /api/v1/admin/ideas/:id/hide": heldAdmin("POST", `/api/v1/admin/ideas/idea_${Z24}/hide`),
+  "POST /api/v1/admin/ideas/:id/unhide": heldAdmin("POST", `/api/v1/admin/ideas/idea_${Z24}/unhide`),
+  "POST /api/v1/admin/ideas/:id/merge": heldAdmin("POST", `/api/v1/admin/ideas/idea_${Z24}/merge`, { into: `idea_${Z24}` }),
+  "PUT /api/v1/admin/ideas/:id": heldAdmin("PUT", `/api/v1/admin/ideas/idea_${Z24}`, { title: "Gate", body: "Gate", area: "other" }),
+  "PUT /api/v1/admin/ideas/:id/roadmap": heldAdmin("PUT", `/api/v1/admin/ideas/idea_${Z24}/roadmap`, { status: "planned", version: null }),
   "GET /api/v1/openapi.json": none("GET", "/api/v1/openapi.json"),
   "GET /api/v1/openapi.yaml": none("GET", "/api/v1/openapi.yaml"),
 };
@@ -335,7 +354,7 @@ function gateProblems(routes: string[], gate: Record<string, Entry> = GATE): str
   return problems;
 }
 
-// With billing on and sign-up open, so their routes are classified too (without the settings they do not exist: test/billing.test.ts, test/signup.test.ts).
+// With billing on, sign-up open and the ideas board on, so their routes are classified too (without the settings they do not exist: test/billing.test.ts, test/signup.test.ts).
 const routes = () => routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps));
 
 describe("every route is classified for the terms", () => {
@@ -420,6 +439,7 @@ async function world() {
   const ctx = await makeDeps();
   const stripe = withBilling(ctx.deps);
   withSignup(ctx.deps);
+  withIdeas(ctx.deps);
   let now = T0;
   ctx.deps.now = () => now;
   const admin = await seedAccount(ctx.deps, { username: "owner", admin: true });
@@ -448,7 +468,8 @@ describe("before the account agrees to the site's terms", () => {
     // 93: the audit record's read and its CSV file (src/audit-view.ts).
     // 95: changing plan's preview and confirmation (src/plan-change.ts, Plan 14), with billing.
     // 96: the undo of a move to Personal scheduled at Stripe (Plan 14 step 3).
-    expect(heldKeys.length).toBe(96);
+    // 108: the ideas board's four signed-in requests and the admin's eight (src/ideas.ts), with IDEAS_BOARD=on.
+    expect(heldKeys.length).toBe(108);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

@@ -114,7 +114,7 @@ describe("the settings switch", () => {
       }
     }
     const session = await asSession(off.deps, "GET", "/api/v1/session", off.sa.headers);
-    expect(Object.keys(session.json).sort()).toEqual(["account", "csrf", "download_url", "email_change", "limits", "session", "workspace"]);
+    expect(Object.keys(session.json).sort()).toEqual(["account", "csrf", "download_url", "email_change", "ideas_url", "limits", "session", "workspace"]);
     // A workspace long past 90 days uploads, and has the site's default allowance.
     off.advance(TRIAL_MS + 10 * DAY);
     expect((await usageOf(off.deps, off.a.workspaceId)).allowance).toBe(1_000_000);

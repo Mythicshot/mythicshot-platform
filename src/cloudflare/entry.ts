@@ -17,6 +17,7 @@ import { runTick, type JobRunner, type RunnerContext, type TickResult } from "..
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { embeddingSetting } from "../embed.ts";
+import { ideasBoardSetting, ideasUrlConfig, ideasUrlSetting } from "../ideas-settings.ts";
 import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, helpUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
@@ -42,6 +43,8 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * EMBEDDING, which an install sets to on to let tours be shown inside other websites, or
  * SIGNUP, which an install sets to open to let anyone make an account, with SIGNUP_DAILY_LIMIT and
  * SIGNUP_NEXT_URL, or
+ * IDEAS_BOARD, which an install sets to on to run the ideas board, and IDEAS_URL, where the dashboard's link to
+ * the board leads (unset or empty: the product's own board; off: no link), or
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the three billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
@@ -61,7 +64,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
  * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_ADMIN_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; IDEAS_BOARD?: unknown; IDEAS_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_ADMIN_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -186,6 +189,9 @@ export function depsFromEnv(
     ...signupConfigOf(env),
     // Where a new account made by sign-up lands once (src/signup.ts): only a usable address.
     ...(signupNextUrlSetting(env.SIGNUP_NEXT_URL).url === null ? {} : { signupNextUrl: signupNextUrlSetting(env.SIGNUP_NEXT_URL).url as string }),
+    // The ideas board (src/ideas.ts): on only with IDEAS_BOARD=on exactly; the link as IDEAS_URL says (ideasUrlConfig).
+    ...(ideasBoardSetting(env.IDEAS_BOARD).on ? { ideasBoard: true as const } : {}),
+    ...ideasUrlConfig(env.IDEAS_URL),
     // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
     ...(directUploadsFromWorkerEnv(env) ? { directUploads: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
@@ -322,6 +328,8 @@ let downloadSaid = false;
 let homeSaid = false;
 /** Whether this isolate has said the line for an EMBEDDING that is neither on nor off. */
 let embeddingSaid = false;
+/** Whether this isolate has said the lines for the ideas board's settings that cannot be used. */
+let ideasSaid = false;
 /** Whether this isolate has said the lines for open sign-up's settings that cannot be used. */
 let signupSaid = false;
 
@@ -638,6 +646,12 @@ export default {
       for (const line of signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT).problems) console.error(line);
       const signupNext = signupNextUrlSetting(env.SIGNUP_NEXT_URL);
       if (signupNext.problem !== null) console.error(signupNext.problem);
+    }
+    // Nor do the ideas board's settings: an IDEAS_BOARD that is neither on nor off leaves the board off, an IDEAS_URL
+    // that cannot be used leaves no link; each one fixed line, which holds no value, is written once for the life of the isolate.
+    if (!ideasSaid) {
+      ideasSaid = true;
+      for (const problem of [ideasBoardSetting(env.IDEAS_BOARD).problem, ideasUrlSetting(env.IDEAS_URL).problem]) if (problem !== null) console.error(problem);
     }
     // Nor do sign-in lifetimes that cannot be used: each is its default, and its one fixed
     // line, which holds no value, is written once for the life of the isolate.

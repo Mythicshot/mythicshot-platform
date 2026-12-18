@@ -13,6 +13,7 @@ import { setClientAddress } from "../src/client.ts";
 import { DASH_LINK_PAGES, DASH_PAGES, TERMS_PAGE } from "../src/dash/routes.ts";
 import { ADMIN_BILLING_ROUTE_KEYS, BILLING_ROUTE_KEYS, withBilling } from "./fake-stripe.ts";
 import { SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
+import { IDEAS_ROUTE_KEYS, withIdeas } from "./ideas-kit.ts";
 import { HOST_RULES, hostGate, type HostRule } from "../src/host-gate.ts";
 import { HOST_ROLES, type HostRole, type Hosts } from "../src/hosts.ts";
 import type { Deps } from "../src/ports.ts";
@@ -458,7 +459,7 @@ describe("the host-routing matrix", () => {
     expect(lacking(rules, routes), "add a rule to HOST_RULES in src/host-gate.ts for each of these routes").toEqual([]);
     expect(lacking(KEYS, routes), "add a row to ROWS in test/hosts.test.ts for each of these routes").toEqual([]);
     // Billing's routes exist only with the Stripe settings, and open sign-up's only with SIGNUP=open; their rules are checked in the tests below.
-    expect(lacking([...routes, ...BILLING_ROUTE_KEYS, ...ADMIN_BILLING_ROUTE_KEYS, ...SIGNUP_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
+    expect(lacking([...routes, ...BILLING_ROUTE_KEYS, ...ADMIN_BILLING_ROUTE_KEYS, ...SIGNUP_ROUTE_KEYS, ...IDEAS_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
     expect(lacking(routes, KEYS), "remove these keys from ROWS in test/hosts.test.ts: no route has them").toEqual([]);
     // Each row's sample request reaches its own route and no other.
     for (const key of KEYS) {
@@ -533,6 +534,29 @@ describe("the host-routing matrix", () => {
       expect(onApp.status, key).toBe(method === "POST" ? 404 : 200);
       if (method === "POST") expect(onApp.json.error, key).toBe("signup_invalid");
       expectNotHere(await send(deps, method, path, { origin: TOURS, ...body }), key);
+      expectMisdirected(await send(deps, method, path, { origin: UNKNOWN, ...body }), key);
+    }
+  });
+
+  it("the ideas board's routes, with IDEAS_BOARD=on, live on the app address alone: 404 on the tours and img addresses and 421 on an unknown host; without it they do not exist", async () => {
+    const { deps } = await threeAddress();
+    const without = createApp(deps);
+    expect(IDEAS_ROUTE_KEYS.filter((k) => without.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    withIdeas(deps);
+    const app = createApp(deps);
+    expect(IDEAS_ROUTE_KEYS.filter((k) => !app.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    const idea = `idea_${"0".repeat(24)}`;
+    for (const key of IDEAS_ROUTE_KEYS) {
+      expect(HOST_RULES[key], key).toBe("app");
+      const [method, route] = key.split(" ") as [string, string];
+      const path = route.replace(":id{idea_[0-9a-f]{24}}", idea).replace(":id", idea);
+      const body = method === "GET" ? {} : { body: "{}", headers: { "content-type": "application/json", origin: APP } };
+      // On the app address: the public reads answer anyone (an id nobody has is the one 404), the rest refuse a caller with no session.
+      const onApp = await send(deps, method, path, { origin: APP, ...body });
+      const want = key.includes("/admin/") ? 404 : method !== "GET" || key === "GET /api/v1/ideas/mine" ? 401 : key.includes(":id") ? 404 : 200;
+      expect(onApp.status, key).toBe(want);
+      expectNotHere(await send(deps, method, path, { origin: TOURS, ...body }), key);
+      expectNotHere(await send(deps, method, path, { origin: IMG, ...body }), key);
       expectMisdirected(await send(deps, method, path, { origin: UNKNOWN, ...body }), key);
     }
   });

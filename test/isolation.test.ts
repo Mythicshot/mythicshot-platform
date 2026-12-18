@@ -64,6 +64,7 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { openapi, type OpenApiDoc } from "../src/docs/openapi.ts";
 import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe, checkoutBody } from "./fake-stripe.ts";
 import { EVERY_ROUTE_CONFIG, SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
+import { IDEAS_ROUTE_KEYS, withIdeas } from "./ideas-kit.ts";
 import { TRIAL_BYTES } from "../src/billing-rules.ts";
 import type { Hosts } from "../src/hosts.ts";
 import type { Deps } from "../src/ports.ts";
@@ -2066,8 +2067,9 @@ describe("one workspace against another", () => {
   it("open sign-up's routes are the only ones beyond this table, and a signed-up account's workspace is new and reaches nothing of either workspace", SLOW, async () => {
     // The tables above are the route table of an invite-only site with billing; open sign-up adds exactly
     // its four routes, which take no credential (as an invite's two) or are fixed text.
+    // The ideas board's routes are the others beyond it, each in IDEAS below with a test of their own.
     const extra = routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps)).filter((k) => !routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps)).includes(k));
-    expect(extra.sort()).toEqual([...SIGNUP_ROUTE_KEYS].sort());
+    expect(extra.sort()).toEqual([...SIGNUP_ROUTE_KEYS, ...IDEAS_ROUTE_KEYS].sort());
     const w = await build();
     const { deps, a, b } = w;
     withSignup(deps);
@@ -2690,4 +2692,105 @@ describe("a viewer cookie", () => {
       expect(await deps.db.all(`SELECT email FROM ${kind === "tour" ? "viewer_session" : "media_viewer_session"}`)).toEqual([{ email: a.email }]);
     });
   }
+});
+
+// ---- The ideas board (Plan 22, src/ideas.ts) ----
+
+/**
+ * The ideas board's routes, which exist only with IDEAS_BOARD=on, so they are in none of the tables above (an
+ * invite-only site with billing): ideas belong to the whole site, never to a workspace, which is the first data people
+ * write that does. Each with who may call it and why it reaches no workspace. The test below sends every one of them by
+ * every credential of both sides and by nobody, and checks that nothing of either workspace changes and that no answer
+ * holds any name of either: no account id, username or address, and no workspace id or name, to anyone.
+ */
+const IDEAS: Record<string, { who: "anyone" | "session" | "admin"; reason: string }> = {
+  "GET /api/v1/ideas": { who: "anyone", reason: "the public ideas of the whole site, with counts of votes; with a session, whether that account voted; never an author" },
+  "GET /api/v1/ideas/roadmap": { who: "anyone", reason: "the same public ideas grouped by version; never an author" },
+  "GET /api/v1/ideas/:id{idea_[0-9a-f]{24}}": { who: "anyone", reason: "one public idea by its random id, or where a merged one went; anything else the one 404; never an author" },
+  "GET /api/v1/ideas/mine": { who: "session", reason: "the caller's own ideas, found by the session's account alone, with no name of anyone in the answer" },
+  "POST /api/v1/ideas": { who: "session", reason: "makes an idea of the whole site with the session's account as its author, named by no answer; the body names no workspace or account" },
+  "PUT /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": { who: "session", reason: "the session's account votes for a public idea of the whole site; the answer is the idea's id and counts" },
+  "DELETE /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": { who: "session", reason: "the session's account takes back its own vote, and no one else's" },
+  "GET /api/v1/admin/ideas": { who: "admin", reason: "the admin's list of the site's ideas of one state, with counts; never an author" },
+  "POST /api/v1/admin/ideas/:id/approve": { who: "admin", reason: "the admin makes an idea public; it answers the idea, never its author" },
+  "POST /api/v1/admin/ideas/:id/decline": { who: "admin", reason: "the admin declines an idea, with an optional reason; it answers the idea, never its author" },
+  "POST /api/v1/admin/ideas/:id/hide": { who: "admin", reason: "the admin hides a public idea; it answers the idea, never its author" },
+  "POST /api/v1/admin/ideas/:id/unhide": { who: "admin", reason: "the admin shows a hidden idea again; it answers the idea, never its author" },
+  "POST /api/v1/admin/ideas/:id/merge": { who: "admin", reason: "the admin merges an idea into a public one, its votes moving with it; it answers the idea, never anyone's vote or name" },
+  "PUT /api/v1/admin/ideas/:id": { who: "admin", reason: "the admin changes an idea's title, description and area; it answers the idea, never its author" },
+  "PUT /api/v1/admin/ideas/:id/roadmap": { who: "admin", reason: "the admin sets an idea's roadmap status and version; it answers the idea, never its author" },
+};
+
+describe("the ideas board: ideas belong to the whole site, never to a workspace", () => {
+  it("its routes are exactly IDEAS, each with who may call it and why, and they exist only with IDEAS_BOARD=on", () => {
+    expect(Object.keys(IDEAS).sort()).toEqual([...IDEAS_ROUTE_KEYS].sort());
+    for (const [key, entry] of Object.entries(IDEAS)) {
+      expect(entry.reason.length, key).toBeGreaterThan(10);
+      expect(entry.who === "admin", key).toBe(isAdminKey(key));
+    }
+    expect(routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps)).filter((k) => Object.hasOwn(IDEAS, k))).toEqual([]);
+    expect(routeKeysOf(createApp({ config: { ...BILLING_CONFIG, ideasBoard: true } } as Deps)).filter((k) => Object.hasOwn(IDEAS, k)).sort()).toEqual(Object.keys(IDEAS).sort());
+  });
+
+  it("no route of the board changes anything of either workspace or writes a file, and no answer, to anyone, holds a name of either side", SLOW, async () => {
+    const w = await build();
+    withIdeas(w.deps);
+    const { deps, a, b } = w;
+    const before = { a: await snapshotOf(deps, a, w.keys), b: await snapshotOf(deps, b, w.keys) };
+    const needles = [
+      ...needlesOf(before.a, [a.token, a.workspaceName, a.email, a.userId, a.workspaceId]),
+      ...needlesOf(before.b, [b.token, b.workspaceName, b.email, b.userId, b.workspaceId]),
+    ].filter((n) => n !== "First token");
+    const answers: { what: string; call: Call }[] = [];
+    const send1 = async (what: string, s: Sample, credential: Credential) => {
+      w.tick();
+      const call = await fire(deps, s, credential);
+      answers.push({ what, call });
+      return call;
+    };
+    const nobody: Credential = { token: null };
+    // The second side posts two ideas and the first (the site's admin) one; the admin reviews them.
+    const post = async (side: Side, title: string) => (await send1(`post by ${side.name}`, { method: "POST", path: "/api/v1/ideas", json: { title, body: "Body", area: "other" } }, BY_SESSION.of(side))).json.id as string;
+    const [bOne, bTwo, aOne] = [await post(b, "Idea one"), await post(b, "Idea two"), await post(a, "Idea three")];
+    expect([bOne, bTwo, aOne].every((id) => /^idea_[0-9a-f]{24}$/.test(id))).toBe(true);
+    const admin = (method: string, path: string, json?: unknown) => send1(`${method} ${path}`, { method, path, json }, BY_SESSION.of(a));
+    for (const id of [bOne, bTwo, aOne]) expect((await admin("POST", `/api/v1/admin/ideas/${id}/approve`)).status).toBe(200);
+    // Every route, by every credential of both sides and by nobody.
+    const samples: Sample[] = [
+      { method: "GET", path: "/api/v1/ideas" },
+      { method: "GET", path: "/api/v1/ideas?sort=newest" },
+      { method: "GET", path: "/api/v1/ideas/roadmap" },
+      { method: "GET", path: `/api/v1/ideas/${bOne}` },
+      { method: "GET", path: "/api/v1/ideas/mine" },
+      { method: "PUT", path: `/api/v1/ideas/${aOne}/vote` },
+      { method: "DELETE", path: `/api/v1/ideas/${bOne}/vote` },
+      { method: "POST", path: "/api/v1/ideas", json: { title: "Anyone's", body: "Body", area: "tours" } },
+      { method: "GET", path: "/api/v1/admin/ideas?state=public" },
+      { method: "PUT", path: `/api/v1/admin/ideas/${bTwo}/roadmap`, json: { status: "planned", version: "2.0" } },
+      { method: "PUT", path: `/api/v1/admin/ideas/${bTwo}`, json: { title: "Idea two, edited", body: "Body", area: "dashboard" } },
+      { method: "POST", path: `/api/v1/admin/ideas/${bTwo}/hide` },
+      { method: "POST", path: `/api/v1/admin/ideas/${bTwo}/unhide` },
+    ];
+    for (const s of samples) for (const [name, credential] of [["a's session", BY_SESSION.of(a)], ["b's session", BY_SESSION.of(b)], ["a's token", BY_TOKEN.of(a)], ["b's token", BY_TOKEN.of(b)], ["nobody", nobody]] as [string, Credential][]) await send1(`${s.method} ${s.path} by ${name}`, s, credential);
+    // The rest of the admin's: a decline of a new idea, a merge (b's second into a's), as the admin; refused to everyone else above and here.
+    const fresh = await post(b, "Idea four");
+    for (const credential of [BY_SESSION.of(b), BY_TOKEN.of(a), nobody]) expect((await send1("decline refused", { method: "POST", path: `/api/v1/admin/ideas/${fresh}/decline`, json: { reason: null } }, credential)).text).toBe('{"error":"not_found"}');
+    expect((await admin("POST", `/api/v1/admin/ideas/${fresh}/decline`, { reason: "Not now." })).status).toBe(200);
+    expect((await admin("POST", `/api/v1/admin/ideas/${bTwo}/merge`, { into: aOne })).status).toBe(200);
+    expect((await send1("merged", { method: "GET", path: `/api/v1/ideas/${bTwo}` }, nobody)).json).toEqual({ id: bTwo, merged_into: aOne });
+    // Who saw what: each side's own list holds its own ideas only; the admin's changes were refused to b and to tokens.
+    expect((await send1("b's own", { method: "GET", path: "/api/v1/ideas/mine" }, BY_SESSION.of(b))).json.ideas.map((i: { id: string }) => i.id)).toEqual(expect.arrayContaining([bOne, bTwo, fresh]));
+    expect((await send1("a's own", { method: "GET", path: "/api/v1/ideas/mine" }, BY_SESSION.of(a))).json.ideas.map((i: { id: string }) => i.id)).not.toContain(bOne);
+    // No answer to anyone names anything of either side.
+    expect(answers.length).toBeGreaterThan(70);
+    for (const { what, call } of answers) for (const n of needles) expect(call.text.includes(n), `${what} told ${n}`).toBe(false);
+    // Nothing of either workspace changed, and no file was written: only the admin's own audit rows of its review were added.
+    expect(w.writes()).toEqual([]);
+    expect(await snapshotOf(deps, b, w.keys)).toEqual(before.b);
+    const after = await snapshotOf(deps, a, w.keys);
+    const reviewRows = (after.rows.audit ?? []).filter((r) => String(r.event).startsWith("idea_"));
+    expect(reviewRows.length).toBeGreaterThan(0);
+    for (const r of reviewRows) expect([r.user_id, r.workspace_id], String(r.event)).toEqual([a.userId, null]);
+    expect({ ...after, rows: { ...after.rows, audit: (after.rows.audit ?? []).filter((r) => !String(r.event).startsWith("idea_")) } }).toEqual(before.a);
+  });
 });

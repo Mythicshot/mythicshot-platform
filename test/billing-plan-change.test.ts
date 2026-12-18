@@ -17,6 +17,7 @@ import { PLAN_CHANGE_MORE_WORDS, PLAN_CHANGE_WORDS } from "../src/plan-change-ru
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { budgetSeen, send, type Json } from "./bundle.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 import { BILLING, BILLING_ALL, OFFER_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, previewOf, sessionOf, withBilling, withShownPrice, type FakeStripe } from "./fake-stripe.ts";
 
 import { A, DAY, MONTHLY_PRICE, S0, T0, audits, changes, confirm, monthly, personal, planOf, post, previewFor, record, site, state, updated, yearly } from "./plan-change-world.ts";
@@ -540,7 +541,8 @@ describe("a database before migration 0051", () => {
     expect(r.json.error).toBe("plan_change_unavailable");
     // A notice on that database is taken as before.
     expect((await notify(before.deps, eventOf("customer.subscription.updated", { id: A.subscription, customer: A.customer }))).status).toBe(200);
-    expect(await before.migrate()).toEqual(["0051_plan_change.sql"]);
+    // 0051, and every migration after it (0052, the ideas board), each applied once, in order.
+    expect(await before.migrate()).toEqual(AFTER_0043.filter((n) => n >= "0051"));
   });
 });
 

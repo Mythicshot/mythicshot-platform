@@ -191,6 +191,22 @@ export const AUDIT_EVENTS = [
   // Plan 14, rework round 4 F2: the operator removed a workspace's plan change (`plan-change clear`), under the operator's
   // fixed id with `by` cli and the state it was in; `paid_handled` 1 when cleared with --paid-handled (Plan 14 step 3).
   "plan_change_cleared",
+  // The ideas board (Plan 22, src/ideas.ts): an admin's change of an idea, each one row in the batch of its change,
+  // with the idea as the subject, no workspace, the admin's username at that moment (`actor`) and the values before
+  // and after: approved (`state_before`/`state_after`, `reason_cleared`), declined (the states, `reason_changed`,
+  // `reason` 1 when it has one), hidden and shown again (the states), edited (`area_before`/`area_after`,
+  // `title_changed`, `body_changed`), its roadmap status and version set (`status_before`/`status_after`,
+  // `version_before`/`version_after`, digits and dots or null), and merged (the states, `into` the kept idea's id,
+  // `votes_from_merged`, `repointed`). A title, a description or a decline reason is longer than a row may hold:
+  // the text before and after is in idea_change rows named by this row's id (migration 0052), never here; the audit
+  // trim deletes them with this row.
+  "idea_approved",
+  "idea_declined",
+  "idea_hidden",
+  "idea_unhidden",
+  "idea_edited",
+  "idea_status_set",
+  "idea_merged",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -243,6 +259,13 @@ export const ADMIN_EVENTS = [
   // The row before such a step (0.1.119), by the same rule: the sweep's own (by billing_sweep) is no admin action.
   "action_started",
   "plan_change_cleared",
+  "idea_approved",
+  "idea_declined",
+  "idea_hidden",
+  "idea_unhidden",
+  "idea_edited",
+  "idea_status_set",
+  "idea_merged",
 ] as const satisfies readonly AuditEvent[];
 
 /** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
@@ -395,6 +418,14 @@ export const ACTOR_EVENTS: ReadonlySet<string> = new Set([
   "billing_invoices_voided",
   "billing_checkout_expired",
   "action_started",
+  // The ideas board's admin changes (src/ideas.ts).
+  "idea_approved",
+  "idea_declined",
+  "idea_hidden",
+  "idea_unhidden",
+  "idea_edited",
+  "idea_status_set",
+  "idea_merged",
 ]);
 
 /**
@@ -462,6 +493,10 @@ function detailText(detail: unknown, event?: string): string | null {
       out[key] = value;
     } else if (event === "direct_put_unreadable" && key === "storage_key") {
       if (typeof value !== "string" || !STORAGE_KEY.test(value) || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) refuse();
+      out[key] = value;
+    } else if (event === "idea_status_set" && (key === "version_before" || key === "version_after")) {
+      // A version of the roadmap (src/ideas.ts): digits and dots, at most 20 characters; null is taken above.
+      if (typeof value !== "string" || value.length > 20 || !/^[0-9]+(?:\.[0-9]+)*$/.test(value)) refuse();
       out[key] = value;
     } else if (key === "actor" && event !== undefined && ACTOR_EVENTS.has(event)) {
       if (!auditableName("username", value)) refuse();

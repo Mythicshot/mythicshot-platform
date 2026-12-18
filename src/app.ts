@@ -24,6 +24,7 @@ import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
 import { requestHost, roleOf } from "./hosts.ts";
+import { ideasRoutes } from "./ideas.ts";
 import { inviteRoutes } from "./invites.ts";
 import { jobsRoutes } from "./jobs-api.ts";
 import { mediaRoutes } from "./media.ts";
@@ -99,6 +100,8 @@ export function createApp(deps: Deps): Hono {
   inviteRoutes(app, deps);
   // Open sign-up's two requests (src/signup.ts): only with SIGNUP=open.
   signupRoutes(app, deps);
+  // The ideas board (src/ideas.ts): only with IDEAS_BOARD=on.
+  ideasRoutes(app, deps);
   viewerRoutes(app, deps);
   mediaViewerRoutes(app, deps);
   accountRemovalRoutes(app, deps);

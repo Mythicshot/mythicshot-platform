@@ -78,6 +78,10 @@ const TABLES = [
   "direct_put",
   "dormant_warning",
   "email_change",
+  // The ideas board (migration 0052, src/ideas.ts): ideas, their votes, and the text an admin's change replaced.
+  "idea",
+  "idea_change",
+  "idea_vote",
   "invite",
   // The items its members deleted in the last day, for the deletion notice (migration 0049).
   "item_deletion",
