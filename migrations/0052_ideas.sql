@@ -50,8 +50,8 @@ CREATE INDEX idea_vote_user ON idea_vote (user_id);
 -- The text an admin's change of an idea replaced, and what replaced it: a title, a description or a decline
 -- reason is longer than the audit record's detail may be, so its audit row (`idea_edited`, `idea_declined`,
 -- `idea_approved`) records which fields changed, and these rows, named by that audit row's id, hold the text
--- before and after. Written in the same batch as the change and its audit row. Never deleted (ideas are never
--- deleted either); no account id: who acted is in the audit row.
+-- before and after. Written in the same batch as the change and its audit row. Deleted only with that audit
+-- row, by the audit trim (src/audit-trim.ts), in the same write; no account id: who acted is in the audit row.
 CREATE TABLE idea_change (
   audit_id TEXT NOT NULL CHECK (length(CAST(audit_id AS BLOB)) = 28 AND substr(audit_id, 1, 4) = 'aud_' AND substr(audit_id, 5) NOT GLOB '*[^0-9a-f]*'),
   idea_id TEXT NOT NULL REFERENCES idea (id),

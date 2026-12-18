@@ -10,7 +10,7 @@
 //   and the kinds of name the writer takes, src/audit.ts), with the acting account's username and
 //   whether it is an admin. Never anything inside a workspace: no tour, picture, title or address,
 //   and not even the id of one. An id is shown only when it names an account, a workspace, a version
-//   of the terms or an invite, what the Admin page shows anyway; any other id (a tour, a
+//   of the terms, an invite or an idea of the ideas board (public on the board), what the Admin page shows anyway; any other id (a tour, a
 //   shared item, a session, a token, an upload) is shown as its kind alone ("tour_"), so the record
 //   says what kind of thing was acted on and never which one (shownId). A row's own id is not shown
 //   either: a page's cursor holds it, encoded, for the next page only.
@@ -203,8 +203,11 @@ export type AuditView = {
   detail: Record<string, unknown> | null;
 };
 
-/** The kinds of id the record shows whole: an account, a workspace, a version of the terms, an invite. */
-const SHOWN_KINDS = new Set(["usr", "ws", "trm", "inv"]);
+/**
+ * The kinds of id the record shows whole: an account, a workspace, a version of the terms, an invite, and an idea of
+ * the ideas board (src/ideas.ts), whose id is public: the board's own address carries it.
+ */
+const SHOWN_KINDS = new Set(["usr", "ws", "trm", "inv", "idea"]);
 const ROW_ID = /^([a-z]{2,4})_[0-9a-f]{24}$/;
 
 /** An id as the record shows it: whole for SHOWN_KINDS, else its kind and the underscore; anything that is no id, as it is. */

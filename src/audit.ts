@@ -198,7 +198,8 @@ export const AUDIT_EVENTS = [
   // `title_changed`, `body_changed`), its roadmap status and version set (`status_before`/`status_after`,
   // `version_before`/`version_after`, digits and dots or null), and merged (the states, `into` the kept idea's id,
   // `votes_from_merged`, `repointed`). A title, a description or a decline reason is longer than a row may hold:
-  // the text before and after is in idea_change rows named by this row's id (migration 0052), never here.
+  // the text before and after is in idea_change rows named by this row's id (migration 0052), never here; the audit
+  // trim deletes them with this row.
   "idea_approved",
   "idea_declined",
   "idea_hidden",

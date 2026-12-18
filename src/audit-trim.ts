@@ -21,7 +21,9 @@
 // What is deleted: a row of the `audit` table whose `at` is earlier than the run's clock minus
 // AUDIT_KEEP_DAYS days (AUDIT_ADMIN_KEEP_DAYS days for an admin row), and whose workspace_id is null or names no row of `audit_hold`
 // (migration 0029). A row exactly AUDIT_KEEP_DAYS days old is kept. The trim's own records
-// (`audit_trimmed`) are never deleted. Nothing of any other table is ever deleted. The delete runs
+// (`audit_trimmed`) are never deleted. Nothing of any other table is ever deleted, but the rows of idea_change
+// (migration 0052, src/ideas.ts) that a deleted row names by its id: the text an admin's change of an idea replaced,
+// which would name nothing once its row is gone. They go in the same write, before the rows that name them. The delete runs
 // in batches of TRIM_BATCH rows, each one write of its delete statement, which reads the holds as
 // it runs, and its own `audit_trimmed` row with its count, so a batch holds the database for a
 // moment only, no row is ever deleted without the record of it, a hold set while the trim runs
@@ -52,6 +54,7 @@
 import { adminActionSql, auditStatement } from "./audit.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { DAY_MS } from "./lifetimes.ts";
+import { isBeforeIdeas } from "./idea-removal.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 
 /** The setting of how long audit rows are kept, in days. */
@@ -328,6 +331,7 @@ export async function auditTrim(
     s.mode = "deleted";
     let batches = 0;
     let tries = 0;
+    let ideaChanges = true;
     for (;;) {
       if (!room(2) || (opts.maxBatches !== undefined && batches >= opts.maxBatches)) {
         s.stoppedEarly = true;
@@ -343,10 +347,17 @@ export async function auditTrim(
       if (planned === 0) break;
       try {
         await deps.db.batch([
+          // The idea_change rows of the very rows deleted next (the same choice, in the same write); none on a database before 0052.
+          ...(ideaChanges ? [{ sql: `DELETE FROM idea_change WHERE audit_id IN (SELECT id FROM audit WHERE ${DELETABLE_SQL} ORDER BY at, id LIMIT ?)`, params: [adminCutoff, cutoff, planned] }] : []),
           { sql: `DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${DELETABLE_SQL} ORDER BY at, id LIMIT ?)`, params: [adminCutoff, cutoff, planned] },
           auditStatement(deps, { event: "audit_trimmed", detail: { rows: planned, keep_days: opts.keepDays, admin_keep_days: adminKeepDays } }, { onlyAfterChanges: planned }),
         ]);
       } catch (err) {
+        // A database before migration 0052 has no idea_change table: the same write without its delete.
+        if (ideaChanges && isBeforeIdeas(err)) {
+          ideaChanges = false;
+          continue;
+        }
         if (!isNotNullViolation(err) || ++tries >= TRIM_TRIES) throw err;
         continue;
       }

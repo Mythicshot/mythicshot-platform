@@ -93,20 +93,50 @@ const ID_PARAM = ":id{idea_[0-9a-f]{24}}";
 
 // ---- Checking text ----
 
+/**
+ * Characters an idea's text refuses beyond the workspace name's hidden set (hasHidden, src/workspace-name.ts, which
+ * is left as it is so existing names keep validating): the tag characters (U+E0000 to U+E007F), the variation
+ * selectors (U+FE00 to U+FE0F and U+E0100 to U+E01EF), the interlinear annotation characters (U+FFF9 to U+FFFB) and
+ * the musical formatting characters that show as nothing (U+1D173 to U+1D17A). Text shown to everyone on the board
+ * may hold nothing a reader cannot see.
+ */
+const IDEA_HIDDEN_RANGES: readonly [number, number][] = [
+  [0xe0000, 0xe007f],
+  [0xfe00, 0xfe0f],
+  [0xe0100, 0xe01ef],
+  [0xfff9, 0xfffb],
+  [0x1d173, 0x1d17a],
+];
+
+/** True when the text holds a character hasHidden refuses, or one of IDEA_HIDDEN_RANGES. */
+export function ideaTextHidden(s: string): boolean {
+  if (hasHidden(s)) return true;
+  for (const ch of s) {
+    const c = ch.codePointAt(0) as number;
+    for (const [lo, hi] of IDEA_HIDDEN_RANGES) if (c >= lo && c <= hi) return true;
+  }
+  return false;
+}
+
+/** True when the text shows nothing: only white space and the blank Braille pattern (U+2800). */
+export function ideaTextBlank(s: string): boolean {
+  return s.replace(/[\s\u2800]/gu, "") === "";
+}
+
 /** A title: text of 1 to TITLE_MAX characters, not blank, one line, nothing hidden. */
 export function titleOk(v: unknown): v is string {
-  return typeof v === "string" && v.length >= 1 && v.length <= TITLE_MAX && v.trim() !== "" && !hasHidden(v);
+  return typeof v === "string" && v.length >= 1 && v.length <= TITLE_MAX && !ideaTextBlank(v) && !ideaTextHidden(v);
 }
 
 /** A description: text of 1 to BODY_MAX characters, not blank, nothing hidden but line breaks (\n). */
 export function bodyOk(v: unknown): v is string {
-  return typeof v === "string" && v.length >= 1 && v.length <= BODY_MAX && v.trim() !== "" && !hasHidden(v.replaceAll("\n", ""));
+  return typeof v === "string" && v.length >= 1 && v.length <= BODY_MAX && !ideaTextBlank(v) && !ideaTextHidden(v.replaceAll("\n", ""));
 }
 
-/** A decline reason as sent: null or "" for none; else one line of at most REASON_MAX characters, nothing hidden. Answers the reason to store, or undefined when it is not one. */
+/** A decline reason as sent: null or "" for none; else one line of at most REASON_MAX characters, not blank, nothing hidden. Answers the reason to store, or undefined when it is not one. */
 export function reasonOf(v: unknown): string | null | undefined {
   if (v === null || v === "") return null;
-  if (typeof v !== "string" || v.length > REASON_MAX || v.trim() === "" || hasHidden(v)) return undefined;
+  if (typeof v !== "string" || v.length > REASON_MAX || ideaTextBlank(v) || ideaTextHidden(v)) return undefined;
   return v;
 }
 

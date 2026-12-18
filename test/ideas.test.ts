@@ -2,11 +2,13 @@
 // The board's routes in the route tables are in test/hosts.test.ts, test/terms-gate.test.ts and
 // test/isolation.test.ts; removing an account is in test/ideas-removal.test.ts.
 import { describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
+import { auditTrim } from "../src/audit-trim.ts";
+import { shownId } from "../src/audit-view.ts";
 import { createApp } from "../src/app.ts";
 import { IDEAS_BOARD_UNUSABLE, IDEAS_URL_DEFAULT, IDEAS_URL_UNUSABLE, ideasBoardSetting, ideasLinkOf, ideasUrlConfig, ideasUrlSetting } from "../src/ideas-settings.ts";
 import { IDEAS_MAX_PAGES, IDEAS_PAGE, IDEA_AREA_LABELS, IDEA_AREAS, compareVersions } from "../src/ideas.ts";
-import type { Config, Deps } from "../src/ports.ts";
+import type { Config, Db, Deps, Stmt } from "../src/ports.ts";
 import { LIMITS_IDEAS } from "../src/rate.ts";
 import { send, type Call } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
@@ -178,6 +180,18 @@ describe("posting an idea", () => {
       [{ ...ok, title: "bidi\u202ehere" }, 400, "bad_title"],
       [{ ...ok, title: "zero\u200bwidth" }, 400, "bad_title"],
       [{ ...ok, title: 7 }, 400, "bad_title"],
+      // Characters that show as nothing, refused on the board beyond a workspace name's rule (rework round 1).
+      [{ ...ok, title: "\u2800\u2800" }, 400, "bad_title"],
+      [{ ...ok, title: "tag\u{e0041}here" }, 400, "bad_title"],
+      [{ ...ok, title: "vs\ufe0fhere" }, 400, "bad_title"],
+      [{ ...ok, title: "vs\u{e0100}here" }, 400, "bad_title"],
+      [{ ...ok, title: "note\ufff9here" }, 400, "bad_title"],
+      [{ ...ok, title: "music\u{1d173}here" }, 400, "bad_title"],
+      [{ ...ok, body: "\u2800\n\u2800" }, 400, "bad_body"],
+      [{ ...ok, body: "tag\u{e007f}here" }, 400, "bad_body"],
+      [{ ...ok, body: "vs\ufe00here" }, 400, "bad_body"],
+      [{ ...ok, body: "note\ufffbhere" }, 400, "bad_body"],
+      [{ ...ok, body: "music\u{1d17a}here" }, 400, "bad_body"],
       [{ ...ok, body: "" }, 400, "bad_body"],
       [{ ...ok, body: "x".repeat(2001) }, 400, "bad_body"],
       [{ ...ok, body: "carriage\rreturn" }, 400, "bad_body"],
@@ -529,5 +543,162 @@ describe("the admin's review", () => {
 
   it("the areas' labels are the list's, each code once", () => {
     expect(Object.keys(IDEA_AREA_LABELS)).toEqual([...IDEA_AREAS]);
+  });
+});
+
+describe("rework round 1", () => {
+  it("the text checks refuse what shows as nothing in a decline reason and an admin's edit too, and leave a workspace name's rule as it was", async () => {
+    const { hasHidden } = await import("../src/workspace-name.ts");
+    for (const ch of ["\u{e0041}", "\ufe0f", "\u{e0100}", "\ufff9", "\u{1d173}", "\u2800"]) expect(hasHidden(`a${ch}b`), ch.codePointAt(0)!.toString(16)).toBe(false);
+    const b = await board();
+    const m = await b.person("mara");
+    const id = await b.post(m, "Idea");
+    for (const reason of ["\u2800", "tag\u{e0041}", "vs\ufe0f", "note\ufffa", "music\u{1d175}"]) expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${id}/decline`, { reason })).json.error, reason).toBe("bad_reason");
+    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "\u2800", body: "B", area: "other" })).json.error).toBe("bad_title");
+    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "T", body: "x\ufe0e", area: "other" })).json.error).toBe("bad_body");
+    // An ordinary emoji and accented text stay text.
+    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title: "Café 😀 ⠁", body: "Body", area: "other" })).status).toBe(200);
+  });
+
+  it("the roadmap holds public ideas only: a waiting, declined, hidden or merged one with a status is never on it", async () => {
+    const b = await board();
+    const m = await b.person("mara");
+    const ids: Record<string, string> = {};
+    for (const name of ["public", "waiting", "declined", "hidden", "merged"]) {
+      b.tick(86_400_000);
+      ids[name] = await b.post(m, name);
+    }
+    for (const name of ["public", "hidden", "merged"]) await b.approve(ids[name]!);
+    expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${ids.declined}/decline`, { reason: null })).status).toBe(200);
+    for (const name of ["public", "waiting", "declined", "hidden", "merged"]) expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${ids[name]}/roadmap`, { status: "planned", version: "1.0" })).status, name).toBe(200);
+    expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${ids.hidden}/hide`)).status).toBe(200);
+    expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${ids.merged}/merge`, { into: ids.public })).status).toBe(200);
+    const r = await b.ask(m, "GET", "/api/v1/ideas/roadmap");
+    expect(r.json.groups.flatMap((g: { ideas: { id: string }[] }) => g.ideas.map((i) => i.id))).toEqual([ids.public]);
+    expect((await b.ask(null, "GET", "/api/v1/ideas?status=planned")).json.ideas.map((i: { id: string }) => i.id)).toEqual([ids.public]);
+  });
+
+  it("a vote on an idea that is not public, or that nobody has, answers 404 and uses none of the account's vote limit", async () => {
+    const b = await board();
+    const [m, v] = [await b.person("mara"), await b.person("vera")];
+    const [pub, waiting] = [await b.post(m, "Public"), await b.post(m, "Waiting")];
+    await b.approve(pub);
+    const counted = async () => (await b.deps.db.first<{ n: number }>("SELECT coalesce(sum(count), 0) AS n FROM rate_counter WHERE bucket = 'idea_vote'"))!.n;
+    for (let i = 0; i < 70; i++) expect((await b.ask(v, i % 2 === 0 ? "PUT" : "DELETE", `/api/v1/ideas/${i % 3 === 0 ? ZERO : waiting}/vote`)).status).toBe(404);
+    expect(await counted()).toBe(0);
+    // The whole hour's 60 are still there.
+    for (let i = 0; i < 60; i++) expect((await b.ask(v, i % 2 === 0 ? "PUT" : "DELETE", `/api/v1/ideas/${pub}/vote`)).status).toBe(200);
+    expect(await counted()).toBe(60);
+  });
+
+  it("an admin action that changes nothing writes nothing: not updated_at, not an audit row, not idea_change", async () => {
+    const b = await board();
+    const m = await b.person("mara");
+    const id = await b.post(m, "Idea", "Body", "tours");
+    await b.approve(id);
+    expect((await b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}/roadmap`, { status: "planned", version: "1.2" })).status).toBe(200);
+    const row = async () => b.deps.db.first("SELECT * FROM idea WHERE id = ?", [id]);
+    const before = { row: await row(), counts: await counts(b.deps) };
+    b.tick(60_000);
+    const same: [string, string, unknown?][] = [
+      ["POST", "/approve"],
+      ["POST", "/unhide"], // public already: shown, so nothing to change
+      ["PUT", "", { title: "Idea", body: "Body", area: "tours" }],
+      ["PUT", "/roadmap", { status: "planned", version: "1.2" }],
+    ];
+    for (const [method, rest, json] of same) {
+      const r = await b.ask(b.admin, method, `/api/v1/admin/ideas/${id}${rest}`, json);
+      expect([r.status, r.json.changed, r.json.idea.updated_at], rest).toEqual([200, false, (before.row as { updated_at: number }).updated_at]);
+    }
+    expect(await row()).toEqual(before.row);
+    expect(await counts(b.deps)).toEqual(before.counts);
+  });
+
+  it("a merge whose idea gains a vote between its read and its write tries again, and ends with exact votes and exact counts in its audit row", async () => {
+    const b = await board();
+    const [m, v, late] = [await b.person("mara"), await b.person("vera"), await b.person("lena")];
+    const [a, k] = [await b.post(m, "Merged"), await b.post(v, "Kept")];
+    for (const id of [a, k]) await b.approve(id);
+    // A has mara's vote; Kept has vera's. Lena's vote lands on A after the merge read A's count.
+    const real: Db = b.deps.db;
+    let armed = true;
+    let tries = 0;
+    const wrapped: Db = {
+      all: (sql, params) => real.all(sql, params),
+      first: (sql, params) => real.first(sql, params),
+      run: (sql, params) => real.run(sql, params),
+      batch: async (stmts: Stmt[]) => {
+        if (stmts.some((st) => st.sql.includes("SELECT ?, v.user_id, v.at FROM idea_vote v"))) {
+          tries += 1;
+          if (armed) {
+            armed = false;
+            await real.run("INSERT INTO idea_vote (idea_id, user_id, at) VALUES (?, ?, ?)", [a, late.userId, b.now()]);
+          }
+        }
+        return real.batch(stmts);
+      },
+    };
+    b.deps.db = wrapped;
+    const r = await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${a}/merge`, { into: k });
+    b.deps.db = real;
+    expect([r.status, r.json.changed, tries]).toEqual([200, true, 2]);
+    expect((await real.all<{ user_id: string }>("SELECT user_id FROM idea_vote WHERE idea_id = ? ORDER BY user_id", [k])).map((x) => x.user_id)).toEqual([m.userId, v.userId, late.userId].sort());
+    expect(await real.all("SELECT * FROM idea_vote WHERE idea_id = ?", [a])).toEqual([]);
+    const rows = await real.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'idea_merged'");
+    expect(rows.map((x) => JSON.parse(x.detail))).toEqual([{ state_before: "public", state_after: "merged", into: k, votes_from_merged: 2, repointed: 0, actor: "boss" }]);
+  });
+
+  it("the audit record shows which idea an admin changed, whole, as the subject and as a merge's into, in its view and its CSV file; every other kind stays its kind alone", async () => {
+    expect(shownId(`idea_${"a".repeat(24)}`)).toBe(`idea_${"a".repeat(24)}`);
+    for (const kind of ["tour", "med", "tok", "ses", "aud", "up"]) expect(shownId(`${kind}_${"a".repeat(24)}`), kind).toBe(`${kind}_`);
+    for (const kind of ["usr", "ws", "trm", "inv"]) expect(shownId(`${kind}_${"a".repeat(24)}`), kind).toBe(`${kind}_${"a".repeat(24)}`);
+    const b = await board();
+    const m = await b.person("mara");
+    const [a, k] = [await b.post(m, "Merged"), await b.post(m, "Kept")];
+    await b.approve(k);
+    expect((await b.ask(b.admin, "POST", `/api/v1/admin/ideas/${a}/merge`, { into: k })).status).toBe(200);
+    const view = await b.ask(b.admin, "GET", "/api/v1/admin/audit?kind=admin");
+    const rows = view.json.rows as { event: string; subject: string; detail: string }[];
+    expect(rows.find((x) => x.event === "idea_approved")!.subject).toBe(k);
+    const merged = rows.find((x) => x.event === "idea_merged")!;
+    expect([merged.subject, JSON.parse(merged.detail).into]).toEqual([a, k]);
+    const csv = await b.ask(b.admin, "GET", "/api/v1/admin/audit.csv?kind=admin");
+    expect(csv.status).toBe(200);
+    const line = csv.text.split("\n").find((l) => l.includes('"idea_merged"'))!;
+    expect(line).toContain(`"${a}"`);
+    expect(line).toContain(`""into"":""${k}""`);
+    expect(csv.text).not.toMatch(/"idea_"/);
+  });
+
+  it("the audit trim deletes the idea_change rows of the audit rows it deletes, in the same write, and keeps those of the rows it keeps", async () => {
+    const b = await board();
+    const m = await b.person("mara");
+    const id = await b.post(m, "First", "Body", "tours");
+    const edit = (title: string) => b.ask(b.admin, "PUT", `/api/v1/admin/ideas/${id}`, { title, body: "Body", area: "tours" });
+    expect((await edit("Second")).status).toBe(200);
+    const old = (await b.deps.db.first<{ id: string }>("SELECT id FROM audit WHERE event = 'idea_edited'"))!.id;
+    b.tick(40 * 86_400_000);
+    // A session ends after 30 days unused: the admin signs in again.
+    b.admin.headers = (await sessionOf(b.deps, b.admin.userId)).headers;
+    expect((await edit("Third")).status).toBe(200);
+    const kept = (await b.deps.db.first<{ id: string }>("SELECT id FROM audit WHERE event = 'idea_edited' AND id <> ?", [old]))!.id;
+    expect((await b.deps.db.all<{ audit_id: string }>("SELECT audit_id FROM idea_change ORDER BY at")).map((r) => r.audit_id)).toEqual([old, kept]);
+    const s = await auditTrim(b.deps, { keepDays: 30, adminKeepDays: 30, remove: true, allowLarge: true });
+    expect(s.deleted).toBeGreaterThan(0);
+    expect(await b.deps.db.first("SELECT id FROM audit WHERE id = ?", [old])).toBeNull();
+    expect(await b.deps.db.all("SELECT audit_id, field, before, after FROM idea_change")).toEqual([{ audit_id: kept, field: "title", before: "Second", after: "Third" }]);
+    // The idea itself, and its history's newer row, are untouched.
+    expect((await b.deps.db.first<{ title: string }>("SELECT title FROM idea WHERE id = ?", [id]))!.title).toBe("Third");
+  });
+
+  it("on a database before migration 0052 the audit trim still deletes, without the board's table", async () => {
+    const before = await makeDepsBefore((name) => name < "0052");
+    let now = T0;
+    before.deps.now = () => now;
+    await seedAccount(before.deps, { username: "boss", admin: true });
+    now += 40 * 86_400_000;
+    await seedAccount(before.deps, { username: "late" });
+    const s = await auditTrim(before.deps, { keepDays: 30, adminKeepDays: 30, remove: true, allowLarge: true });
+    expect(s.mode).toBe("deleted");
   });
 });
