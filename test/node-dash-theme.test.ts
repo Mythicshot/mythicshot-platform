@@ -158,26 +158,27 @@ describe("the theme script", () => {
     }
   });
 
-  it("tells who listens when the page's scheme changes, once per change: a choice, or the system's scheme under System only", () => {
+  it("tells who listens: every use of this page's switch (even one that leaves the scheme as it is), and otherwise once per change of the scheme (the system's under System only)", () => {
     const t = tab({ systemDark: false });
     const heard: string[] = [];
     t.theme.onChange((s) => heard.push(s));
+    // A choice that leaves the scheme light is still told, as a choice (the Subscribe page may need to fix its form).
     t.theme.set("light");
-    expect(heard).toEqual([]);
+    expect(heard).toEqual(["light"]);
     t.theme.set("dark");
-    expect(heard).toEqual(["dark"]);
+    expect(heard).toEqual(["light", "dark"]);
     t.systemTo(true);
     t.systemTo(false);
-    expect(heard).toEqual(["dark"]);
+    expect(heard).toEqual(["light", "dark"]);
     t.theme.set("system");
-    expect(heard).toEqual(["dark", "light"]);
+    expect(heard).toEqual(["light", "dark", "light"]);
     t.systemTo(true);
-    expect(heard).toEqual(["dark", "light", "dark"]);
+    expect(heard).toEqual(["light", "dark", "light", "dark"]);
     // A listener that throws stops nobody.
     t.theme.onChange(() => { throw new Error("x"); });
     t.theme.onChange((s) => heard.push(`second ${s}`));
     t.systemTo(false);
-    expect(heard.slice(3)).toEqual(["light", "second light"]);
+    expect(heard.slice(4)).toEqual(["light", "second light"]);
   });
 
   it("tells each listener why the scheme changed: \"choice\" for a set here, \"system\" for the system's scheme under System, \"storage\" for another tab", () => {
@@ -190,6 +191,21 @@ describe("the theme script", () => {
     t.otherTab("light");
     t.otherTab(null);
     expect(heard).toEqual(["dark choice", "light choice", "dark system", "light storage", "dark storage"]);
+  });
+
+  it("a choice that leaves the scheme as it is reaches listeners as a choice; a system or storage change that leaves it as it is reaches nobody", () => {
+    const t = tab({ systemDark: true });
+    const heard: string[] = [];
+    t.theme.onChange((s, cause) => heard.push(`${s} ${cause}`));
+    // System, dark: picking Dark keeps the page dark, and is told.
+    t.theme.set("dark");
+    expect([t.attr(), heard]).toEqual(["dark", ["dark choice"]]);
+    t.theme.set("dark");
+    expect(heard).toEqual(["dark choice", "dark choice"]);
+    // Under Dark the system's scheme changes nothing, and another tab storing the same Dark tells nobody.
+    t.systemTo(false);
+    t.otherTab("dark");
+    expect(heard).toEqual(["dark choice", "dark choice"]);
   });
 
   it("storage cleared in another tab (key null) returns this tab to System; another key changes nothing", () => {

@@ -1316,7 +1316,8 @@ ${UNKNOWN_PART}
     later();
   }
   // The page's scheme changed (d1). A form mounted, which someone may be typing in, is replaced only
-  // when the change is this page's own Appearance switch (cause "choice"): the system's scheme under
+  // when the change is this page's own Appearance switch (cause "choice", told on every use of it),
+  // and only when its scheme is not the page's now (changed() compares): the system's scheme under
   // System and a choice from another tab leave it as it is, in its colours until the next checkout
   // request. A form on its way (nothing mounted) follows every change, as a change of plan does (taken
   // out at once, asked again once it rests). With none started, or after a failure, nothing starts.
@@ -1386,6 +1387,13 @@ ${UNKNOWN_PART}
           }
           current = checkout;
           shown = key;
+          // Mounted for what the page wants now (checked just above): a settle timer still pending is
+          // spent, so it can never replace this form after a change of the system's scheme or another
+          // tab's choice. A plan or a switch used after this schedules its own.
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
           loading(false);
           framed(true);
           done(key);

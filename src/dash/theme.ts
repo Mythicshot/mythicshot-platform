@@ -15,7 +15,8 @@
 //   DashTheme.choice()   "system", "light" or "dark", as this page has it now
 //   DashTheme.scheme()   the scheme the page is in now: the choice, or under System the system's
 //   DashTheme.set(v)     chooses (anything but the three is System), remembers it when storage allows
-//   DashTheme.onChange(fn)  fn(scheme, cause) each time the page's scheme changes; cause is "choice"
+//   DashTheme.onChange(fn)  fn(scheme, cause) each time the page's scheme changes, and on every set()
+//                        here even when the scheme stays as it was; cause is "choice"
 //                        (set here: this page's switch), "storage" (a choice, or storage cleared, in
 //                        another tab of the browser) or "system" (the system's own scheme, under System)
 // Storage that cannot be read (none, refused, throwing) is System; one that cannot be written
@@ -56,9 +57,11 @@ export const THEME_JS = `var DashTheme = (function () {
   }
   var listeners = [];
   var last = scheme();
+  // Once per change of the scheme; but every use of this page's switch ("choice") is told, even one
+  // that leaves the scheme as it is (the Subscribe page then fixes a form of the other scheme).
   function tell(cause) {
     var now = scheme();
-    if (now === last) return;
+    if (now === last && cause !== "choice") return;
     last = now;
     listeners.slice().forEach(function (fn) {
       try { fn(now, cause); } catch (e) {}
