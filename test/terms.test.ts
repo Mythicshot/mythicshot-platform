@@ -59,7 +59,8 @@ describe("a site that has published no terms", () => {
     const s = await signIn(w.deps, w.member.userId);
     const session = await ask(w.deps, s, "GET", "/api/v1/session");
     expect(session.status).toBe(200);
-    expect(Object.keys(session.json).sort()).toEqual(["account", "csrf", "download_url", "email_change", "limits", "session", "workspace"]);
+    // ideas_url: the link to the ideas board every install shows unless IDEAS_URL is off (src/ideas-settings.ts), nothing of the terms.
+    expect(Object.keys(session.json).sort()).toEqual(["account", "csrf", "download_url", "email_change", "ideas_url", "limits", "session", "workspace"]);
     const terms = await ask(w.deps, s, "GET", "/api/v1/terms");
     expect(terms.json).toEqual({ terms: null, agreed: null, required: false, csrf: s.csrf });
     expect((await ask(w.deps, s, "GET", "/api/v1/terms/agreed")).json).toEqual({ terms: null, agreed_at: null });
