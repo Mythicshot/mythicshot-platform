@@ -1187,9 +1187,10 @@ export const CHECKOUT_LOADING = "Loading the payment form…";
  * plan, those the box carries; it asks for that plan's checkout naming the price the page showed and
  * the page's colour scheme, `{ plan, price, scheme }` (d1: "dark" or "light", from /dash/theme.js),
  * and the server charges exactly that price or refuses, and makes Stripe's form dark for a dark page.
- * A change of the page's scheme while a form is open or on its way is followed as a change of plan
- * is (the form taken out at once, the loading line, then the checkout of the new scheme); while
- * nothing was started, or after a failure, it starts nothing. A change of the choice
+ * A change of the page's scheme is followed as a change of plan is (the form taken out at once, the
+ * loading line, then the checkout of the new scheme) while a form is on its way, whatever changed it;
+ * a mounted form only for this page's own Appearance switch, never for the system's scheme or another
+ * tab; while nothing was started, or after a failure, it starts nothing. A change of the choice
  * takes the form out of the box at once and asks for the other plan's checkout once the choice has
  * rested SETTLE_MS (moving with the arrow keys makes one checkout, not one per key). One request at
  * a time: a change made meanwhile is asked for once it is answered, and a form for a plan no longer
@@ -1314,10 +1315,14 @@ ${UNKNOWN_PART}
     }
     later();
   }
-  // The page's scheme changed (d1): a form open or on its way follows it, as a change of plan does
-  // (taken out at once, asked again once it rests); with none, nothing is started.
-  function schemeChanged() {
+  // The page's scheme changed (d1). A form mounted, which someone may be typing in, is replaced only
+  // when the change is this page's own Appearance switch (cause "choice"): the system's scheme under
+  // System and a choice from another tab leave it as it is, in its colours until the next checkout
+  // request. A form on its way (nothing mounted) follows every change, as a change of plan does (taken
+  // out at once, asked again once it rests). With none started, or after a failure, nothing starts.
+  function schemeChanged(now, cause) {
     if (shown === null && !busy && timer === null) return;
+    if (shown !== null && cause !== "choice") return;
     changed();
   }
   var timer = null;

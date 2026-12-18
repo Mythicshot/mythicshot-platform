@@ -74,7 +74,7 @@ function tab(opts: { stored?: string | null; storage?: "ok" | "throws" | "missin
   }
   const ctx = vm.createContext(context);
   vm.runInContext(THEME_JS, ctx, { filename: "theme.js" });
-  const theme = vm.runInContext("DashTheme", ctx) as { choice(): string; scheme(): string; set(v: unknown): void; onChange(fn: (s: string) => void): void };
+  const theme = vm.runInContext("DashTheme", ctx) as { choice(): string; scheme(): string; set(v: unknown): void; onChange(fn: (s: string, cause: string) => void): void };
   return {
     theme,
     attr: () => root.getAttribute("data-theme"),
@@ -87,6 +87,15 @@ function tab(opts: { stored?: string | null; storage?: "ok" | "throws" | "missin
       if (v === null) items.delete(THEME_KEY);
       else items.set(THEME_KEY, v);
       for (const f of windowListeners.get("storage") ?? []) f({ key: THEME_KEY });
+    },
+    /** Another tab cleared this browser's storage (localStorage.clear()): the event's key is null. */
+    otherTabCleared() {
+      items.clear();
+      for (const f of windowListeners.get("storage") ?? []) f({ key: null });
+    },
+    /** Another tab changed another key of storage. */
+    otherKey(k: string) {
+      for (const f of windowListeners.get("storage") ?? []) f({ key: k });
     },
   };
 }
@@ -169,6 +178,28 @@ describe("the theme script", () => {
     t.theme.onChange((s) => heard.push(`second ${s}`));
     t.systemTo(false);
     expect(heard.slice(3)).toEqual(["light", "second light"]);
+  });
+
+  it("tells each listener why the scheme changed: \"choice\" for a set here, \"system\" for the system's scheme under System, \"storage\" for another tab", () => {
+    const t = tab({ systemDark: false });
+    const heard: string[] = [];
+    t.theme.onChange((s, cause) => heard.push(`${s} ${cause}`));
+    t.theme.set("dark");
+    t.theme.set("system");
+    t.systemTo(true);
+    t.otherTab("light");
+    t.otherTab(null);
+    expect(heard).toEqual(["dark choice", "light choice", "dark system", "light storage", "dark storage"]);
+  });
+
+  it("storage cleared in another tab (key null) returns this tab to System; another key changes nothing", () => {
+    const t = tab({ stored: "dark", systemDark: false });
+    const heard: string[] = [];
+    t.theme.onChange((s, cause) => heard.push(`${s} ${cause}`));
+    t.otherKey("something-else");
+    expect([t.attr(), t.theme.choice(), heard]).toEqual(["dark", "dark", []]);
+    t.otherTabCleared();
+    expect([t.attr(), t.theme.choice(), t.theme.scheme(), heard]).toEqual([null, "system", "light", ["light storage"]]);
   });
 
   it("follows a choice made in another tab of the same browser", () => {

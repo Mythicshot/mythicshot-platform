@@ -1,10 +1,12 @@
 // The Subscribe page in the page's colour scheme (d1): run in a fresh Node `vm` context against a
 // stand-in page, Stripe, Dash and DashTheme (src/dash/theme.ts), as
 // test/node-billing-subscribe-loading.test.ts runs the script. The checkout is asked for in the scheme
-// the page is in ({ plan, price, scheme }); when the scheme changes while a form is open or on its
-// way (the account menu's Appearance, or the system's scheme under System), the form is taken out and
-// asked for again in the new scheme, through the page's own loading line and failure sentence, never
-// two forms at once; a change while nothing was started starts nothing. Node only: the Workers
+// the page is in ({ plan, price, scheme }). A form on its way follows every change of the scheme. A
+// form mounted (someone may be typing in it) is replaced only by this page's own Appearance switch
+// (DashTheme's cause "choice"): taken out and asked for again in the new scheme, through the page's
+// own loading line and failure sentence, never two forms at once; the system's scheme under System
+// ("system") and a choice from another tab ("storage") leave it as it is. A change while nothing was
+// started starts nothing. Node only: the Workers
 // runtime runs no code from a string.
 //
 // What this leaves unproven: Stripe's real iframe in the dark colours, which the owner checks in the
@@ -52,8 +54,8 @@ function page(opts: { options?: string[]; scheme?: "light" | "dark"; theme?: boo
   }
   // The page's scheme and who listens to it, as /dash/theme.js keeps them.
   let scheme = opts.scheme ?? "light";
-  const themeListeners: ((s: string) => void)[] = [];
-  const DashTheme = { choice: () => scheme, scheme: () => scheme, set: () => {}, onChange: (fn: (s: string) => void) => themeListeners.push(fn) };
+  const themeListeners: ((s: string, cause: string) => void)[] = [];
+  const DashTheme = { choice: () => scheme, scheme: () => scheme, set: () => {}, onChange: (fn: (s: string, cause: string) => void) => themeListeners.push(fn) };
   const pending: { resolve: () => void }[] = [];
   const bodies: Record<string, unknown>[] = [];
   const Dash = {
@@ -99,10 +101,11 @@ function page(opts: { options?: string[]; scheme?: "light" | "dark"; theme?: boo
   return {
     line, message, box, log, bodies, pending, live,
     listeners: () => themeListeners.length,
-    async to(s: "light" | "dark") {
+    /** The page's scheme changes: by this page's switch ("choice", the default), the system's scheme ("system") or another tab ("storage"). */
+    async to(s: "light" | "dark", cause: "choice" | "system" | "storage" = "choice") {
       scheme = s;
-      for (const f of themeListeners) f(s);
-      check(`to ${s}`);
+      for (const f of themeListeners) f(s, cause);
+      check(`to ${s} (${cause})`);
       await ticks();
     },
     choose(id: string) {
@@ -161,6 +164,67 @@ describe("the Subscribe page asks in the page's scheme", () => {
     await p.answerNext();
     expect(p.live()).toEqual(["secret_3_light"]);
     expect(p.bodies.map((b) => b.scheme)).toEqual(["light", "dark", "light"]);
+  });
+
+  it("a mounted form is left as it is when the system's scheme changes or another tab chooses: no teardown, no request; the next request is in the page's scheme", async () => {
+    for (const cause of ["system", "storage"] as const) {
+      const p = page({ scheme: "light", options: ["plan-personal", "plan-yearly", "plan-monthly"] });
+      await p.answerNext();
+      expect(p.live(), cause).toEqual(["secret_1_light"]);
+      const logged = p.log.length;
+      await p.to("dark", cause);
+      await p.wait(1000);
+      await p.to("light", cause);
+      await p.to("dark", cause);
+      await p.wait(1000);
+      expect([p.log.length, p.bodies.length, p.live()], cause).toEqual([logged, 1, ["secret_1_light"]]);
+      expect([p.line.hidden, p.box.classes.has("mounted")], cause).toEqual([true, true]);
+      // A change of plan afterwards asks in the scheme the page is in now.
+      p.choose("plan-monthly");
+      await p.wait(400);
+      expect(p.bodies.at(-1), cause).toEqual({ plan: "monthly", price: "price_monthly", scheme: "dark" });
+      await p.answerNext();
+      expect(p.live(), cause).toEqual(["secret_2_dark"]);
+    }
+  });
+
+  it("a mounted form and this page's switch: one teardown, one request, never two forms", async () => {
+    const p = page({ scheme: "light" });
+    await p.answerNext();
+    await p.to("dark", "choice");
+    expect(p.log.filter((l) => l.startsWith("destroy "))).toEqual(["destroy secret_1_light"]);
+    await p.wait(1000);
+    expect(p.bodies.map((b) => b.scheme)).toEqual(["light", "dark"]);
+    await p.answerNext();
+    expect(p.live()).toEqual(["secret_2_dark"]);
+    expect(p.log.filter((l) => l.startsWith("destroy "))).toHaveLength(1);
+  });
+
+  it("a form on its way follows every change of the scheme, whatever its cause (nothing is mounted to keep)", async () => {
+    for (const cause of ["system", "storage"] as const) {
+      const p = page({ scheme: "light" });
+      await p.to("dark", cause);
+      await p.answerNext();
+      expect(p.live(), cause).toEqual([]);
+      await p.wait(400);
+      expect(p.bodies.map((b) => b.scheme), cause).toEqual(["light", "dark"]);
+      await p.answerNext();
+      expect(p.live(), cause).toEqual(["secret_2_dark"]);
+    }
+  });
+
+  it("nothing started, or a failure: no change of any cause starts a checkout", async () => {
+    for (const cause of ["choice", "system", "storage"] as const) {
+      const p = page({ scheme: "light", answer: () => "error" });
+      await p.answerNext();
+      await p.to("dark", cause);
+      await p.wait(1000);
+      expect(p.bodies, cause).toHaveLength(1);
+      const q = page({ stripeScript: false });
+      await q.to("dark", cause);
+      await q.wait(1000);
+      expect(q.bodies, cause).toHaveLength(0);
+    }
   });
 
   it("changes back and forth quickly make one request for the scheme the page settles in", async () => {

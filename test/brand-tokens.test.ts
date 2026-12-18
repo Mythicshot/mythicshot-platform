@@ -328,3 +328,46 @@ describe("a scheme chosen in the account menu (data-theme on the root element)",
     for (const m of CHOSEN_WORDMARK_CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(^|\n)([^{\n]+)\{/g)) for (const sel of m[2].split(",")) expect(sel.trim()).toMatch(/^:root\[data-theme(?:="(?:light|dark)")?\] /);
   });
 });
+
+describe("the Subscribe page's payment box (d1): reserved in the ground on a dark page only", () => {
+  /** Whether a selector of the box's fill applies on a page in this state (the two forms the stylesheet uses, and only those). */
+  const applies = (selector: string, media: string | null, s: { systemDark: boolean; theme: "light" | "dark" | null }) => {
+    if (media !== null && !(media === "(prefers-color-scheme: dark)" && s.systemDark)) return false;
+    if (selector === ':root:not([data-theme="light"]) .checkout.mounted') return s.theme !== "light";
+    if (selector === ':root[data-theme="dark"] .checkout.mounted') return s.theme === "dark";
+    if (selector === ".checkout.mounted") return true;
+    throw new Error(`a selector of the box this test does not know: ${selector}`);
+  };
+  /** The box's fill on a page in this state: the value of the last rule that applies and sets a background, or none. */
+  const fillOf = (s: { systemDark: boolean; theme: "light" | "dark" | null }) => {
+    const css = DASH_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    let fill: string | null = null;
+    for (const m of css.matchAll(/@media ([^{]+)\{((?:[^{}]*\{[^{}]*\})*)\s*\}|([^{}]+)\{([^{}]*)\}/g)) {
+      const rules = m[1] !== undefined ? [...m[2].matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((r) => ({ sel: r[1].trim(), body: r[2], media: m[1].trim() })) : [{ sel: m[3].trim(), body: m[4], media: null }];
+      for (const r of rules) {
+        if (!r.sel.includes(".checkout.mounted")) continue;
+        const bg = /(?:^|;)\s*background(?:-color)?:\s*([^;]+)/.exec(r.body);
+        if (bg === null) continue;
+        if (r.sel.split(",").some((sel) => applies(sel.trim(), r.media, s))) fill = bg[1].trim();
+      }
+    }
+    return fill;
+  };
+
+  it("the two rules are there, word for word", () => {
+    expect(DASH_CSS).toContain('@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) .checkout.mounted { background: var(--ground); }\n}\n');
+    expect(DASH_CSS).toContain(':root[data-theme="dark"] .checkout.mounted { background: var(--ground); }\n');
+  });
+
+  it("dark ground on every dark page (system dark under System or Dark, or Dark chosen); no fill on every light page", () => {
+    const states = [
+      { systemDark: false, theme: null, dark: false },
+      { systemDark: true, theme: null, dark: true },
+      { systemDark: false, theme: "light", dark: false },
+      { systemDark: true, theme: "light", dark: false },
+      { systemDark: false, theme: "dark", dark: true },
+      { systemDark: true, theme: "dark", dark: true },
+    ] as const;
+    for (const s of states) expect(fillOf(s), JSON.stringify(s)).toBe(s.dark ? "var(--ground)" : null);
+  });
+});

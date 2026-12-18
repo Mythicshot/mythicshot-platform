@@ -15,8 +15,9 @@
 //   DashTheme.choice()   "system", "light" or "dark", as this page has it now
 //   DashTheme.scheme()   the scheme the page is in now: the choice, or under System the system's
 //   DashTheme.set(v)     chooses (anything but the three is System), remembers it when storage allows
-//   DashTheme.onChange(fn)  fn(scheme) each time the page's scheme changes: by a choice here or in
-//                        another tab of the browser, or under System by the system's own scheme
+//   DashTheme.onChange(fn)  fn(scheme, cause) each time the page's scheme changes; cause is "choice"
+//                        (set here: this page's switch), "storage" (a choice, or storage cleared, in
+//                        another tab of the browser) or "system" (the system's own scheme, under System)
 // Storage that cannot be read (none, refused, throwing) is System; one that cannot be written
 // leaves the choice on this page only. Nothing here throws.
 
@@ -55,26 +56,27 @@ export const THEME_JS = `var DashTheme = (function () {
   }
   var listeners = [];
   var last = scheme();
-  function tell() {
+  function tell(cause) {
     var now = scheme();
     if (now === last) return;
     last = now;
     listeners.slice().forEach(function (fn) {
-      try { fn(now); } catch (e) {}
+      try { fn(now, cause); } catch (e) {}
     });
   }
+  function fromSystem() { tell("system"); }
   apply();
   try {
-    if (media !== null && typeof media.addEventListener === "function") media.addEventListener("change", tell);
-    else if (media !== null && typeof media.addListener === "function") media.addListener(tell);
+    if (media !== null && typeof media.addEventListener === "function") media.addEventListener("change", fromSystem);
+    else if (media !== null && typeof media.addListener === "function") media.addListener(fromSystem);
   } catch (e) {}
-  // A choice made in another tab of this browser.
+  // A choice made in another tab of this browser, or its storage cleared there (key null): read again.
   try {
     window.addEventListener("storage", function (ev) {
       if (ev && ev.key !== KEY && ev.key !== null) return;
       choice = stored();
       apply();
-      tell();
+      tell("storage");
     });
   } catch (e) {}
   return {
@@ -89,7 +91,7 @@ export const THEME_JS = `var DashTheme = (function () {
         }
       } catch (e) {}
       apply();
-      tell();
+      tell("choice");
     },
     onChange: function (fn) {
       if (typeof fn === "function") listeners.push(fn);

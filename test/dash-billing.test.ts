@@ -130,9 +130,9 @@ describe("the billing pages", () => {
     // Every string the script holds: ids, attributes, types, the request, the answers it acts on, the
     // frame's class and the two addresses, none of them shown, and the one sentence it may write,
     // the page's own for a checkout refused while the prices are not known; and (p5) the box's loading line, the owner's words;
-    // and (d1) the two words of the page's scheme, sent with the checkout, never shown.
+    // and (d1) the two words of the page's scheme, sent with the checkout, and the cause of a change it follows on a mounted form, never shown.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', '"checkout-loading"', '"dark"', '"light"', JSON.stringify(CHECKOUT_LOADING), JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', '"checkout-loading"', '"dark"', '"light"', '"choice"', JSON.stringify(CHECKOUT_LOADING), JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });
