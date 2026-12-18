@@ -135,6 +135,13 @@ export const ACTOR_OF_EVENT: Readonly<Record<AuditEvent, "server" | "mail" | "vi
   plan_change_outcome: "provider",
   plan_change_undone: "account",
   plan_change_cleared: "server",
+  idea_approved: "account",
+  idea_declined: "account",
+  idea_hidden: "account",
+  idea_unhidden: "account",
+  idea_edited: "account",
+  idea_status_set: "account",
+  idea_merged: "account",
 };
 
 /** How many rows one page of the viewer holds. */

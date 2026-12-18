@@ -10,6 +10,7 @@ import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, helpUrlSetting, homeUrlSetting } from "../https-address.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
+import { ideasBoardSetting, ideasUrlSetting } from "../ideas-settings.ts";
 import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { lifetimesSetting } from "../lifetimes.ts";
 import { DEFER_FAILED, deferTracker, type Deps } from "../ports.ts";
@@ -82,6 +83,12 @@ async function main(): Promise<void> {
   for (const line of signupSetting(process.env.SIGNUP, process.env.SIGNUP_DAILY_LIMIT).problems) console.error(line);
   const signupNext = signupNextUrlSetting(process.env.SIGNUP_NEXT_URL);
   if (signupNext.problem !== null) console.error(signupNext.problem);
+  // Nor does the ideas board: an IDEAS_BOARD that is neither on nor off leaves it off, and an IDEAS_URL that cannot
+  // be used leaves the dashboard without the link (configFromEnv); each is said in its one fixed line.
+  const ideasBoard = ideasBoardSetting(process.env.IDEAS_BOARD);
+  if (ideasBoard.problem !== null) console.error(ideasBoard.problem);
+  const ideasUrl = ideasUrlSetting(process.env.IDEAS_URL);
+  if (ideasUrl.problem !== null) console.error(ideasUrl.problem);
   // Nor does DIRECT_UPLOADS: anything but on or off leaves uploads straight to storage off (configFromEnv), said in its one line.
   const directSwitch = directUploadsSetting(process.env.DIRECT_UPLOADS);
   if (directSwitch.problem !== null) console.error(directSwitch.problem);

@@ -628,6 +628,13 @@ export const SHARED: Readonly<Record<string, string>> = {
   rate_counter: "counters for the whole site's sign-in requests; a key is a hash and names no workspace",
   // The audit record's own order (migration 0050, rework round 4 I1): one row, the next number.
   audit_seq: "the audit record's one counter, the number the next audit row takes; it names no workspace, account or row",
+  // The ideas board (migration 0052, src/ideas.ts): the first rows people write that belong to the whole site, not to a
+  // workspace. An idea keeps its author's account id only so the author's own list and the limits work; no answer names
+  // it, and removing the account deletes its votes and keeps its ideas with no author (test/ideas-removal.test.ts).
+  // test/isolation.test.ts ("the ideas board") checks that no route of the board changes or names anything of a workspace.
+  idea: "ideas suggested on the ideas board: the whole site's, never a workspace's; the author's account id is kept for their own list and limits and named by no answer",
+  idea_vote: "one vote of one account for one idea of the whole site; named by no answer, and deleted with the account",
+  idea_change: "the text an admin's change of an idea replaced, and what replaced it, by the audit row's id; no workspace or account is named",
   connect_key: "the install's one key for the short codes' HMAC, made by the migration; no workspace has a part in it",
   // An invite names no workspace today. Should invites ever gain a workspace column (inviting
   // someone into an existing workspace), this entry must move to OWNED with that column.

@@ -13,14 +13,14 @@ import { migrate } from "../src/node/migrate.ts";
 import type { Deps } from "../src/ports.ts";
 import { NodeFileStore } from "../src/node/files.ts";
 import { createWorkspace } from "../src/workspaces.ts";
-import { LAST_MIGRATION } from "./migration-names.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const NAME = "0051_plan_change.sql";
 
 describe("migration 0051", () => {
   it("adds plan_change, null on every row, changes no row, holds its rule, and cannot run twice", async () => {
-    expect(LAST_MIGRATION).toBe(NAME);
+    expect(AFTER_0043).toContain(NAME);
     const root = await mkdtemp(join(tmpdir(), "dp-migrate-0051-"));
     try {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();

@@ -38,6 +38,7 @@ const READ_ONLY: Readonly<Record<string, string>> = {
   "GET /api/v1/admin/accounts/:id/removal": "a read: what a delete would remove, in numbers",
   "GET /api/v1/admin/audit": "a read: the audit record itself",
   "GET /api/v1/admin/audit.csv": "a read: the audit record as a file",
+  "GET /api/v1/admin/ideas": "a read: the ideas board's ideas of one state, with the counts",
 };
 
 /** Every admin route that changes something, and the audit event each writes in the batch of its change. */
@@ -57,6 +58,14 @@ const AUDITED: Readonly<Record<string, string>> = {
   "POST /api/v1/admin/accounts/:id/enable": "account_enabled",
   "POST /api/v1/admin/accounts/:id/undo-removal": "account_removal_undone",
   "DELETE /api/v1/admin/accounts/:id": "account_delete_started",
+  // The ideas board (src/ideas.ts), on a site that runs it.
+  "POST /api/v1/admin/ideas/:id/approve": "idea_approved",
+  "POST /api/v1/admin/ideas/:id/decline": "idea_declined",
+  "POST /api/v1/admin/ideas/:id/hide": "idea_hidden",
+  "POST /api/v1/admin/ideas/:id/unhide": "idea_unhidden",
+  "PUT /api/v1/admin/ideas/:id": "idea_edited",
+  "PUT /api/v1/admin/ideas/:id/roadmap": "idea_status_set",
+  "POST /api/v1/admin/ideas/:id/merge": "idea_merged",
 };
 
 /** A site with billing, an admin `mara` and two accounts, `rook` and `wren`, made at T0, and a clock that moves when told. */
@@ -138,6 +147,18 @@ describe("the fences", () => {
       for (let i = 0; r.status === 202 && i < 20; i++) r = await asAdmin(s, "DELETE", acct(s.b.userId), { username: "wren" });
       return r;
     });
+    // The ideas board's review, on a site that runs it: three ideas the admin posted.
+    s.deps.config = { ...s.deps.config, ideasBoard: true };
+    const idea = async (title: string) => (await asAdmin(s, "POST", "/api/v1/ideas", { title, body: "Body", area: "other" })).json.id as string;
+    const [kept, declined, merged] = [await idea("Kept"), await idea("Declined"), await idea("Merged")];
+    const ideaPath = (id: string, rest = "") => `/api/v1/admin/ideas/${id}${rest}`;
+    await drive("POST /api/v1/admin/ideas/:id/approve", () => asAdmin(s, "POST", ideaPath(kept, "/approve")));
+    await drive("POST /api/v1/admin/ideas/:id/decline", () => asAdmin(s, "POST", ideaPath(declined, "/decline"), { reason: null }));
+    await drive("POST /api/v1/admin/ideas/:id/hide", () => asAdmin(s, "POST", ideaPath(kept, "/hide")));
+    await drive("POST /api/v1/admin/ideas/:id/unhide", () => asAdmin(s, "POST", ideaPath(kept, "/unhide")));
+    await drive("PUT /api/v1/admin/ideas/:id", () => asAdmin(s, "PUT", ideaPath(kept), { title: "Kept, renamed", body: "Body", area: "dashboard" }));
+    await drive("PUT /api/v1/admin/ideas/:id/roadmap", () => asAdmin(s, "PUT", ideaPath(kept, "/roadmap"), { status: "planned", version: "1.0" }));
+    await drive("POST /api/v1/admin/ideas/:id/merge", () => asAdmin(s, "POST", ideaPath(merged, "/merge"), { into: kept }));
     expect(seen.sort()).toEqual(Object.keys(AUDITED).sort());
   });
 });
@@ -684,7 +705,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
       // An account acting: signed in. No admin action; whether it was an admin the row does not say.
       ...each(["signin", "signout", "signout_everywhere", "session_revoked", "email_change_requested", "email_changed", "connection_confirmed", "connection_refused", "connection_collected", "token_renamed", "token_revoked", "invite_accepted", "tour_access_changed", "media_access_changed", "terms_agreed", "billing_checkout_started", "data_exported", "credit_line_changed", "brand_changed", "brand_logo_set", "brand_logo_removed", "brand_stamp_changed", "signup_completed"], "account", null, "account", null, false, null),
       // An admin acting on the Admin page: an admin action, by an admin.
-      ...each(["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired", "action_started"], "account", null, "account", null, true, true),
+      ...each(["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired", "action_started", "idea_approved", "idea_declined", "idea_hidden", "idea_unhidden", "idea_edited", "idea_status_set", "idea_merged"], "account", null, "account", null, true, true),
       // An admin's undo of the sweep's removal says by billing_sweep but is the admin's.
       ["account_removal_undone", "account", "billing_sweep", "account", null, true, true],
       // A connected app acting for its account.

@@ -323,6 +323,8 @@ describe("the fill", () => {
     // 103 (Plan 14 step 3, rework round 2): action_started before the release on the day of the move
     // (src/plan-change-down-rules.ts), and plan_change_undone for an undo found applied on resend (src/plan-change-down.ts):
     // one per move down at most, rarer than a day's sign-ins, no profile rate.
+    // 106 (Plan 22): the ideas board's admin changes (src/ideas.ts, one shared statement for its seven events), only on an
+    // install with IDEAS_BOARD=on and as rare as an admin's review, so no profile rate, and scripts/measure-db.ts writes none.
     // 101 (Plan 14 step 3, rework 8): plan_change_outcome paid_unapplied with at_deletion (src/billing.ts), when a delete
     // finds a change's invoice paid, as rare as a delete during a bank approval that went through.
     // 100 (Plan 14 step 3): plan_change_requested and plan_change_undone (src/plan-change-down.ts), the move down's
@@ -334,7 +336,7 @@ describe("the fill", () => {
     // 94 (Plan 14): plan_change_requested (src/plan-change.ts) and plan_change_outcome (src/plan-change-rules.ts, one
     // shared statement), one pair or so per change of plan a subscriber confirms, rarer than a day's sign-ins: no profile
     // rate, and scripts/measure-db.ts writes neither.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(105); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(106); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

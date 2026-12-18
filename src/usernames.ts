@@ -30,7 +30,7 @@ const RESERVED_NAMES = [
   "assets", "auth", "autoconfig", "autodiscover", "beta", "billing", "blog", "bot", "brand", "cdn",
   "connect", "connections", "contact", "copyright", "cpanel", "dash", "dashboard", "deleted",
   "demo", "dev", "dmca", "docs", "email", "embed", "ember", "everyone", "example", "false", "favicon",
-  "feedback", "fonts", "ftp", "gifs", "guest", "healthz", "hello", "help", "helpdesk", "home", "hostmaster",
+  "feedback", "fonts", "ftp", "gifs", "guest", "healthz", "hello", "help", "helpdesk", "home", "hostmaster", "ideas",
   "images", "imap", "img", "info", "invite", "invites", "legal", "localhost", "login", "logout",
   "mail", "media", "media-view", "mod", "moderator", "moderators", "mods", "mythic", "mythic-lab", "mythiclab",
   "mythicshot", "nan", "new", "no-reply", "nobody", "none", "noreply", "notifications", "null",

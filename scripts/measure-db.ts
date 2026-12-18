@@ -853,6 +853,21 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     for (let i = 0; i < 3; i++) f.put("item_deletion", "INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', ?, ?)", [ws, NOW - rng.int(1, 20) * 3_600_000, ids.of(rng, "tour"), i === 0 ? `tok_${"0".repeat(24)}` : null]);
     f.put("deletion_notice", "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [ws, timeIn(rng, created, NOW)]);
   }
+  // The ideas board (migration 0052, src/ideas.ts), on a site that runs it: as often as a low storage mail, an idea of
+  // the account's with its own vote, made public and set on the roadmap; a second one merged into it, its text once
+  // edited (idea_change), and one declined with a reason. Rows as the board's routes write them.
+  if (rng.chance(p.storageMailShare)) {
+    const at = timeIn(rng, created, NOW);
+    const kept = ids.of(rng, "idea");
+    const merged = ids.of(rng, "idea");
+    const declined = ids.of(rng, "idea");
+    const idea = "INSERT INTO idea (id, title, body, area, state, status, version, author_id, decline_reason, merged_into, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    f.put("idea", idea, [kept, rng.words(rng.around(40)).slice(0, 100), rng.words(rng.around(300)).slice(0, 2000), "dashboard", "public", "planned", "1.4", uid, null, null, at, at + 60_000]);
+    f.put("idea", idea, [merged, rng.words(rng.around(40)).slice(0, 100), rng.words(rng.around(300)).slice(0, 2000), "tours", "merged", "under_review", null, uid, null, kept, at + 1_000, at + 120_000]);
+    f.put("idea", idea, [declined, rng.words(rng.around(40)).slice(0, 100), rng.words(rng.around(300)).slice(0, 2000), "other", "declined", "under_review", null, uid, rng.words(rng.around(60)).slice(0, 300), null, at + 2_000, at + 180_000]);
+    f.put("idea_vote", "INSERT INTO idea_vote (idea_id, user_id, at) VALUES (?, ?, ?)", [kept, uid, at]);
+    f.put("idea_change", "INSERT INTO idea_change (audit_id, idea_id, field, before, after, at) VALUES (?, ?, 'title', ?, ?, ?)", [ids.of(rng, "aud"), merged, rng.words(rng.around(40)).slice(0, 100), rng.words(rng.around(40)).slice(0, 100), at + 90_000]);
+  }
 
   // An upload open at the moment of the count, with its manifest and the steps sent so far (src/uploads.ts).
   if (rng.chance(p.openUploadShare)) {

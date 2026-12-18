@@ -27,6 +27,7 @@ import { DELETE_FILES_PER_CALL } from "../tours.ts";
 import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
 import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
+import { IDEAS_URL_MAX } from "../ideas-settings.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 import { CONNECT_MS, DEVICE_NAME_MAX, OPEN_PER_NETWORK, POLL_INTERVAL_S, USER_CODE_ALPHABET, VERIFY_PATH } from "../connect.ts";
 import { INVITE_KEPT_MS, INVITE_MS, MAX_INVITES } from "../invites.ts";
@@ -193,6 +194,22 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": "the pages' text font, Manrope, a fixed file",
   "GET /fonts/manrope-OFL.txt": "the licence of the pages' text font, fixed text",
   "GET /brand/wordmark-dark.png": "the product's name as a picture, which the trial stamp on a tour's or a shared item's page shows, a fixed file",
+  // The ideas board (src/ideas.ts): the board's own pages' requests (Plan 22, part 2), on the app address alone.
+  "GET /api/v1/ideas": "the ideas board's own request listing the public ideas, by votes or newest, a page at a time; no sign-in needed, and it exists only on an install with IDEAS_BOARD=on",
+  "GET /api/v1/ideas/roadmap": "the ideas board's own request for the roadmap, the public ideas planned, in progress or shipped grouped by version; no sign-in needed, and it exists only on an install with IDEAS_BOARD=on",
+  "GET /api/v1/ideas/mine": "the ideas board's own request listing the signed-in account's own ideas with their state; a session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "GET /api/v1/ideas/:id{idea_[0-9a-f]{24}}": "the ideas board's own request for one public idea, or where a merged idea went; no sign-in needed, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/ideas": "the ideas board's own request posting an idea, which waits for the admin's review; a session alone, from the site's own page, and it exists only on an install with IDEAS_BOARD=on",
+  "PUT /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": "the ideas board's own request voting for a public idea; a session alone, from the site's own page, and it exists only on an install with IDEAS_BOARD=on",
+  "DELETE /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": "the ideas board's own request taking a vote back; a session alone, from the site's own page, and it exists only on an install with IDEAS_BOARD=on",
+  "GET /api/v1/admin/ideas": "the Admin page's own request listing the board's ideas of one state, with each state's count; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/admin/ideas/:id/approve": "the Admin page's own request making a waiting or declined idea public; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/admin/ideas/:id/decline": "the Admin page's own request declining an idea, with an optional reason only its author sees; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/admin/ideas/:id/hide": "the Admin page's own request hiding a public idea; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/admin/ideas/:id/unhide": "the Admin page's own request showing a hidden idea again; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "POST /api/v1/admin/ideas/:id/merge": "the Admin page's own request merging an idea into a public one, its votes moving with it; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "PUT /api/v1/admin/ideas/:id": "the Admin page's own request changing an idea's title, description and area; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
+  "PUT /api/v1/admin/ideas/:id/roadmap": "the Admin page's own request setting an idea's roadmap status and version; an admin's session alone, and it exists only on an install with IDEAS_BOARD=on",
   "GET /api/v1/openapi.json": "this description itself, as JSON",
   "GET /api/v1/openapi.yaml": "this description itself, as YAML",
 };
@@ -1219,6 +1236,12 @@ function schemas(): Record<string, Schema> {
           type: "string",
           maxLength: HELP_URL_MAX,
           description: "Only when the site has a HELP_URL setting: the address of its help page, an https address of the same shape as download_url. The dashboard's account menu links to it as Help. A site without it gets no such field.",
+        },
+        ideas_board: { type: "boolean", const: true, description: "Only on a site that runs the ideas board (its IDEAS_BOARD setting is on): true. A site without it gets no such field." },
+        ideas_url: {
+          type: "string",
+          maxLength: IDEAS_URL_MAX,
+          description: "The address of the ideas board the dashboard links to: the product's own board unless the site's IDEAS_URL setting names another, an https address of the same shape as download_url. A site whose IDEAS_URL is off gets no such field.",
         },
         limits: object(
           ["session_max_days", "connection_idle_days", "connection_max_days"],

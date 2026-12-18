@@ -208,6 +208,23 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // signs it in, so both live where the session cookie does, as an invite's do.
   "POST /api/v1/signup/check": "app",
   "POST /api/v1/signup/complete": "app",
+  // The ideas board (src/ideas.ts), registered only with IDEAS_BOARD=on: the public reads, the signed-in
+  // requests and the admin's, all on the app address, where the session cookie lives.
+  "GET /api/v1/ideas": "app",
+  "GET /api/v1/ideas/roadmap": "app",
+  "GET /api/v1/ideas/mine": "app",
+  "GET /api/v1/ideas/:id{idea_[0-9a-f]{24}}": "app",
+  "POST /api/v1/ideas": "app",
+  "PUT /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": "app",
+  "DELETE /api/v1/ideas/:id{idea_[0-9a-f]{24}}/vote": "app",
+  "GET /api/v1/admin/ideas": "app",
+  "POST /api/v1/admin/ideas/:id/approve": "app",
+  "POST /api/v1/admin/ideas/:id/decline": "app",
+  "POST /api/v1/admin/ideas/:id/hide": "app",
+  "POST /api/v1/admin/ideas/:id/unhide": "app",
+  "POST /api/v1/admin/ideas/:id/merge": "app",
+  "PUT /api/v1/admin/ideas/:id": "app",
+  "PUT /api/v1/admin/ideas/:id/roadmap": "app",
   // A visitor proving an address (src/viewers.ts): the viewer cookie belongs to the tours
   // address alone, where tours are shown, so none of these answers on the app or img address.
   "POST /api/v1/view/request": "tours",

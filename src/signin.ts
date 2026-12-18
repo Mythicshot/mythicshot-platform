@@ -27,6 +27,7 @@ import { requireAuth } from "./auth.ts";
 import { clientAddressOf } from "./client.ts";
 import { apiError, json, noContent, ownJsonBody, withHeader } from "./http.ts";
 import { downloadUrlSetting, helpUrlSetting } from "./https-address.ts";
+import { ideasLinkOf } from "./ideas-settings.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { NO_MAIL, linkOrigin, signInLink, signInMail, signupLink, signupMail, signupPausedMail } from "./mail.ts";
 import { recordMailNotSent } from "./audit.ts";
@@ -464,6 +465,10 @@ export function signinRoutes(app: Hono, deps: Deps): void {
       // Only on a site with billing switched on: the dashboard then loads its billing screens.
       // Without the settings the answer is as before, with no such key.
       ...(billingConfigured(deps.config) ? { billing: true } : {}),
+      // The ideas board (src/ideas.ts, Plan 22): `ideas_board` only on an install that runs it; `ideas_url`, the link
+      // the dashboard shows to a board (the product's own unless IDEAS_URL names another), unless IDEAS_URL is off.
+      ...(deps.config.ideasBoard === true ? { ideas_board: true } : {}),
+      ...(ideasLinkOf(deps.config) === null ? {} : { ideas_url: ideasLinkOf(deps.config) }),
     });
     return withHeader(answer, "set-cookie", sessionCookie(secret));
   });

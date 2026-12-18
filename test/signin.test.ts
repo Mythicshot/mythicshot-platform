@@ -829,8 +829,10 @@ describe("the session", () => {
       email_change: true,
       download_url: null,
       limits: { session_max_days: 90, connection_idle_days: 90, connection_max_days: null },
+      // The link to the product's ideas board (src/ideas-settings.ts): every install has it unless IDEAS_URL is off.
+      ideas_url: "https://app.mythicshot.com/ideas",
     });
-    expect(Object.keys(r.json)).toEqual(["account", "workspace", "session", "csrf", "email_change", "download_url", "limits"]);
+    expect(Object.keys(r.json)).toEqual(["account", "workspace", "session", "csrf", "email_change", "download_url", "limits", "ideas_url"]);
     expect(Object.keys(r.json.account)).toEqual(["id", "username", "email", "admin"]);
     expect(r.json.csrf).toMatch(/^[0-9a-f]{64}$/);
     expect(r.text).not.toMatch(SECRET);

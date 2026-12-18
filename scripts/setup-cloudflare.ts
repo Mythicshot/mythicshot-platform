@@ -314,6 +314,9 @@ export const KEPT_VARS = [
   "SIGNUP_DAILY_LIMIT",
   // Where a new account made by sign-up lands once, an https address (src/signup.ts); unset, the dashboard as before.
   "SIGNUP_NEXT_URL",
+  // The ideas board (src/ideas.ts): IDEAS_BOARD=on runs it on this install; IDEAS_URL is where the dashboard's link to a board leads.
+  "IDEAS_BOARD",
+  "IDEAS_URL",
   // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
   "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
   // The operator's address for the monitor's mails (src/monitor.ts).

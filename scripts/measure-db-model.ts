@@ -487,6 +487,10 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   invite: { kind: "site", why: "open invites of the whole site (capped at 100, accepted ones deleted)" },
   // Open sign-up (migration 0044, src/signup.ts): links to addresses with no account, 15 minutes each and swept a day later.
   signup_code: { kind: "window", windowDays: 1, why: "sign-up links of SIGNUP=open; swept a day after their 15 minutes run out" },
+  // The ideas board (migration 0052, src/ideas.ts): only on an install with IDEAS_BOARD=on, global to the site, never deleted.
+  idea: { kind: "grows", why: "ideas people suggest on the ideas board (only with IDEAS_BOARD=on): never deleted, an account's removal keeps them with no author" },
+  idea_vote: { kind: "grows", why: "one row per account per idea it voted for; an account's removal deletes its votes" },
+  idea_change: { kind: "grows", why: "the text an admin's change of an idea replaced, and what replaced it: a few rows per edited idea, never deleted" },
   trial_used: { kind: "grows", why: "one keyed digest per address whose account was deleted while on a trial; never deleted" },
   connect_request: { kind: "transient", why: "a desktop connection in progress: 10 minutes, then swept" },
   publish_job: { kind: "transient", why: "a publish in progress: deleted at its commit" },

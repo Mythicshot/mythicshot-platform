@@ -333,6 +333,16 @@ export const LIMITS_EXPORT = {
 export const EXPORT_RUNNING_BUCKET = "export_running";
 
 /**
+ * The limits of the ideas board (src/ideas.ts), per account, keyed by `accountKey`: posting an idea, counted for
+ * each request whose body passes its checks (5 a UTC day), and voting or taking a vote back on a public idea, each
+ * counted (60 an hour). Over: 429 with retry-after, and nothing is written.
+ */
+export const LIMITS_IDEAS = {
+  post: { bucket: "idea_post", windowMs: 86_400_000, most: 5 },
+  vote: { bucket: "idea_vote", windowMs: 3_600_000, most: 60 },
+} as const satisfies Record<string, Limit>;
+
+/**
  * The key one address's viewer-link requests for one tour are counted under: 64 hex
  * characters, the digest of a fixed prefix, the address as `parseEmail` stores it and the
  * slug. Rejects with "bad email" or "bad slug" for anything that is not text.

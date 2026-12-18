@@ -46,7 +46,10 @@
 // one line in the log for a value that is neither invite nor open) with SIGNUP_DAILY_LIMIT (the most
 // new accounts a day, 200 unless set; a value the app cannot use is 200, with one line in the log)
 // and SIGNUP_NEXT_URL (the https address a new account made by sign-up lands on once; a value the app
-// cannot use is left out, with one line in the log),
+// cannot use is left out, with one line in the log), IDEAS_BOARD (on, exactly, makes this install run the
+// ideas board; anything else, or nothing, leaves it off, with one line in the log for a value that is neither
+// on nor off) and IDEAS_URL (the https address the dashboard's link to an ideas board leads to; unset or
+// empty, the product's own board; off, no link; a value the app cannot use is no link, with one line in the log),
 // and the three sign-in
 // lifetimes in whole days, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS
 // (0 or off switches one off; a value the app cannot use is its default, with one line in

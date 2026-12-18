@@ -300,6 +300,19 @@ export type Config = {
    * and no address is handed out even where the store can sign.
    */
   directUploads?: true;
+  /**
+   * The ideas board (Plan 22, src/ideas.ts), from the IDEAS_BOARD setting (ideasBoardSetting): true only with
+   * IDEAS_BOARD=on, and then this install runs the board: its routes exist, and the session's answer says so.
+   * Absent: off, the default, and no route of the board exists.
+   */
+  ideasBoard?: true;
+  /**
+   * Where the dashboard's link to the ideas board leads, from the IDEAS_URL setting (ideasUrlConfig,
+   * src/ideas-settings.ts): absent while the setting is unset or empty, and the link is then the product's own
+   * board (IDEAS_URL_DEFAULT); null with IDEAS_URL=off or a value that cannot be used, and there is then no link;
+   * else the address. The session's answer hands the link to the dashboard (ideasLinkOf).
+   */
+  ideasUrl?: string | null;
 };
 
 export type Deps = {

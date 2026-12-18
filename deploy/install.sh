@@ -152,7 +152,8 @@ unset TUNNEL_TOKEN
 # the tunnel stack file passes on from .env, and the site's home page, HOME_URL, which it
 # passes on the same way, the address of the copy's source code, SOURCE_URL, and the
 # credit line's site setting, CREDIT_LINE, the embedding switch, EMBEDDING, and open sign-up's
-# SIGNUP, SIGNUP_DAILY_LIMIT and SIGNUP_NEXT_URL, likewise: only .env supplies any of them.
+# SIGNUP, SIGNUP_DAILY_LIMIT and SIGNUP_NEXT_URL, and the ideas board's IDEAS_BOARD and IDEAS_URL,
+# likewise: only .env supplies any of them.
 unset APP_DOMAIN
 unset DOMAIN
 unset IMG_HOST
@@ -163,6 +164,8 @@ unset EMBEDDING
 unset SIGNUP
 unset SIGNUP_DAILY_LIMIT
 unset SIGNUP_NEXT_URL
+unset IDEAS_BOARD
+unset IDEAS_URL
 # The same for where the files are (0.1.71): FILE_STORE and the five R2 settings are passed on
 # from .env by the tunnel stack file, and one left in the caller's shell would win over .env,
 # so a backup or a start could act on other buckets than .env names.
@@ -2394,6 +2397,11 @@ services:
       SIGNUP_DAILY_LIMIT: ${SIGNUP_DAILY_LIMIT:-}
       # Where a new account made by sign-up lands once, an https address. Empty: the dashboard.
       SIGNUP_NEXT_URL: ${SIGNUP_NEXT_URL:-}
+      # The ideas board: on makes this install run it. Empty or off: off.
+      IDEAS_BOARD: ${IDEAS_BOARD:-}
+      # Where the dashboard's link to an ideas board leads, an https address. Empty: the
+      # product's own board; off: no link.
+      IDEAS_URL: ${IDEAS_URL:-}
       # Billing (optional, all three or none): a Stripe restricted key, the listener's signing
       # secret and the publishable key. Without all three there is no billing. The prices are
       # found in Stripe by their lookup keys (see the README's Billing section).
